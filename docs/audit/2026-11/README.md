@@ -609,6 +609,46 @@ model (question 2) beyond the address hint added here.
   - **Governance and identity:** governance replies and broadcasts, a join
     bound to the handshake fingerprint, and DM file labels.
 
+- **Mutation testing, core network and file handling.** `util.rs`,
+  `transfer/receiver.rs`, `identity/invite.rs`, `network/ratelimit.rs`,
+  `network/punch.rs`, `network/relay.rs`: 314 mutants, 80 survived the first
+  run. Real gaps closed, each with a test seen failing under its mutant:
+  - **Two rate-limiter tests that could not fail.** `the_address_table_is_capped`
+    and `eviction_keeps_the_freshest_addresses` fed "fresh" addresses from one
+    IPv6 /64, which the limiter counts as one entry, so eviction could be
+    switched off unnoticed. They now use distinct /64s. Added: the window's
+    exact edge (per entry and per attempt), a refused knock keeping an address
+    known, and batch eviction.
+  - **Relay:** token validation, the bounds on forwarded candidates,
+    keepalive on bridged sockets, and a relay that answered then dropped not
+    being retried as a pre-punch server.
+  - **Punch:** a peer that can only dial in is accepted by the listener (over
+    loopback the dialers usually win first, which hid it).
+  - **Receiving:** a taken name gets the next free `_N`; any other I/O error
+    is reported as itself, not as "no free filename" after 1,000 attempts.
+  - **Invites:** validity at both exact edges and against the real clock.
+  - **Helpers:** timestamps, random bytes, hex, `format_size` past GB, MIME
+    guesses, and long names cut to the whole byte budget.
+
+  Left, each settled:
+  - **Equivalent:** the re-truncation guard and char-boundary loop in
+    `sanitize_filename`, the stem arithmetic (its result is always cut back to
+    the same length), the punch dial loop's `<`/`<=` against its deadline, a
+    listener-family `||`→`&&` (binds an unneeded listener), and the relay's
+    legacy-retry guards forced `true` (the retried path is unreachable).
+  - **Needs IPv6:** two listener-family mutants only differ when every
+    candidate is IPv6. This container has no IPv6 loopback, so the test was
+    not added unverified.
+  - **High latency only:** the joiner's selection grace (`SELECT_GRACE * 2` vs
+    `/ 2`) only matters with a round trip above ~1.5 s.
+  - **Races:** the relay's "timed out" vs "joiner dropped" message, and the
+    join-time expiry check, which the host's own timeout makes a second line
+    of defence.
+  - **Covered elsewhere:** `run_relay_server` and `shutdown_signal` by the
+    real-binary CLI tests in other crates, `mark_as_downloaded` on Windows CI,
+    `resign_for_test` is a test helper, `primary_local_ipv4` depends on the
+    machine's network, and the async `IncomingFile` has no caller (QUAL-10).
+
 ## Method and limits
 
 - Static reading of every file in each area, by thirteen auditors in parallel
