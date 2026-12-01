@@ -964,4 +964,63 @@ mod tests {
             let _ = parse_command(&format!(":{word} {args}"));
         }
     }
+
+    /// Every command word reaches its own command. (Most had no parse test at
+    /// all, so deleting one — `:accept`, `:wipe`, `:change-password` — turned
+    /// it into "Unknown command" with every test still green.)
+    #[test]
+    fn every_command_word_parses_to_its_command() {
+        use TuiCommand as C;
+        let s = |v: &str| v.to_string();
+        let table: Vec<(&str, TuiCommand)> = vec![
+            (":disconnect", C::Disconnect),
+            (":contacts", C::Contacts),
+            (":contact-connect Sam", C::ContactConnect(s("Sam"))),
+            (":contact-remove Sam", C::ContactRemove(s("Sam"))),
+            (":invite", C::Invite(None)),
+            (
+                ":invite 203.0.113.5:12345",
+                C::Invite(Some(s("203.0.113.5:12345"))),
+            ),
+            (
+                ":invite-relay relay.example:23456",
+                C::InviteRelay(s("relay.example:23456")),
+            ),
+            (":transfers", C::Transfers),
+            (":accept", C::AcceptFile),
+            (":decline", C::DeclineFile),
+            (":name Ada Lovelace", C::Name(s("Ada Lovelace"))),
+            (
+                ":backup /tmp/id backup.json",
+                C::Backup(s("/tmp/id backup.json")),
+            ),
+            (":party-trust", C::PartyTrust),
+            (":party", C::PartyPane),
+            (":rename Mum and Dad", C::Rename(s("Mum and Dad"))),
+            (":delete", C::DeleteChat),
+            (":clear-history", C::ClearHistory),
+            (":history-reset", C::HistoryReset),
+            (
+                ":wipe my pass phrase",
+                C::Wipe {
+                    password: s("my pass phrase"),
+                },
+            ),
+            (":identity", C::Identity),
+            (
+                ":change-password old-one new-one",
+                C::ChangePassword {
+                    current: s("old-one"),
+                    new: s("new-one"),
+                },
+            ),
+            (":settings", C::Settings),
+            (":diagnostics", C::Diagnostics),
+            (":diag", C::Diagnostics),
+            (":logs", C::Logs),
+        ];
+        for (line, expected) in table {
+            assert_eq!(parse_command(line), Ok(expected), "{line}");
+        }
+    }
 }

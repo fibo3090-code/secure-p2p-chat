@@ -673,6 +673,13 @@ model (question 2) beyond the address hint added here.
   `>`/`>=` at exactly the display cap (`display_text` returns such text
   unchanged). `launch_with_os` is the OS launch itself.
 
+- **Mutation testing, terminal UI.** `tui/command.rs` and `tui/input.rs`:
+  216 mutants, 27 survived. 23 were command words no test parsed — deleting
+  `:accept`, `:decline`, `:wipe`, `:change-password` and 19 others made them
+  "Unknown command" with every test green; one table test now parses each.
+  The other four were the input field: plain `u` and `a` typed as letters
+  rather than as their Ctrl shortcuts, the Left arrow, and `is_empty`.
+
 ## Method and limits
 
 - Static reading of every file in each area, by thirteen auditors in parallel

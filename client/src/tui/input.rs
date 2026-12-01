@@ -409,4 +409,16 @@ mod tests {
         f.history_next();
         assert_eq!(f.text(), "draft"); // stashed live text restored
     }
+
+    /// Plain letters are text even when they are a Ctrl shortcut's letter,
+    /// Left moves back one character, and emptiness is reported truthfully.
+    #[test]
+    fn shortcut_letters_type_plainly_and_left_moves_back() {
+        let mut f = EditableField::new(false);
+        assert!(f.is_empty());
+        let typed: Vec<KeyEvent> = "aueaw".chars().map(|c| key(KeyCode::Char(c))).collect();
+        assert_eq!(after(&mut f, &typed), "aueaw|");
+        assert!(!f.is_empty());
+        assert_eq!(after(&mut f, &[key(KeyCode::Left)]), "auea|w");
+    }
 }
