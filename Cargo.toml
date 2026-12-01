@@ -99,7 +99,6 @@ zeroize = { version = "1", features = ["zeroize_derive"] }
 rfd = "0.18.0"
 
 # Open files
-open = "5"
 
 # Desktop notifications
 notify-rust = "4"

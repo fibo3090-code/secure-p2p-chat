@@ -300,6 +300,7 @@ fn invoke_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool
         commands::contacts::my_invite_link,
         commands::contacts::import_invite,
         commands::contacts::connect_contact,
+        commands::contacts::redial,
         commands::connect::pending_fingerprint,
         commands::connect::list_discovered_peers,
         commands::connect::my_addresses,

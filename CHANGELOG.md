@@ -11,6 +11,24 @@ predate tagged releases.
 
 ## [Unreleased]
 
+### Added
+
+- A conversation you started by typing someone's address now offers
+  **Reconnect** once they go offline: the app remembers the address you dialled
+  and calls it again into the same conversation. Before, it could only offer to
+  copy your invite link. The peer's key is still checked on every reconnect.
+
+### Changed
+
+- `curve25519-dalek` 5.0.0 → 5.1.0 for RUSTSEC-2026-0620 (wrong results from
+  the AVX-512 backend on attacker-chosen points). This app never enabled that
+  backend, so shipped builds were not affected; the update clears the
+  advisory.
+
+- The Linux `.deb` and `.rpm` packages recommend `xdg-desktop-portal-gtk` or
+  `zenity`. Without either, "Send file" and other file pickers did nothing at
+  all on a minimal desktop.
+
 ### Security
 
 - A peer whose identity key is weaker than 2048-bit RSA is refused, and
@@ -50,6 +68,16 @@ predate tagged releases.
   toast.
 
 ### Fixed
+
+- A desktop host with one peer connected said "2 connected": the listener
+  waiting for the next peer was counted as a person. Starting to host also
+  showed the same "Listening on port …" notice twice.
+
+- The terminal client no longer greets a fresh install with "History
+  unreadable — nothing is being saved". Quitting at the first-run password
+  prompt used to save an (empty) history under a key that was never written
+  down, so the next launch, with a new identity, could not read it. Nothing is
+  saved now until the identity itself is.
 
 - Relay with hole punching on Windows: a failed punch attempt ran about
   1.5 s past its time limit before falling back to the relay, because a

@@ -284,7 +284,9 @@ export default function App() {
   // reachability status, not among the conversations.
   const listRows = contacts.filter((c) => !c.placeholder);
   const listeners = contacts.filter((c) => c.placeholder);
-  const connCount = convs.filter((c) => c.connected).length;
+  // People, not listeners: a host's listener holds a live session too, and
+  // counting it made a host with one peer read "2 connected".
+  const connCount = listRows.filter((c) => c.state === "connected").length;
 
   async function openConv(id) {
     setActiveId(id);
@@ -327,11 +329,23 @@ export default function App() {
 
   // The saved contact behind a conversation: the bridge's own association
   // first, then a matching verified fingerprint.
-  function contactFor(c) {
+  function savedContactFor(c) {
     if (!c) return null;
     return savedContacts.find((k) => k.chat_id === c.id)
       || (c.fingerprint ? savedContacts.find((k) => k.fingerprint === c.fingerprint) : null)
       || null;
+  }
+
+  // What Reconnect dials: the saved contact, or else the address the user
+  // dialled to start this conversation — without it a conversation begun by
+  // typing an address could only offer "Copy invite link" once it went quiet.
+  function contactFor(c) {
+    const saved = savedContactFor(c);
+    if (saved) return saved;
+    const dialAddress = c && convs.find((s) => s.id === c.id)?.dial_address;
+    return dialAddress
+      ? { address: dialAddress, reachable: true, trust: c.trust, fromDial: true }
+      : null;
   }
 
   // Throws on failure: the offline strip shows what went wrong and what the
@@ -339,7 +353,8 @@ export default function App() {
   async function reconnect(c) {
     const k = contactFor(c);
     if (!k) return;
-    await api.connectContact(k.id);
+    if (k.fromDial) await api.redial(c.id);
+    else await api.connectContact(k.id);
     refresh();
   }
 

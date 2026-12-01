@@ -176,6 +176,26 @@ pub(crate) async fn unblock_contact(
     Ok(())
 }
 
+/// Dial a conversation again at the address the user dialled to start it
+/// (`ChatManager::redial`), into the same conversation. The offline strip's
+/// Reconnect for a conversation that has no saved contact.
+#[tauri::command]
+pub(crate) async fn redial(id: String, state: tauri::State<'_, Bridge>) -> Result<(), String> {
+    ensure_ready(&state)?;
+    let uuid = parse_id(&id)?;
+    let pk = lock_or_recover(&state.identity)
+        .private_key()
+        .map_err(|e| e.to_string())?;
+    state
+        .manager
+        .lock()
+        .await
+        .redial(uuid, pk)
+        .await
+        .map(|_chat_id| ())
+        .map_err(|e| e.to_string())
+}
+
 /// Dial a stored contact via `connect_to_contact`, which keeps the contact in
 /// ONE conversation and applies the blocked check, every candidate address and
 /// the relay fallback. Never dial `connect_to_host` directly here.

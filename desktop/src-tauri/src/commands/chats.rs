@@ -20,6 +20,10 @@ pub(crate) struct ConvSummary {
     /// Unseen peer messages, from the read mark persisted in the history, so
     /// anything that arrived while the app was closed is still badged.
     unread: usize,
+    /// The `host:port` the user dialled to start this conversation, which
+    /// `redial` goes back to; `null` when there is none (a listener's
+    /// incoming conversation, or history from before it was recorded).
+    dial_address: Option<String>,
     /// RFC 3339 timestamp of the newest message.
     last_at: Option<String>,
 }
@@ -68,6 +72,7 @@ pub(crate) async fn list_conversations(
                 verified: chat.peer_fingerprint.is_some(),
                 messages: chat.messages.len(),
                 unread: chat.unread_count(),
+                dial_address: chat.dial_address.clone(),
                 last_at: chat.messages.last().map(|m| m.timestamp.to_rfc3339()),
             });
         }
@@ -363,7 +368,7 @@ async fn file_message_path(
 /// gate as the `tests` module itself, which is off on Windows (see
 /// Cargo.toml): a plain `cfg(test)` here named a module that does not exist
 /// there, and the Windows test build did not compile.
-fn open_path_os(path: &Path, reveal: bool) -> std::io::Result<()> {
+pub(crate) fn open_path_os(path: &Path, reveal: bool) -> std::io::Result<()> {
     #[cfg(all(test, not(windows)))]
     {
         crate::tests::opened::record(path, reveal);
@@ -681,15 +686,30 @@ pub(crate) async fn open_url(url: String, state: tauri::State<'_, Bridge>) -> Re
     if !(lower.starts_with("http://") || lower.starts_with("https://")) {
         return Err("Only http(s) links can be opened".to_string());
     }
-    #[cfg(target_os = "windows")]
-    let result = std::process::Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", &url])
-        .spawn();
-    #[cfg(target_os = "macos")]
-    let result = std::process::Command::new("open").arg(&url).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let result = std::process::Command::new("xdg-open").arg(&url).spawn();
-    result.map(|_| ()).map_err(|e| e.to_string())
+    open_url_os(&url).map_err(|e| e.to_string())
+}
+
+/// Hand a checked web URL to the system browser. Under `cfg(test)` it is
+/// recorded instead (like [`open_path_os`]), so the accepting half of
+/// `open_url` can be tested without starting a browser.
+fn open_url_os(url: &str) -> std::io::Result<()> {
+    #[cfg(all(test, not(windows)))]
+    {
+        crate::tests::opened::record_url(url);
+        Ok(())
+    }
+    #[cfg(not(all(test, not(windows))))]
+    {
+        #[cfg(target_os = "windows")]
+        let result = std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn();
+        #[cfg(target_os = "macos")]
+        let result = std::process::Command::new("open").arg(url).spawn();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let result = std::process::Command::new("xdg-open").arg(url).spawn();
+        result.map(|_| ())
+    }
 }
 
 #[tauri::command]
@@ -738,5 +758,37 @@ mod size_tests {
             display_text("hi"),
             std::borrow::Cow::Borrowed("hi")
         ));
+    }
+
+    /// The cut backs off to the character boundary *below* the cap, and the
+    /// note counts exactly what was left out. (Two-byte characters from an
+    /// even offset always land on a boundary, which never exercised the loop.)
+    #[test]
+    fn a_cut_inside_a_character_backs_off_and_counts_the_rest() {
+        let text = format!("a{}", "ü".repeat(MAX_DISPLAY_TEXT_BYTES));
+        let shown = display_text(&text);
+        let cut = MAX_DISPLAY_TEXT_BYTES - 1;
+        assert!(shown.starts_with(&text[..cut]));
+        assert!(!shown.starts_with(&text[..cut + 2]));
+        let rest_kib = (text.len() - cut).div_ceil(1024);
+        assert_eq!(rest_kib, 257);
+        assert!(
+            shown.contains("[… 257 KiB more not shown"),
+            "{}",
+            &shown[cut..]
+        );
+    }
+
+    #[test]
+    fn kinds_and_transports_reach_the_frontend_by_name() {
+        use messenger_core::types::{ChatKind, Transport};
+        assert_eq!(
+            [ChatKind::Dm, ChatKind::Group, ChatKind::Channel].map(kind_str),
+            ["dm", "group", "channel"]
+        );
+        assert_eq!(
+            [Transport::Direct, Transport::Relay, Transport::Server].map(transport_str),
+            ["direct", "relay", "server"]
+        );
     }
 }

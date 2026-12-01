@@ -1150,4 +1150,79 @@ mod tests {
         assert!(matches!(join, RelayStream::Relayed(_)));
         exchange_ping_pong(host, join).await;
     }
+
+    /// A token is exactly `2 × RELAY_TOKEN_BYTES` hex digits; anything else is
+    /// refused before it reaches the pairing table.
+    #[test]
+    fn only_a_full_length_hex_token_is_accepted() {
+        let good = "ab".repeat(RELAY_TOKEN_BYTES);
+        assert!(validate_token(&good).is_ok());
+        assert!(validate_token(&good.to_uppercase()).is_ok());
+        for bad in [
+            String::new(),
+            good[1..].to_string(),
+            format!("{good}a"),
+            format!("{}zz", &good[2..]),
+            format!("{}--", &good[2..]),
+        ] {
+            assert!(validate_token(&bad).is_err(), "accepted {bad:?}");
+        }
+    }
+
+    /// Candidates the relay forwards are bounded in length and in number.
+    #[test]
+    fn forwarded_candidates_are_bounded() {
+        let at_limit = "1".repeat(MAX_CANDIDATE_CHARS);
+        let caps = sanitize_caps(PunchCaps {
+            local_addrs: std::iter::once("2".repeat(MAX_CANDIDATE_CHARS + 1))
+                .chain(std::iter::repeat_n(at_limit.clone(), 20))
+                .collect(),
+        });
+        assert_eq!(
+            caps.local_addrs,
+            vec![at_limit; crate::network::punch::MAX_PUNCH_CANDIDATES]
+        );
+    }
+
+    /// Bridged sockets carry TCP keepalive, so a peer that vanished without a
+    /// FIN does not hold its half of the bridge for ever.
+    #[tokio::test]
+    async fn bridged_sockets_have_keepalive_on() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        assert!(!socket2::SockRef::from(&stream).keepalive().unwrap());
+        enable_keepalive(&stream, "test");
+        assert!(socket2::SockRef::from(&stream).keepalive().unwrap());
+    }
+
+    /// A relay that answered and then dropped the connection is a failure, not
+    /// an old relay: only silence before any answer means "retry without
+    /// punching". Retrying on any drop re-registered with a server that had
+    /// already understood the request.
+    #[tokio::test]
+    async fn a_relay_that_answered_then_dropped_is_not_retried_as_legacy() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = accepted.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = recv_packet(&mut stream).await;
+                let _ = send_relay_message(&mut stream, &RelayResponse::Waiting).await;
+                // ... and hang up.
+            }
+        });
+        let token = "ab".repeat(RELAY_TOKEN_BYTES);
+        let result = connect_to_relay_with(&addr.to_string(), &token, true, true).await;
+        assert!(result.is_err());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            accepted.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the client retried a relay that had answered"
+        );
+    }
 }

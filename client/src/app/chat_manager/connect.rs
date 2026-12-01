@@ -195,7 +195,9 @@ impl ChatManager {
 
         self.is_hosting = true;
         self.hosting_port = Some(port);
-        self.add_toast(ToastLevel::Info, format!("Listening on port {}", port));
+        // No toast here: the session's `SessionEvent::Listening` announces the
+        // listener once it is running, and saying it here as well stacked two
+        // identical notices on every host start.
         tracing::debug!(chat_count = %self.chats.len(), session_count = %self.sessions.len(), "Host session initialized");
 
         if self.config.enable_upnp && self.upnp_cancel.is_none() {
@@ -299,7 +301,39 @@ impl ChatManager {
         existing_chat_id: Option<Uuid>,
         privkey: RsaPrivateKey,
     ) -> Result<Uuid> {
-        self.connect_to_host_candidates(vec![(host.to_string(), port)], existing_chat_id, privkey)
+        let chat_id = self
+            .connect_to_host_candidates(vec![(host.to_string(), port)], existing_chat_id, privkey)
+            .await?;
+        // The address the user typed: what a later redial of this
+        // conversation goes back to (`redial`).
+        if let Some(chat) = self.chats.get_mut(&chat_id) {
+            chat.dial_address = Some(crate::util::format_host_port(host, port));
+        }
+        Ok(chat_id)
+    }
+
+    /// Dial a conversation's peer again at the address the user dialled to
+    /// start it (`Chat::dial_address`), into the same conversation. A route,
+    /// not trust: the handshake still checks the peer's key against the one
+    /// this conversation holds, and a changed key is warned about as usual.
+    pub async fn redial(&mut self, chat_id: Uuid, privkey: RsaPrivateKey) -> Result<Uuid> {
+        let chat = self
+            .chats
+            .get(&chat_id)
+            .ok_or_else(|| anyhow!("No such conversation"))?;
+        let address = chat.dial_address.clone().ok_or_else(|| {
+            anyhow!("This conversation has no address to dial — send them your invite link instead")
+        })?;
+        if let Some(fp) = chat.peer_fingerprint.as_deref() {
+            if self.is_fingerprint_blocked(fp) {
+                bail!("You blocked this contact — unblock them to connect");
+            }
+        }
+        if self.is_connected(&chat_id) {
+            return Ok(chat_id);
+        }
+        let (host, port) = crate::util::parse_host_port(&address, None)?;
+        self.connect_to_host(&host, port, Some(chat_id), privkey)
             .await
     }
 

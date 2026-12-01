@@ -191,6 +191,8 @@ const realApi = {
   myInviteLink: () => invoke("my_invite_link"),
   importInvite: (link) => invoke("import_invite", { link }),
   connectContact: (id) => invoke("connect_contact", { id }),
+  // Dial a conversation again at the address the user dialled to start it.
+  redial: (id) => invoke("redial", { id }),
   // Communities (Party servers). Single-word command params by convention.
   // `trust` is the second step of first-join verification: false asks the
   // bridge to stop and report the server fingerprint + SAS without sending
@@ -262,7 +264,7 @@ function makeMock() {
     },
     "22222222-2222-2222-2222-222222222222": {
       id: "22222222-2222-2222-2222-222222222222", title: "Bob", peer_fingerprint: "ffeeddccbbaa00998877665544332211f0e1d2c3b4a5968778695a4b3c2d1e0f",
-      participants: [], created_at: ago(3000), is_host_placeholder: false, transport: "relay", messages: [
+      participants: [], created_at: ago(3000), is_host_placeholder: false, transport: "relay", dial_address: "203.0.113.20:12345", messages: [
         { id: "m4", from_me: false, content: { type: "text", text: "let's verify fingerprints" }, timestamp: ago(95) },
       ],
     },
@@ -297,6 +299,7 @@ function makeMock() {
     connected: !!connected[c.id], placeholder: c.is_host_placeholder,
     verified: !!c.peer_fingerprint,
     messages: c.messages.length,
+    dial_address: c.dial_address || null,
     // Mirrors `Chat::unread_count`: trailing peer messages past the read mark,
     // so a thread that ends with your own reply never badges.
     unread: (() => {
@@ -446,6 +449,10 @@ function makeMock() {
       signed: true,
     }),
     connectContact: ok,
+    redial: async (id) => {
+      if (!chats[id]?.dial_address) throw new Error("This conversation has no address to dial — send them your invite link instead");
+      connected[id] = true;
+    },
     partyJoin: async (address, username, password, fingerprint = null) => {
       if (!fingerprint) return { status: "verify", fingerprint: "aa".repeat(32), sas: "123456 🎃🎈🎁" };
       seedParty(address, username);
@@ -632,6 +639,8 @@ export function summaryToConv(s) {
     state: s.connected ? "connected" : s.placeholder ? "hosting" : "offline",
     // Only claim "verified" once the fingerprint was actually confirmed.
     trust: s.verified ? "verified" : "unverified", unread: s.unread ?? 0, placeholder: s.placeholder,
+    // The `host:port` the user dialled to start it, for Reconnect.
+    dialAddress: s.dial_address || null,
   };
 }
 

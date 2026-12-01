@@ -484,6 +484,16 @@ of three ways:
   Also untested: `migrate_legacy_plaintext` and the Ed25519 hex helpers, which
   have no caller (see below).
 
+  **Re-run after the review fixes**, on the same five files: 477 mutants;
+  392 caught, 68 that do not compile, 6 that hang a test (caught), **11
+  missed**. All 11 are the ones classified above, and nothing else:
+  - equivalent: `rsa_rng` → `Default`, `|` → `^` in `derive_sas` and
+    `new_with_role`, and the read chunk size `*` → `+`;
+  - not worth a test: the verification window constant, the first
+    keep-alive tick, the initial idle deadline, the invite version field,
+    and the memory and time Argon2 caps at exactly their limit;
+  - no caller: `migrate_legacy_plaintext`.
+
 **Left open on purpose.** QUAL-10 (the async `IncomingFile` receiver has no
 caller in this workspace), `Identity::migrate_legacy_plaintext` and the
 Ed25519 hex helpers are public API of `messenger-core`, and the agent CLI
@@ -520,6 +530,148 @@ each now fixed with a test seen failing without the fix:
 Left as design decisions: whether accepting an `InviteMismatch` should rebind
 the contact (question 1 of the review), and a fuller listener-side identity
 model (question 2) beyond the address hint added here.
+
+### Third pass: the remaining untested entry points (2026-11-25)
+
+- **TUI-25 (new, fixed):** quitting at the terminal client's first-run
+  password prompt wrote `history.json.enc` under the key of an identity that
+  exists only in memory until that password is set. The next launch created
+  a new identity, could not decrypt the file, and opened a fresh install on
+  "History unreadable — nothing is being saved" until `:history-reset`.
+  `TuiApp::new_in` no longer installs a history key for a new identity; the
+  first-run setup installs it once the identity is on disk. Found by the first
+  test to start the TUI in a real terminal: `client it::cli::in_a_terminal`
+  (Linux, `script` for the pty) launches the binary twice over a throwaway
+  profile, checks that the alternate screen and paste mode are restored on
+  exit, and fails without the fix. Cross-platform: `tui::app::tests::
+  a_first_run_app_writes_no_history_until_the_identity_is_saved`. The desktop
+  app was checked and is not affected (its key is set only by `set_password`
+  and `unlock`).
+- **The dev mock** (`bridge.js`, what `npm run dev` runs in a plain browser)
+  is held to the real bridge's command surface in both directions, answers
+  every command with a promise, and boots into each `?mock=` state
+  (`bridge.mock.test.js`; each assertion fails under a matching mutation).
+
+- **The shipped desktop app, run against itself** (the `two-peers.ps1`
+  checklist, on Linux): two real `p2pem-desktop` builds (`tauri/custom-protocol`,
+  so the bundled `dist/` is served) with separate `P2PEM_DATA_DIR`s under Xvfb,
+  driven with xdotool. Passed: first-run password and backup screens; host →
+  dial → the same safety code on both screens (`98 67 55 🐢🐝🍕`) → accept;
+  messages both ways with delivery ticks; a 300 KB file held for acceptance,
+  accepted, and byte-identical on arrival (SHA-256) with no spool left; restart
+  → unlock → history, file row and "Verified" intact; re-dial lands in the same
+  conversation on both sides, auto-accepted as a returning peer. Found:
+  - **Fixed:** a host with one peer read "2 connected" (the listener was
+    counted as a person) — `App.test.jsx` "the connected count".
+  - **Fixed:** every host start showed "Listening on port N" twice —
+    `it::manager::hosting_announces_the_listener_once`.
+  - **Fixed (packaging):** on Linux, "Send file" did nothing at all when the
+    desktop had neither xdg-desktop-portal (over D-Bus) nor zenity: `rfd`
+    reports the failure as a cancel, so there was no message either. The
+    `.deb` and `.rpm` now recommend `xdg-desktop-portal-gtk` or `zenity`
+    (`tauri.conf.json` `bundle.linux`).
+  - **Fixed (design):** a conversation you started by dialling an address had
+    no saved contact, so once offline its strip offered only "Copy invite
+    link". It now keeps the address (`Chat::dial_address`) and Reconnect
+    redials it into the same conversation — client
+    `it::reconnect::a_dialled_conversation_can_be_redialled_from_itself`,
+    `chat_manager::tests::redial_needs_a_dialled_address_and_respects_a_block`,
+    desktop `tests::a_dialled_conversation_reports_its_address_and_redial_binds`,
+    `App.test.jsx` "redials the address the user dialled".
+  - **Noted:** the desktop app does not handle SIGTERM (no close-time flush);
+    history survived because the poll loop had already saved it.
+
+- **Mutation testing beyond the crypto files.** The same method over the
+  trust and access-control code: client `chat_manager/events.rs` and
+  `contacts.rs` (119 mutants) and server `dispatch.rs` and `state/blobs.rs`
+  (269). 56 survived the first run. Re-checked after the new tests: every
+  survivor is now caught except these, each settled:
+  - **Equivalent or log-only:** `blocking_io` never using `block_in_place`
+    (only frees a worker; nothing observable), the idle-expiry `<`/`<=` and
+    its log `!`, the `offset > 0` before a seek, two "not found" log
+    branches, and `files_page`'s progress guard, which only matters for a
+    listing entry larger than the page budget (unreachable with names capped).
+  - **Dead field:** `FileTransferState.seq` is written and never read.
+
+  Real gaps closed, each with a test seen failing under its mutant:
+  - **One caller hanging up dropped another session's unverified
+    conversation and mapping.**
+  - **A reconnect could fold into an unrelated conversation, or swallow a
+    dial that already held messages.**
+  - **Contacts:** a contact could follow the wrong chat; blocking or deleting
+    one contact could affect another; a key could be promoted onto the wrong
+    contact (both the bound and the by-key path).
+  - **Delivery and connection labels:** several messages awaiting receipts at
+    once, and a hole-punched connection labelled Direct.
+  - **Sharing files:** `share_file` and `set_file_permissions` could act on a
+    neighbouring share, and another member's in-flight upload counted against
+    your allowance.
+  - **File limits:** every file size cap at its exact edge, and a chunk read
+    past the end of a file panicking (memory store).
+  - **Uploads:** per-connection upload tracking and its release on
+    disconnect, rate-limited upload offers as retractable failed sends, disk
+    I/O on a single-threaded runtime, and idle-expiry counting.
+  - **Governance and identity:** governance replies and broadcasts, a join
+    bound to the handshake fingerprint, and DM file labels.
+
+- **Mutation testing, core network and file handling.** `util.rs`,
+  `transfer/receiver.rs`, `identity/invite.rs`, `network/ratelimit.rs`,
+  `network/punch.rs`, `network/relay.rs`: 314 mutants, 80 survived the first
+  run. Real gaps closed, each with a test seen failing under its mutant:
+  - **Two rate-limiter tests that could not fail.** `the_address_table_is_capped`
+    and `eviction_keeps_the_freshest_addresses` fed "fresh" addresses from one
+    IPv6 /64, which the limiter counts as one entry, so eviction could be
+    switched off unnoticed. They now use distinct /64s. Added: the window's
+    exact edge (per entry and per attempt), a refused knock keeping an address
+    known, and batch eviction.
+  - **Relay:** token validation, the bounds on forwarded candidates,
+    keepalive on bridged sockets, and a relay that answered then dropped not
+    being retried as a pre-punch server.
+  - **Punch:** a peer that can only dial in is accepted by the listener (over
+    loopback the dialers usually win first, which hid it).
+  - **Receiving:** a taken name gets the next free `_N`; any other I/O error
+    is reported as itself, not as "no free filename" after 1,000 attempts.
+  - **Invites:** validity at both exact edges and against the real clock.
+  - **Helpers:** timestamps, random bytes, hex, `format_size` past GB, MIME
+    guesses, and long names cut to the whole byte budget.
+
+  Left, each settled:
+  - **Equivalent:** the re-truncation guard and char-boundary loop in
+    `sanitize_filename`, the stem arithmetic (its result is always cut back to
+    the same length), the punch dial loop's `<`/`<=` against its deadline, a
+    listener-family `||`→`&&` (binds an unneeded listener), and the relay's
+    legacy-retry guards forced `true` (the retried path is unreachable).
+  - **Needs IPv6:** two listener-family mutants only differ when every
+    candidate is IPv6. This container has no IPv6 loopback, so the test was
+    not added unverified.
+  - **High latency only:** the joiner's selection grace (`SELECT_GRACE * 2` vs
+    `/ 2`) only matters with a round trip above ~1.5 s.
+  - **Races:** the relay's "timed out" vs "joiner dropped" message, and the
+    join-time expiry check, which the host's own timeout makes a second line
+    of defence.
+  - **Covered elsewhere:** `run_relay_server` and `shutdown_signal` by the
+    real-binary CLI tests in other crates, `mark_as_downloaded` on Windows CI,
+    `resign_for_test` is a test helper, `primary_local_ipv4` depends on the
+    machine's network, and the async `IncomingFile` has no caller (QUAL-10).
+
+- **Mutation testing, desktop commands.** `commands/chats.rs` and
+  `commands/auth.rs`: 117 mutants, 21 survived. Real gaps closed, each seen
+  failing under its mutant:
+  - **Links and the data folder launched the OS directly**, so the accepting
+    half of `open_url` had no test (blocking every link went unnoticed) and
+    `open_data_dir` none at all. Links now go through `open_url_os`, recorded
+    under test like `open_path_os`; `open_data_dir` reuses `open_path_os`,
+    which left the `open` crate unused, so it was removed.
+  - `delete_chat` and `cancel_transfer` through the commands; `display_text`'s
+    cut inside a character and its KiB count (two-byte text from an even
+    offset never reached the loop); a preview at exactly the 4 MiB cap; a file
+    message with no recorded location; the kind/transport names.
+
+  Re-check: 45 mutants on those functions, 2 survived, both equivalent:
+  `backup_identity_to`'s fallback for a destination that does not exist yet
+  (it can never equal the existing identity file), and `get_conversation`'s
+  `>`/`>=` at exactly the display cap (`display_text` returns such text
+  unchanged). `launch_with_os` is the OS launch itself.
 
 ## Method and limits
 

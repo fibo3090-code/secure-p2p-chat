@@ -549,4 +549,52 @@ describe("App — reconnecting an offline conversation", () => {
     expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
     expect(api.connectContact).not.toHaveBeenCalled();
   });
+
+  it("redials the address the user dialled when no saved contact matches", async () => {
+    // A conversation begun by typing an address has no contact; once the peer
+    // went quiet it could only offer the invite link. It keeps that address.
+    const api = readyApi({
+      listConversations: [{ ...conv, connected: false, dial_address: "198.51.100.7:12345" }],
+      listContacts: [contact("k-stranger")],
+      connectContact: vi.fn(async () => {}),
+      redial: vi.fn(async () => {}),
+    });
+    render(<App />);
+    await userEvent.click(await screen.findByRole("option", { name: /Alice/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
+    await waitFor(() => expect(api.redial).toHaveBeenCalledWith("chat-1"));
+    expect(api.connectContact).not.toHaveBeenCalled();
+  });
+
+  it("prefers a saved contact over the dialled address", async () => {
+    const api = readyApi({
+      listConversations: [{ ...conv, connected: false, dial_address: "198.51.100.7:12345" }],
+      listContacts: [contact("k-linked", { chat_id: "chat-1" })],
+      connectContact: vi.fn(async () => {}),
+      redial: vi.fn(async () => {}),
+    });
+    render(<App />);
+    await userEvent.click(await screen.findByRole("option", { name: /Alice/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "Reconnect" }));
+    await waitFor(() => expect(api.connectContact).toHaveBeenCalledWith("k-linked"));
+    expect(api.redial).not.toHaveBeenCalled();
+  });
+});
+
+describe("App — the connected count", () => {
+  it("counts the people connected, not the listener waiting for the next one", async () => {
+    // A host's listener is a conversation row with a live session, so it read
+    // as connected: a host with one peer said "2 connected" (seen running two
+    // real apps side by side).
+    readyApi({
+      listConversations: [
+        conv,
+        { ...conv, id: "listener", title: "Host on :23461", connected: true, placeholder: true, last: "" },
+      ],
+    });
+    render(<App />);
+    await screen.findByLabelText(/^1 connected\./);
+    expect(screen.queryByLabelText(/^2 connected/)).toBeNull();
+    expect(screen.queryByText(/2 connected/)).toBeNull();
+  });
 });
