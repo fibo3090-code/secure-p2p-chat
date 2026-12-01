@@ -236,3 +236,78 @@ async fn a_connection_password_is_enforced_over_the_relay() {
         }
     }
 }
+
+/// Reconnect from the conversation itself: the address the user dialled is
+/// kept with the conversation (across a restart), and `redial` goes back to
+/// it *into that conversation* — no fresh chat, no second safety-code prompt
+/// for a peer both sides verified, and messages flow again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dialled_conversation_can_be_redialled_from_itself() {
+    let host_dir = tempfile::tempdir().expect("host dir");
+    let client_dir = tempfile::tempdir().expect("client dir");
+    let client_history = client_dir.path().join("history.json.enc");
+    let history_key = [7u8; 32];
+    let mut host = manager_in(host_dir.path());
+    host.set_history_key([9u8; 32]);
+    let mut client = manager_in(client_dir.path());
+    client.set_history_key(history_key);
+    let (host_key, client_key) = (rsa_key(), rsa_key());
+
+    let port = host_on_any_port(&mut host, host_key.clone()).await;
+    let (host_chat, client_chat) =
+        dial_and_verify(&mut host, &mut client, port, client_key.clone()).await;
+    assert_eq!(
+        client
+            .get_chat(client_chat)
+            .unwrap()
+            .dial_address
+            .as_deref(),
+        Some(format!("127.0.0.1:{port}").as_str())
+    );
+    assert_eq!(
+        host.get_chat(host_chat).unwrap().dial_address,
+        None,
+        "a listener did not dial anyone"
+    );
+
+    // The dialling side restarts; the address comes back with the history.
+    client.save_history(&client_history).expect("save");
+    drop(client);
+    pump_pair(
+        &mut host,
+        &mut ChatManager::default(),
+        "host sees the drop",
+        |h, _| !h.is_connected(&host_chat),
+    )
+    .await;
+    let mut client = manager_in(client_dir.path());
+    client.set_history_key(history_key);
+    client
+        .load_history_auto(&client_history, &history_key)
+        .expect("load");
+    assert!(host.check_rehost_needed());
+    host.start_host(port, host_key).await.expect("rehost");
+
+    let redialled = client
+        .redial(client_chat, client_key)
+        .await
+        .expect("redial");
+    assert_eq!(redialled, client_chat, "a redial reuses its conversation");
+    pump_pair(&mut host, &mut client, "redialled session", |h, c| {
+        h.is_connected(&host_chat) && c.is_connected(&client_chat)
+    })
+    .await;
+    assert!(
+        host.pending_fingerprint().is_none() && client.pending_fingerprint().is_none(),
+        "a peer both sides verified must not be prompted again"
+    );
+    assert_eq!(conversations(&client), vec![client_chat]);
+
+    client
+        .send_message(client_chat, "back".to_string())
+        .expect("send after redial");
+    pump_pair(&mut host, &mut client, "message after redial", |h, _| {
+        texts(h, host_chat) == ["back"]
+    })
+    .await;
+}

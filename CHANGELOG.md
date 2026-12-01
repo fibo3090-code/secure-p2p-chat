@@ -11,6 +11,19 @@ predate tagged releases.
 
 ## [Unreleased]
 
+### Added
+
+- A conversation you started by typing someone's address now offers
+  **Reconnect** once they go offline: the app remembers the address you dialled
+  and calls it again into the same conversation. Before, it could only offer to
+  copy your invite link. The peer's key is still checked on every reconnect.
+
+### Changed
+
+- The Linux `.deb` and `.rpm` packages recommend `xdg-desktop-portal-gtk` or
+  `zenity`. Without either, "Send file" and other file pickers did nothing at
+  all on a minimal desktop.
+
 ### Security
 
 - A peer whose identity key is weaker than 2048-bit RSA is refused, and

@@ -589,6 +589,7 @@ fn frontend_payload_keys_bind_to_command_args() {
         ("block_contact", json!({ "id": uuid })),
         ("unblock_contact", json!({ "id": uuid })),
         ("connect_contact", json!({ "id": uuid })),
+        ("redial", json!({ "id": uuid })),
         ("import_invite", json!({ "link": "not-a-link" })),
         // Dead endpoints: the connection fails, but only after the args bind.
         (
@@ -2417,6 +2418,40 @@ fn two_desktop_apps_connect_verify_and_exchange_a_message() {
                 .iter()
                 .any(|m| m["from_me"] == true && m["delivered"] == true)
     });
+}
+
+/// The conversation a dial started carries the address the user dialled, so
+/// the offline strip can offer Reconnect; the listener's side has none. A
+/// redial of a conversation that is already connected changes nothing.
+#[test]
+fn a_dialled_conversation_reports_its_address_and_redial_binds() {
+    let (host, client, host_chat, client_chat) = connected_pair();
+    let summary = |h: &Harness, id: &str| {
+        h.ipc("list_conversations", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    let dialled = summary(&client, &client_chat)["dial_address"].clone();
+    assert!(
+        dialled
+            .as_str()
+            .is_some_and(|a| a.starts_with("127.0.0.1:")),
+        "{dialled}"
+    );
+    assert!(summary(&host, &host_chat)["dial_address"].is_null());
+
+    client
+        .ipc_binds("redial", json!({ "id": client_chat }))
+        .expect("a connected conversation redials as a no-op");
+    let err = host
+        .ipc_binds("redial", json!({ "id": host_chat }))
+        .expect_err("the listener has no address to dial");
+    assert!(format!("{err:?}").contains("invite link"), "{err:?}");
 }
 
 /// mDNS reveals presence on the LAN, so with the setting off the command

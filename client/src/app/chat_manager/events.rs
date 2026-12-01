@@ -551,6 +551,7 @@ impl ChatManager {
             return;
         }
         let transport = fresh.transport;
+        let dialled = fresh.dial_address.clone();
         let Some(existing) = self.idle_conversation_with(fingerprint, session_id) else {
             return;
         };
@@ -560,6 +561,10 @@ impl ChatManager {
         if let Some(chat) = self.chats.get_mut(&existing) {
             chat.transport = transport;
             chat.reset_sequences();
+            // The address that just reached them is the one to redial.
+            if dialled.is_some() {
+                chat.dial_address = dialled;
+            }
         }
         for chat in self.contact_to_chat.values_mut() {
             if *chat == session_id {

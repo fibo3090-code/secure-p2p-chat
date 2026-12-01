@@ -565,14 +565,19 @@ model (question 2) beyond the address hint added here.
     counted as a person) — `App.test.jsx` "the connected count".
   - **Fixed:** every host start showed "Listening on port N" twice —
     `it::manager::hosting_announces_the_listener_once`.
-  - **Open (packaging):** on Linux, "Send file" does nothing at all when the
-    desktop has neither xdg-desktop-portal (over D-Bus) nor zenity: `rfd`
-    reports the failure as a cancel, so there is no message either. The
-    `.deb`/`.rpm` declare no dependency on either; a `Recommends` on
-    `xdg-desktop-portal-gtk | zenity` would cover it.
-  - **Open (design):** a conversation you started by dialling an address has
-    no saved contact, so once offline its strip offers only "Copy invite link",
-    not a redial of the address you used.
+  - **Fixed (packaging):** on Linux, "Send file" did nothing at all when the
+    desktop had neither xdg-desktop-portal (over D-Bus) nor zenity: `rfd`
+    reports the failure as a cancel, so there was no message either. The
+    `.deb` and `.rpm` now recommend `xdg-desktop-portal-gtk` or `zenity`
+    (`tauri.conf.json` `bundle.linux`).
+  - **Fixed (design):** a conversation you started by dialling an address had
+    no saved contact, so once offline its strip offered only "Copy invite
+    link". It now keeps the address (`Chat::dial_address`) and Reconnect
+    redials it into the same conversation — client
+    `it::reconnect::a_dialled_conversation_can_be_redialled_from_itself`,
+    `chat_manager::tests::redial_needs_a_dialled_address_and_respects_a_block`,
+    desktop `tests::a_dialled_conversation_reports_its_address_and_redial_binds`,
+    `App.test.jsx` "redials the address the user dialled".
   - **Noted:** the desktop app does not handle SIGTERM (no close-time flush);
     history survived because the poll loop had already saved it.
 

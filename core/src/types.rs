@@ -38,6 +38,12 @@ pub struct Chat {
     /// it with the peer address.
     #[serde(default)]
     pub title_is_custom: bool,
+    /// The `host:port` the user dialled to start this conversation, so it can
+    /// be dialled again once the peer is offline. Only ever an address the user
+    /// typed themselves; a listener's incoming conversations have none. It is
+    /// a route, never trust: a redial still checks the peer's key.
+    #[serde(default)]
+    pub dial_address: Option<String>,
 }
 
 impl Chat {
@@ -61,6 +67,7 @@ impl Chat {
             is_host_placeholder: false,
             read_count: 0,
             title_is_custom: false,
+            dial_address: None,
         }
     }
 
@@ -526,6 +533,18 @@ mod tests {
         assert!(c.relay_server.is_none());
         // A config saved before the setting existed gets the private default.
         assert_eq!(c.notification_content, NotificationContent::SenderOnly);
+    }
+
+    /// A dialled address survives save/load; history from before it existed
+    /// loads with none (no Reconnect offered, as before).
+    #[test]
+    fn dial_address_persists_and_defaults_for_old_history() {
+        let old = old_chat();
+        assert_eq!(old.dial_address, None);
+        let mut c = old;
+        c.dial_address = Some("203.0.113.5:12345".into());
+        let back: Chat = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.dial_address.as_deref(), Some("203.0.113.5:12345"));
     }
 
     #[test]

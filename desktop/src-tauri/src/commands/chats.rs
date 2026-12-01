@@ -20,6 +20,10 @@ pub(crate) struct ConvSummary {
     /// Unseen peer messages, from the read mark persisted in the history, so
     /// anything that arrived while the app was closed is still badged.
     unread: usize,
+    /// The `host:port` the user dialled to start this conversation, which
+    /// `redial` goes back to; `null` when there is none (a listener's
+    /// incoming conversation, or history from before it was recorded).
+    dial_address: Option<String>,
     /// RFC 3339 timestamp of the newest message.
     last_at: Option<String>,
 }
@@ -68,6 +72,7 @@ pub(crate) async fn list_conversations(
                 verified: chat.peer_fingerprint.is_some(),
                 messages: chat.messages.len(),
                 unread: chat.unread_count(),
+                dial_address: chat.dial_address.clone(),
                 last_at: chat.messages.last().map(|m| m.timestamp.to_rfc3339()),
             });
         }

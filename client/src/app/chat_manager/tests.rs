@@ -3362,3 +3362,23 @@ fn associating_a_contact_twice_lists_it_once() {
     mgr.associate_contact_with_chat(contact, chat);
     assert_eq!(mgr.chats[&chat].participants, [contact]);
 }
+
+/// Redial goes only where the user dialled before, and never past a block.
+#[tokio::test]
+async fn redial_needs_a_dialled_address_and_respects_a_block() {
+    let (mut mgr, chat) = manager_with_chat("Peer");
+    let key = crate::core::generate_rsa_keypair(crate::RSA_KEY_BITS).unwrap();
+    let err = mgr.redial(chat, key.clone()).await.unwrap_err();
+    assert!(err.to_string().contains("invite link"), "{err}");
+    assert!(mgr.redial(Uuid::new_v4(), key.clone()).await.is_err());
+
+    let fingerprint = "ab".repeat(32);
+    let chat_ref = mgr.chats.get_mut(&chat).unwrap();
+    chat_ref.dial_address = Some("127.0.0.1:9".into());
+    chat_ref.peer_fingerprint = Some(fingerprint.clone());
+    mgr.import_contact(contact_with("Blocked", &fingerprint, TrustState::Blocked))
+        .unwrap();
+    let err = mgr.redial(chat, key).await.unwrap_err();
+    assert!(err.to_string().contains("blocked"), "{err}");
+    assert!(!mgr.is_connected(&chat));
+}
