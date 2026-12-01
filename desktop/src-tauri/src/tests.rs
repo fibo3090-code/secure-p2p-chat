@@ -699,6 +699,109 @@ fn open_url_rejects_non_web_schemes() {
     }
 }
 
+/// The accepting half of `open_url`: plain web links, in any case, reach the
+/// system browser exactly as written (recorded under test, not launched).
+#[test]
+fn open_url_hands_web_links_to_the_browser() {
+    let _serial = opened_test();
+    opened::take_urls();
+    let h = ready_harness();
+    for url in ["https://example.org/a?b=c", "HTTP://Example.org/"] {
+        h.ipc("open_url", json!({ "url": url }))
+            .unwrap_or_else(|e| panic!("`{url}` was refused: {e}"));
+    }
+    assert_eq!(
+        opened::take_urls(),
+        ["https://example.org/a?b=c", "HTTP://Example.org/"]
+    );
+}
+
+/// "Open data folder" opens the folder the history lives in.
+#[test]
+fn open_data_dir_opens_the_folder_holding_the_history() {
+    let _serial = opened_test();
+    let h = ready_harness();
+    let shown = h.ipc("open_data_dir", json!({})).unwrap();
+    let dir = h.bridge().history_path.parent().unwrap().to_path_buf();
+    assert_eq!(shown, json!(dir.display().to_string()));
+    assert_eq!(opened::take(), [(dir, false)]);
+}
+
+/// Deleting a conversation removes it, and cancelling a transfer cancels it —
+/// through the commands, not only the manager methods behind them.
+#[test]
+fn delete_chat_and_cancel_transfer_take_effect() {
+    use messenger_core::types::{FileTransferState, TransferDirection, TransferStatus};
+    let h = ready_harness();
+    let chat = h.seed_chat_with_incoming("Doomed", 1);
+    let transfer = uuid::Uuid::new_v4();
+    let manager = h.bridge().manager.clone();
+    tauri::async_runtime::block_on(async {
+        manager
+            .lock()
+            .await
+            .insert_transfer_for_test(FileTransferState {
+                id: transfer,
+                chat_id: chat,
+                filename: "big.iso".into(),
+                size: 10,
+                received: 5,
+                status: TransferStatus::InProgress,
+                seq: 0,
+                direction: TransferDirection::Outgoing,
+            });
+    });
+    h.ipc("cancel_transfer", json!({ "id": transfer.to_string() }))
+        .unwrap();
+    let listed = h.ipc("list_transfers", json!({})).unwrap();
+    assert_eq!(listed[0]["status"], "cancelled", "{listed}");
+
+    h.ipc("delete_chat", json!({ "id": chat.to_string() }))
+        .unwrap();
+    let convs = h.ipc("list_conversations", json!({})).unwrap();
+    assert!(
+        !convs
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == chat.to_string()),
+        "{convs}"
+    );
+}
+
+/// A file message whose location was never recorded says so, rather than
+/// claiming it is not a file at all.
+#[test]
+fn a_file_message_without_a_location_says_so() {
+    let h = ready_harness();
+    let files = tempfile::tempdir().unwrap();
+    let path = files.path().join("lost.png");
+    std::fs::write(&path, b"x").unwrap();
+    let (chat, msg) = h.seed_file_message(&path, false);
+    let manager = h.bridge().manager.clone();
+    tauri::async_runtime::block_on(async {
+        let mut m = manager.lock().await;
+        let message = m
+            .chats
+            .get_mut(&chat)
+            .unwrap()
+            .messages
+            .iter_mut()
+            .find(|m| m.id == msg)
+            .unwrap();
+        if let messenger_core::types::MessageContent::File { path, .. } = &mut message.content {
+            *path = None;
+        }
+    });
+    let err = h
+        .ipc(
+            "file_preview",
+            json!({ "id": chat.to_string(), "msg": msg.to_string() }),
+        )
+        .unwrap_err();
+    assert_eq!(err_text(&err), "This file's location was not recorded");
+}
+
 #[test]
 fn settings_roundtrip_and_validation() {
     let h = ready_harness();
@@ -1357,6 +1460,10 @@ fn file_previews_are_raster_images_under_the_cap_only() {
         preview("huge.png", &vec![0u8; 4 * 1024 * 1024 + 1]),
         Value::Null,
         "an image over the cap would balloon the webview"
+    );
+    assert!(
+        preview("edge.png", &vec![0u8; 4 * 1024 * 1024]).is_string(),
+        "an image of exactly the cap is still previewed"
     );
 }
 
@@ -2555,6 +2662,16 @@ pub(crate) mod opened {
 
     pub(super) fn take() -> Vec<(PathBuf, bool)> {
         std::mem::take(&mut *OPENED.lock().unwrap())
+    }
+
+    static URLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    pub(crate) fn record_url(url: &str) {
+        URLS.lock().unwrap().push(url.to_string());
+    }
+
+    pub(super) fn take_urls() -> Vec<String> {
+        std::mem::take(&mut *URLS.lock().unwrap())
     }
 }
 

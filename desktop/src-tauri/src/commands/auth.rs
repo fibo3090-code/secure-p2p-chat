@@ -448,7 +448,8 @@ pub(crate) fn open_data_dir(state: tauri::State<'_, Bridge>) -> Result<String, S
         .parent()
         .ok_or_else(|| "no data directory".to_string())?
         .to_path_buf();
-    open::that(&dir).map_err(|e| e.to_string())?;
+    // Through the same seam as opening a file, so a test sees what would open.
+    super::chats::open_path_os(&dir, false).map_err(|e| e.to_string())?;
     Ok(dir.display().to_string())
 }
 
