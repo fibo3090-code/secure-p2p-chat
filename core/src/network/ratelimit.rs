@@ -400,4 +400,20 @@ mod tests {
         rl.check_at(net6(100), now + Duration::from_millis(100));
         assert_eq!(rl.tracked_addresses(), 31, "two evicted, one added");
     }
+
+    /// The edge holds per attempt too, not only for whole entries: with a more
+    /// recent attempt keeping the address in the table, the one exactly a
+    /// window old no longer counts.
+    #[test]
+    fn each_attempt_expires_at_exactly_one_window() {
+        let window = Duration::from_secs(10);
+        let mut rl = RateLimiter::with_limits(2, window);
+        let now = Instant::now();
+        assert!(!rl.check_at(ip(1), now));
+        assert!(!rl.check_at(ip(1), now + Duration::from_secs(1)));
+        assert!(
+            !rl.check_at(ip(1), now + window),
+            "the first attempt still counted at exactly one window"
+        );
+    }
 }
