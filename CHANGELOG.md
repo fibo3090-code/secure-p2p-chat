@@ -20,6 +20,11 @@ predate tagged releases.
 
 ### Changed
 
+- `curve25519-dalek` 5.0.0 → 5.1.0 for RUSTSEC-2026-0620 (wrong results from
+  the AVX-512 backend on attacker-chosen points). This app never enabled that
+  backend, so shipped builds were not affected; the update clears the
+  advisory.
+
 - The Linux `.deb` and `.rpm` packages recommend `xdg-desktop-portal-gtk` or
   `zenity`. Without either, "Send file" and other file pickers did nothing at
   all on a minimal desktop.
