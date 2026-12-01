@@ -654,6 +654,25 @@ model (question 2) beyond the address hint added here.
     `resign_for_test` is a test helper, `primary_local_ipv4` depends on the
     machine's network, and the async `IncomingFile` has no caller (QUAL-10).
 
+- **Mutation testing, desktop commands.** `commands/chats.rs` and
+  `commands/auth.rs`: 117 mutants, 21 survived. Real gaps closed, each seen
+  failing under its mutant:
+  - **Links and the data folder launched the OS directly**, so the accepting
+    half of `open_url` had no test (blocking every link went unnoticed) and
+    `open_data_dir` none at all. Links now go through `open_url_os`, recorded
+    under test like `open_path_os`; `open_data_dir` reuses `open_path_os`,
+    which left the `open` crate unused, so it was removed.
+  - `delete_chat` and `cancel_transfer` through the commands; `display_text`'s
+    cut inside a character and its KiB count (two-byte text from an even
+    offset never reached the loop); a preview at exactly the 4 MiB cap; a file
+    message with no recorded location; the kind/transport names.
+
+  Re-check: 45 mutants on those functions, 2 survived, both equivalent:
+  `backup_identity_to`'s fallback for a destination that does not exist yet
+  (it can never equal the existing identity file), and `get_conversation`'s
+  `>`/`>=` at exactly the display cap (`display_text` returns such text
+  unchanged). `launch_with_os` is the OS launch itself.
+
 ## Method and limits
 
 - Static reading of every file in each area, by thirteen auditors in parallel
