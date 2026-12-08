@@ -701,7 +701,7 @@ export default {
   "Running this server yourself? Paste the owner claim token it printed at startup here, once, to become its owner.": "C'est votre serveur ? Collez ici, une seule fois, le jeton de propriétaire qu'il a affiché au démarrage pour en devenir propriétaire.",
   "Port {port} is already used by another program. Port {next} is filled in — press Start hosting to try it.": "Le port {port} est déjà utilisé par un autre programme. Le port {next} est proposé : appuyez sur Démarrer l'écoute pour l'essayer.",
   "You blocked {name}. Their connections are refused without asking you, and nothing can be sent to them.": "Vous avez bloqué {name}. Ses tentatives de connexion sont refusées sans vous demander, et rien ne peut lui être envoyé.",
-  "Sent — not saved on their side yet": "Envoyé — pas encore enregistré chez votre correspondant",
+  "Sent — not saved yet": "Envoyé — pas encore enregistré",
   "Their connections are refused": "Ses connexions sont refusées",
   "You own this community. The one-time owner token you first joined with has been used, so enter the community's own password (the one its server was started with). It is saved after that.": "Vous êtes propriétaire de cette communauté. Le jeton de propriétaire à usage unique utilisé la première fois est épuisé : saisissez le mot de passe de la communauté (celui avec lequel son serveur a été lancé). Il sera ensuite enregistré.",
 };

@@ -386,7 +386,7 @@ function MessageItemInner({ m, preview, onOpen, onReveal, pos = "single", peerNa
       // as a contradiction once the file was delivered.
       // Until their receipt, the file sits with them unsaved (they may still
       // have to accept it): "Sent" alone read as received.
-      ? (mine ? (m.delivered ? t("Delivered") : t("Sent — not saved on their side yet")) : m.dir ? t("Saved to {folder}", { folder: m.dir }) : t("Saved"))
+      ? (mine ? (m.delivered ? t("Delivered") : t("Sent — not saved yet")) : m.dir ? t("Saved to {folder}", { folder: m.dir }) : t("Saved"))
       : `${m.progress}%`;
     const canOpen = done && m.hasPath;
     const open = canOpen && onOpen ? () => onOpen(m) : undefined;

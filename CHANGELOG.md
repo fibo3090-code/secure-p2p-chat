@@ -200,8 +200,8 @@ predate tagged releases.
   other person connects.
 - The conversation opens by itself once both safety codes are accepted (or a
   relay session connects), instead of leaving "Select a conversation".
-- A sent file reads "Sent — not saved on their side yet" until the receiver
-  saves it, instead of a "File sent" toast before they had even accepted it.
+- A sent file reads "Sent — not saved yet" until the receiver
+  saves it (they may still have to accept it), instead of a "File sent" toast before they had even accepted it.
 - A community owner asked for the password after a server restart is told
   why: the one-time owner token was used up.
 - French: "Connexion avec X terminée" and "Vous avez bloqué X" instead of

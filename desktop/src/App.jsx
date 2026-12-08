@@ -220,11 +220,20 @@ function AppShell() {
       const before = readyRef.current;
       readyRef.current = nowReady;
       if (before) {
-        const arrived = list.find((c) => nowReady.has(c.id) && !before.has(c.id));
-        if (arrived && openConvRef.current &&
-            (creatorOpenRef.current || (!activeIdRef.current && navRef.current === "chats"))) {
+        const arrivals = list.filter((c) => nowReady.has(c.id) && !before.has(c.id));
+        const first = arrivals[0];
+        const open = first && openConvRef.current &&
+          (creatorOpenRef.current || (!activeIdRef.current && navRef.current === "chats"));
+        if (open) {
           setCreatorOpen(false);
-          openConvRef.current(arrived.id);
+          openConvRef.current(first.id);
+        }
+        // Anyone who connected somewhere the user is not looking — a relay
+        // session joined from the Relays page said nothing at all.
+        for (const c of arrivals) {
+          const onScreen = (open && c.id === first.id) ||
+            (c.id === activeIdRef.current && navRef.current === "chats");
+          if (!onScreen) toast(t("Connected to {address}", { address: c.title }), "success");
         }
       }
       setConvs(list.map((c) => (
