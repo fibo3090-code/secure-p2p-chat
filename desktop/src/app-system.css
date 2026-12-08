@@ -66,7 +66,32 @@ body{font-family:var(--font);font-size:var(--fs);color:var(--text);background:va
   -webkit-font-smoothing:antialiased;line-height:1.5;overflow:hidden}
 #root{height:100vh}
 button{font-family:inherit;cursor:pointer;border:none;background:none;color:inherit}
-input,textarea{font-family:inherit;color:inherit}
+input,textarea,select{font-family:inherit;color:inherit}
+
+/* Native form controls (the popup of a <select>, scrollbars, date pickers)
+   follow color-scheme, not our tokens. Without it every dropdown opened as a
+   white system list on a dark theme. Every theme is dark except "light". */
+:root{color-scheme:dark}
+:root[data-theme="light"]{color-scheme:light}
+
+/* ============ SELECT ============
+   One look for every dropdown, built on the same tokens as .set-port. The
+   chevron is two gradients rather than an SVG data URL, so it can take
+   var(--dim) and follow the theme. */
+.select{appearance:none;-webkit-appearance:none;flex:none;max-width:100%;
+  height:31px;padding:0 30px 0 11px;border:1px solid var(--border);border-radius:var(--r-sm);
+  background-color:var(--s3);color:var(--text);font-size:13px;font-weight:500;cursor:pointer;
+  background-image:linear-gradient(45deg,transparent 50%,var(--dim) 50%),
+    linear-gradient(135deg,var(--dim) 50%,transparent 50%);
+  background-position:right 14px center,right 10px center;
+  background-size:4px 4px,4px 4px;background-repeat:no-repeat;
+  transition:border-color .13s,background-color .13s;text-overflow:ellipsis}
+.select:hover{border-color:var(--border-2);background-color:var(--s4)}
+.select:focus{border-color:var(--accent)}
+.select:disabled{opacity:.55;cursor:default}
+.select option{background:var(--s2);color:var(--text)}
+.select.is-sm{height:24px;padding:0 22px 0 8px;font-size:11.5px;
+  background-position:right 10px center,right 6px center}
 
 /* ============ KEYBOARD FOCUS ============
    One visible ring for everything focusable. The app had exactly one
@@ -933,8 +958,8 @@ input,textarea{font-family:inherit;color:inherit}
 .party-rowacts button{display:grid;place-items:center;width:24px;height:24px;border-radius:var(--r-sm);color:var(--faint)}
 .party-rowacts button:hover{background:var(--s3);color:var(--text)}
 .party-rowacts button.is-confirm{background:var(--error-fill);color:#fff;opacity:1}
-.party-rolesel{flex:none;opacity:0;transition:opacity .12s ease;background:var(--s2);color:var(--dim);
-  border:1px solid var(--border);border-radius:var(--r-sm);font-size:11px;padding:2px 3px;max-width:74px}
+.party-rolesel{opacity:0;transition:opacity .12s ease,border-color .13s,background-color .13s;
+  max-width:88px;text-transform:capitalize}
 .party-row:hover .party-rolesel,.party-row:focus-within .party-rolesel{opacity:1}
 
 .party-role{margin-left:auto;flex:none;font-size:11px;font-weight:700;letter-spacing:.04em;
