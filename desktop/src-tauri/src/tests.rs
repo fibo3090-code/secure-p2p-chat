@@ -648,6 +648,7 @@ fn frontend_payload_keys_bind_to_command_args() {
             }),
         ),
         ("party_clear_error", json!({ "server": uuid })),
+        ("party_reconnect", json!({ "server": uuid })),
         ("party_history", json!({ "server": uuid, "channel": uuid })),
         ("party_dm_history", json!({ "server": uuid, "peer": uuid })),
         (

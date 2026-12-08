@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
 import { cx, Avatar, Button, Input, PasswordInput, Page } from "./ui.jsx";
 import { api, onBridge, fmtTime, friendlyError } from "../lib/bridge.js";
+import { localizeBackend } from "../lib/backendText.js";
 import { toast } from "../lib/toast.js";
 import { SafetyGrid } from "./SafetyGrid.jsx";
 import { markRead, computeUnread, pruneTo } from "../lib/partyUnread.js";
@@ -63,6 +64,17 @@ function JoinForm({ onJoined, onCancel, initial }) {
   // the code below.
   const [verify, setVerify] = useState(null);
 
+  // Start from the name the user already chose for themselves.
+  useEffect(() => {
+    if (initial?.username) return;
+    let live = true;
+    api.authStatus().then((a) => {
+      const name = (a?.name || "").trim();
+      if (live && name && name !== "User") setUsername((u) => u || name.slice(0, MAX_USERNAME_CHARS));
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [initial?.username]);
+
   useEffect(() => {
     // A failure here is not cosmetic: parties.json holds the pinned fingerprint
     // of every community, and the bridge refuses to join when it cannot be read.
@@ -84,14 +96,16 @@ function JoinForm({ onJoined, onCancel, initial }) {
         setVerify({ address: addr.trim(), username: user.trim(), password: pass, ...res });
         return;
       }
-      toast(t("Connecting to {address}…", { address: addr.trim() }), "success");
+      // No "Connecting…" toast: the community's own header says so, and the
+      // toast outlived the join.
       setVerify(null);
       onJoined && onJoined();
     } catch (e) { setErr(friendlyError(e)); setVerify(null); }
     finally { setBusy(false); }
   }
 
-  const join = () => joinWith(address, username, password);
+  const join = () => joinWith(address, username, password,
+    initial?.fingerprint && initial.address === address.trim() ? initial.fingerprint : null);
   const pickedSaved = saved.find((p) => p.address === address.trim() && p.username === username.trim());
   // With saved communities, the blank form waits behind "Join another
   // community" — picking one of yours is the common path.
@@ -236,6 +250,7 @@ function JoinForm({ onJoined, onCancel, initial }) {
           <PasswordInput id="party-pass" ref={passRef} value={password} placeholder={t("Leave empty if the server has none")}
             autoComplete="off"
             onChange={(e) => setPassword(e.target.value)} />
+          <span className="field-hint">{t("Running this server yourself? Paste the owner claim token it printed at startup here, once, to become its owner.")}</span>
         </div>
         {err && !errField && <div className="onb-err"><Icon name="alert" size={13} /> {err}</div>}
         <div className="card-actions">
@@ -565,9 +580,15 @@ export function Parties() {
   // Rejoin a dropped/rejected community: open the join form prefilled with the
   // stored address + username (a password can be typed there if needed). A
   // successful rejoin replaces this entry (deduped by address in the bridge).
-  function rejoin() {
+  async function rejoin() {
     if (!server) return;
-    setPrefill({ address: server.address, username: server.username || "" });
+    // Dropped with the password still known: rejoin straight away.
+    if (server.status === "disconnected") {
+      try { if (await api.partyReconnect(server.id)) { loadServers(); return; } } catch { /* ask below */ }
+    }
+    // The key was verified when this community was first joined: rejoining
+    // after a wrong password must not ask to verify it again.
+    setPrefill({ address: server.address, username: server.username || "", fingerprint: server.fingerprint || null });
     setAdding(true);
   }
 
@@ -640,7 +661,7 @@ export function Parties() {
             </div>
           ))}
         </div>
-        <div className="party-newch">
+        {connected && <div className="party-newch">
           <input placeholder={t("new channel")} aria-label={t("New channel name")} value={newChannel} maxLength={MAX_CHANNEL_NAME_CHARS}
             onChange={(e) => setNewChannel(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && createChannel()} />
@@ -650,7 +671,7 @@ export function Parties() {
               <Icon name="settings" size={15} />
             </button>
           )}
-        </div>
+        </div>}
 
         <div className="party-side-h">{t("Members ({n})", { n: server?.members.length || 0 })}</div>
         <div className="party-list">
@@ -701,7 +722,8 @@ export function Parties() {
                 <span className="chat-dot">·</span>
                 <span className={cx("party-status", "st-" + (server?.status || ""))}>
                   {STATUS_LABEL[server?.status] ? t(STATUS_LABEL[server.status]) : server?.status}
-                  {server?.status_detail ? `: ${server.status_detail}` : ""}
+                  {/* The banner below spells out why; repeating the reason here
+                      wrapped it into a red column beside the name. */}
                 </span>
                 {/* Always on screen, not only at join time: community traffic is
                     stored readable by the operator, and a DM here looks like
@@ -735,7 +757,7 @@ export function Parties() {
             </div>
             {/* A truncated fingerprint can't be checked; the button reveals and
                 copies the whole pinned key. */}
-            <button className="party-fp" title={t("Server key pinned. Full fingerprint: {fp}", { fp: server?.fingerprint || "" })}
+            {connected && <button className="party-fp" title={t("Server key pinned. Full fingerprint: {fp}", { fp: server?.fingerprint || "" })}
               aria-label={t("Copy the server's pinned fingerprint")}
               onClick={() => navigator.clipboard?.writeText(server?.fingerprint || "")
                 .then(() => toast(t("Server fingerprint copied"), "success"))
@@ -743,7 +765,7 @@ export function Parties() {
               <Icon name="lock" size={13} />
               <span>{t("Key pinned")}</span>
               <Icon name="copy" size={12} />
-            </button>
+            </button>}
             <button className={cx("party-leave", confirmLeave && "is-confirm")}
               title={confirmLeave
                 ? t("Click again to leave. This also forgets the server's verified fingerprint, so rejoining means checking its code again.")
@@ -762,16 +784,18 @@ export function Parties() {
                 ? (server.status_detail
                   ? t("Join rejected: {reason}.", { reason: server.status_detail })
                   : t("Join rejected."))
-                : t("Connection to this community was lost.")}
+                : server.reconnecting
+                  ? t("Connection to this community was lost. Reconnecting…")
+                  : t("Connection to this community was lost.")}
             </span>
             <Button size="sm" icon="users" onClick={rejoin}>{t("Rejoin")}</Button>
             <Button size="sm" variant="ghost" onClick={removeServer}>{t("Remove")}</Button>
           </div>
         )}
 
-        {server?.last_error && (
+        {server?.last_error && (connected || /^SECURITY/.test(server.last_error)) && (
           <div className="party-error">
-            <Icon name="alert" size={14} /> <span>{server.last_error}</span>
+            <Icon name="alert" size={14} /> <span>{localizeBackend(server.last_error)}</span>
             <button onClick={dismissError} title={t("Dismiss")} aria-label={t("Dismiss")}><Icon name="x" size={14} /></button>
           </div>
         )}

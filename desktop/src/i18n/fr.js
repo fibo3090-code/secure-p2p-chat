@@ -693,4 +693,6 @@ export default {
   "You are not listening right now, so they can't reach you with this link until you start listening (Host tab).": "Vous n'êtes pas à l'écoute : avec ce lien, on ne pourra pas vous joindre tant que vous ne serez pas à l'écoute (onglet Héberger).",
   "Your name": "Votre nom",
   "How your contacts will see you": "Le nom que verront vos contacts",
+  "Connection to this community was lost. Reconnecting…": "La connexion à cette communauté a été perdue. Reconnexion…",
+  "Running this server yourself? Paste the owner claim token it printed at startup here, once, to become its owner.": "C'est votre serveur ? Collez ici, une seule fois, le jeton de propriétaire qu'il a affiché au démarrage pour en devenir propriétaire.",
 };

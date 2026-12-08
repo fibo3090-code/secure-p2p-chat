@@ -112,6 +112,8 @@ pub(crate) struct PartyServerDto {
     fingerprint: String,
     status: &'static str,
     status_detail: Option<String>,
+    /// Disconnected but rejoining on its own (server restart, network change).
+    reconnecting: bool,
     member_id: Option<String>,
     channels: Vec<PartyChannelDto>,
     members: Vec<PartyMemberDto>,
@@ -197,6 +199,7 @@ fn server_dto(
         fingerprint: conn.server_fingerprint.clone(),
         status,
         status_detail,
+        reconnecting: conn.reconnect_pending(),
         member_id: conn.member_id.map(|m| m.to_string()),
         channels,
         members,
@@ -483,6 +486,19 @@ pub(crate) async fn party_clear_error(
     let sid = parse_id(&server)?;
     state.party.lock().await.clear_server_error(sid);
     Ok(())
+}
+
+/// Rejoin a dropped community now, with the password this session joined with.
+/// `false` when there is nothing to rejoin with (a refused join, or a
+/// community never joined): the UI then asks for the password.
+#[tauri::command]
+pub(crate) async fn party_reconnect(
+    server: String,
+    state: tauri::State<'_, Bridge>,
+) -> Result<bool, String> {
+    ensure_ready(&state)?;
+    let sid = parse_id(&server)?;
+    Ok(state.party.lock().await.reconnect_now(sid))
 }
 
 /// The saved communities, for the join screen's one-click rejoin list.

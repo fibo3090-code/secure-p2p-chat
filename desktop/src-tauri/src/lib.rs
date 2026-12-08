@@ -21,7 +21,7 @@ use tauri::{Emitter, Manager};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use p2pem_classic::app::party_manager::{PartyJoinOutcome, PartyManager, PartyStatus};
+use p2pem_classic::app::party_manager::{PartyDial, PartyJoinOutcome, PartyManager, PartyStatus};
 use p2pem_classic::app::{ChatManager, FingerprintWarning, PendingFingerprint, SendOutcome};
 
 /// The TOFU prompt currently published to the frontend, held for it to poll.
@@ -319,6 +319,7 @@ fn invoke_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool
         commands::party::party_send_dm,
         commands::party::party_dm_history,
         commands::party::party_clear_error,
+        commands::party::party_reconnect,
         commands::party::party_send_file,
         commands::party::party_send_file_dm,
         commands::party::party_download_file,
@@ -803,6 +804,7 @@ impl PollContext {
         state: &mut PollState,
     ) -> Duration {
         let party_sig = self.poll_parties(&mut state.memory.joined_recorded).await;
+        self.auto_reconnect_parties().await;
         if state.last_rehost.elapsed() >= REHOST_CHECK_INTERVAL {
             state.last_rehost = std::time::Instant::now();
             self.auto_rehost().await;
@@ -889,6 +891,59 @@ impl PollContext {
             );
         }
         party_signature(&p)
+    }
+
+    /// Rejoin communities whose connection dropped (a server restart, a network
+    /// change), against the pinned fingerprint and with the password kept in
+    /// memory. Each dial runs on its own task with no lock held, like
+    /// `party_join` (TAURI-04).
+    async fn auto_reconnect_parties(&self) {
+        let plans = self
+            .party
+            .lock()
+            .await
+            .due_reconnects(std::time::Instant::now());
+        if plans.is_empty() {
+            return;
+        }
+        let pk = {
+            let id = lock_identity(&self.identity);
+            if id.is_locked() {
+                None
+            } else {
+                id.private_key().ok()
+            }
+        };
+        let Some(pk) = pk else {
+            let mut p = self.party.lock().await;
+            for plan in plans {
+                p.reconnect_failed(plan.server_id, "identity locked");
+            }
+            return;
+        };
+        for plan in plans {
+            let party = self.party.clone();
+            let pk = pk.clone();
+            tokio::spawn(async move {
+                let dialled =
+                    PartyManager::dial(&plan.address, &pk, Some(plan.fingerprint.as_str())).await;
+                let mut p = party.lock().await;
+                let result = match dialled {
+                    Ok(PartyDial::Verified(verified)) => p.reattach(plan.server_id, *verified),
+                    Ok(PartyDial::NeedsVerification { .. }) => {
+                        Err(anyhow::anyhow!("server asked for verification"))
+                    }
+                    Err(e) => Err(e),
+                };
+                match result {
+                    Ok(()) => tracing::info!(address = %plan.address, "community reconnected"),
+                    Err(e) => {
+                        tracing::debug!(address = %plan.address, error = %e, "community reconnect failed");
+                        p.reconnect_failed(plan.server_id, &e.to_string());
+                    }
+                }
+            });
+        }
     }
 
     /// Re-open the listener after an accepted peer consumed it.
