@@ -4,7 +4,9 @@
 use crate::*;
 use messenger_core::party::{ChannelKind, FilePermissions, Role, UploadTarget};
 use p2pem_classic::app::party_manager::{PartyDial, PartyManager};
-use p2pem_classic::app::saved_parties::{load_saved_parties, save_saved_parties, SavedParty};
+use p2pem_classic::app::saved_parties::{
+    load_saved_parties, open_party_password, save_saved_parties,
+};
 
 #[derive(Serialize)]
 pub(crate) struct PartyMemberDto {
@@ -309,14 +311,18 @@ pub(crate) async fn party_join(
     let pk = lock_or_recover(&state.identity)
         .private_key()
         .map_err(|e| e.to_string())?;
-    let password = Some(password).filter(|p| !p.trim().is_empty());
+    let typed = Some(password).filter(|p| !p.trim().is_empty());
 
     // A saved pin always wins over the step-one fingerprint; it is compared
     // inside `connect_and_join` before the `Join` frame is written.
-    let saved = load_saved_parties(&state.parties_path)?;
-    let pinned = saved
+    let saved = load_saved_parties(&state.parties_path)?
         .into_iter()
-        .find(|p| p.address.eq_ignore_ascii_case(&address) && !p.fingerprint.is_empty())
+        .find(|p| p.address.eq_ignore_ascii_case(&address) && !p.fingerprint.is_empty());
+    // Left empty for a saved community, the password is the one kept for it
+    // (sealed to that address and pin, so it can only go to that server).
+    let key = state.manager.lock().await.history_key;
+    let password = typed.or_else(|| open_party_password(&key?, saved.as_ref()?));
+    let pinned = saved
         .map(|p| p.fingerprint)
         .or_else(|| fingerprint.filter(|f| !f.trim().is_empty()));
 
@@ -505,9 +511,30 @@ pub(crate) async fn party_reconnect(
 #[tauri::command]
 pub(crate) async fn party_saved(
     state: tauri::State<'_, Bridge>,
-) -> Result<Vec<SavedParty>, String> {
+) -> Result<Vec<SavedPartyDto>, String> {
     ensure_ready(&state)?;
-    load_saved_parties(&state.parties_path)
+    Ok(load_saved_parties(&state.parties_path)?
+        .into_iter()
+        .map(|p| SavedPartyDto {
+            has_password: p.password.is_some(),
+            address: p.address,
+            username: p.username,
+            name: p.name,
+            fingerprint: p.fingerprint,
+        })
+        .collect())
+}
+
+/// A saved community as the join screen sees it: whether a password is kept
+/// for it, never the sealed password itself.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SavedPartyDto {
+    address: String,
+    username: String,
+    name: String,
+    fingerprint: String,
+    has_password: bool,
 }
 
 /// Leave a community and forget it locally. The server keeps the membership,

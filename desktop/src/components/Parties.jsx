@@ -199,7 +199,7 @@ function JoinForm({ onJoined, onCancel, initial }) {
                   <Avatar name={p.name || p.address} size={36} party />
                   <span className="list-row-main">
                     <span className="list-row-name">{p.name || p.address}</span>
-                    <span className="list-row-sub">{t("Username: {name}", { name: p.username })} · {p.address} · <Icon name="lock" size={11} /> {t("Server key pinned")}</span>
+                    <span className="list-row-sub">{t("Username: {name}", { name: p.username })} · {p.address} · <Icon name="lock" size={11} /> {t("Server key pinned")}{p.hasPassword && <> · {t("Password saved")}</>}</span>
                   </span>
                   <span className={cx("list-row-use", picked && "is-on")}>{picked ? <><Icon name="check" size={14} /> {t("Selected")}</> : t("Rejoin")}</span>
                 </button>
@@ -217,7 +217,9 @@ function JoinForm({ onJoined, onCancel, initial }) {
         <h2 className="card-title">{pickedSaved ? t("Rejoin {name}", { name: pickedSaved.name || pickedSaved.address }) : t("Join a community")}</h2>
         <p className="card-lead">
           {pickedSaved
-            ? t("Add its password if it has one, then join.")
+            ? pickedSaved.hasPassword
+              ? t("Its password is saved on this device: just join.")
+              : t("Add its password if it has one, then join.")
             : t("Ask the operator for the server address and, if it has one, its password. The first time, you'll check its fingerprint before anything is sent.")}
         </p>
         {pickedSaved && !editDetails ? (
@@ -247,7 +249,8 @@ function JoinForm({ onJoined, onCancel, initial }) {
         )}
         <div className="field">
           <label className="field-label" htmlFor="party-pass">{t("Server password")} <span className="field-opt">{t("optional")}</span></label>
-          <PasswordInput id="party-pass" ref={passRef} value={password} placeholder={t("Leave empty if the server has none")}
+          <PasswordInput id="party-pass" ref={passRef} value={password}
+            placeholder={pickedSaved?.hasPassword ? t("Saved. Type a new one only if it changed") : t("Leave empty if the server has none")}
             autoComplete="off"
             onChange={(e) => setPassword(e.target.value)} />
           <span className="field-hint">{t("Running this server yourself? Paste the owner claim token it printed at startup here, once, to become its owner.")}</span>

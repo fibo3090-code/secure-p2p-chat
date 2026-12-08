@@ -531,7 +531,7 @@ function makeMock() {
       (partyState.msgs[`${server}|dm-${to}`] ||= []).push({ sender_name: "you", from_me: true, kind: "file", text: "mock-file.png", size: 12345, hash: "mockhash", timestamp: Date.now() });
     },
     partyDownloadFile: async () => { console.log("[mock] party download only works in the desktop app"); },
-    partySaved: async () => [{ address: "192.168.1.20:12345", username: "you", name: "Mock Community", fingerprint: "abc123" }],
+    partySaved: async () => [{ address: "192.168.1.20:12345", username: "you", name: "Mock Community", fingerprint: "abc123", hasPassword: true }],
     partyLeave: async (server) => { partyState.servers = partyState.servers.filter((s) => s.id !== server); },
     partyCreateChannelKind: async (server, name, kind, members = []) => {
       const s = partyState.servers.find((x) => x.id === server);

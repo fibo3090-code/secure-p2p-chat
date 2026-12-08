@@ -147,8 +147,9 @@ pub struct PartyServerConn {
     /// Single-frame downloads awaiting `FileData`, keyed by content hash.
     /// `UNKNOWN_FILE_ERROR` (not hash-correlated) or a disconnect fails them all.
     pending_downloads: HashMap<String, oneshot::Sender<Result<Vec<u8>, String>>>,
-    /// The password this connection joined with, kept in memory only (never
-    /// written to `parties.json`) so a dropped connection can rejoin on its own.
+    /// The password this connection joined with, so a dropped connection can
+    /// rejoin on its own (a shell may also keep it, sealed, for the next
+    /// launch: see [`PartyServerConn::password_to_remember`]).
     /// Without it a server restart left every member "Disconnected" until each
     /// one typed the password again.
     rejoin_password: Option<String>,
@@ -249,6 +250,17 @@ impl PartyServerConn {
             rejoin_password: None,
             rejoin_known: false,
             reconnect: ReconnectState::default(),
+        }
+    }
+
+    /// The password a later launch may rejoin with: the one this connection
+    /// joined with, while it is still good. `None` after a refusal, for a spent
+    /// owner claim token, and for an open community.
+    pub fn password_to_remember(&self) -> Option<&str> {
+        if self.rejoin_known {
+            self.rejoin_password.as_deref()
+        } else {
+            None
         }
     }
 

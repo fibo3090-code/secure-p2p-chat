@@ -93,8 +93,11 @@ predate tagged releases.
   underneath it. The Host pane shows **Done** once you are listening, and shows
   your address straight away if you already were.
 - Communities rejoin on their own after a server restart or a network drop
-  (same pinned key; the password is kept in memory only), and **Rejoin** no
-  longer asks for the password again. After a wrong password the screen says
+  (same pinned key), and every saved community is rejoined when the app is
+  unlocked, so a password is typed once, not at every launch. It is kept in
+  `parties.json` sealed under your identity's history key and bound to that
+  community's address and pinned key, and forgotten when the server refuses
+  it. **Rejoin** no longer asks for the password again. After a wrong password the screen says
   so once, hides member-only controls, and does not ask to verify the server
   again. The username starts as your own name, and the join form says where
   the owner claim token goes.
