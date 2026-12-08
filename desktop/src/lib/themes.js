@@ -1,13 +1,14 @@
 // Theme registry + persistence. data-theme is applied to <html>; the swatch
 // is just for the picker UI.
 import { read, write } from "./localStore.js";
+import { N_ } from "../i18n/index.js";
 
 export const THEMES = [
-  { id: "dark", label: "Slate", swatch: "#4a68ec" },
-  { id: "midnight", label: "Midnight", swatch: "#8b7bff" },
-  { id: "forest", label: "Forest", swatch: "#34d399" },
-  { id: "rose", label: "Rosé", swatch: "#fb6f92" },
-  { id: "light", label: "Daylight", swatch: "#3f5fd9" },
+  { id: "dark", label: N_("Slate"), swatch: "#4a68ec" },
+  { id: "midnight", label: N_("Midnight"), swatch: "#8b7bff" },
+  { id: "forest", label: N_("Forest"), swatch: "#34d399" },
+  { id: "rose", label: N_("Rosé"), swatch: "#fb6f92" },
+  { id: "light", label: N_("Daylight"), swatch: "#3f5fd9" },
 ];
 
 const KEY = "p2pem.theme";
