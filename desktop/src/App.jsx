@@ -18,6 +18,7 @@ import { Toasts } from "./components/Toasts.jsx";
 import { HistoryBanner } from "./components/HistoryBanner.jsx";
 import { RenameDialog, ConfirmDelete, ConfirmBlock, InfoDialog } from "./components/ChatDialogs.jsx";
 import { toast } from "./lib/toast.js";
+import { t as tNow } from "./i18n/index.js";
 import { loadTheme, saveTheme, themeScheme } from "./lib/themes.js";
 import { loadTextSize, saveTextSize, applyTextSize } from "./lib/textSize.js";
 import { I18nProvider, useT } from "./i18n/I18n.jsx";
@@ -233,7 +234,8 @@ function AppShell() {
         for (const c of arrivals) {
           const onScreen = (open && c.id === first.id) ||
             (c.id === activeIdRef.current && navRef.current === "chats");
-          if (!onScreen) toast(t("Connected to {address}", { address: c.title }), "success");
+          // Module-level `t`: this callback is built once, the language can change.
+          if (!onScreen) toast(tNow("Connected to {address}", { address: c.title }), "success");
         }
       }
       setConvs(list.map((c) => (
