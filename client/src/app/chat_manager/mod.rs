@@ -249,6 +249,10 @@ pub struct ChatManager {
     /// This device's fingerprint, pushed down by the shell, so importing the
     /// user's own invite is refused.
     my_fingerprint: Option<String>,
+    /// The name this device announces to verified peers
+    /// (`ProtocolMessage::Profile`), pushed down by the shell. `None` sends
+    /// nothing, so the peer keeps whatever it called us before.
+    my_display_name: Option<String>,
 }
 
 /// What the user is currently looking at (see [`ChatManager::set_ui_presence`]).
@@ -272,6 +276,39 @@ impl ChatManager {
     /// Tell the manager which identity this device runs as.
     pub fn set_my_fingerprint(&mut self, fingerprint: impl Into<String>) {
         self.my_fingerprint = Some(fingerprint.into());
+    }
+
+    /// Set the name announced to peers, and tell every verified peer now, so a
+    /// rename shows on the other side without a reconnect. `None` (or a name
+    /// with nothing printable) announces nothing.
+    pub fn set_my_display_name(&mut self, name: Option<&str>) {
+        let name = name.and_then(messenger_core::util::clean_display_name);
+        if name == self.my_display_name {
+            return;
+        }
+        self.my_display_name = name;
+        let ready: Vec<Uuid> = self.ready_sessions.iter().copied().collect();
+        for session in ready {
+            self.announce_profile(session);
+        }
+    }
+
+    pub fn my_display_name(&self) -> Option<&str> {
+        self.my_display_name.as_deref()
+    }
+
+    /// Send our display name on `session` (a verified one: only after
+    /// `SessionEvent::Ready` does the peer's key belong to someone the user
+    /// accepted). A 1.18-or-older peer drops the frame it cannot parse.
+    pub(super) fn announce_profile(&self, session: Uuid) {
+        let Some(name) = self.my_display_name.clone() else {
+            return;
+        };
+        if let Some(s) = self.sessions.get(&session) {
+            let _ = s
+                .from_app_tx
+                .send(ProtocolMessage::Profile { name, seq: 0 });
+        }
     }
 
     /// Report what the user can see (focus / open conversation changes).

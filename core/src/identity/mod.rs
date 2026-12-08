@@ -459,6 +459,16 @@ impl Identity {
         Ok(identity)
     }
 
+    /// The name to announce to peers, or `None` while the identity still has
+    /// the name a shell gave it before the user chose one (`"User"` on the
+    /// desktop, `"TUI_User"` in the terminal): telling every peer "User" names
+    /// no one, and the peer's own label for us is better than that.
+    pub fn announced_name(&self) -> Option<&str> {
+        const PLACEHOLDERS: [&str; 2] = ["User", "TUI_User"];
+        let name = self.name.trim();
+        (!name.is_empty() && !PLACEHOLDERS.contains(&name)).then_some(name)
+    }
+
     /// Validate and set the display name; persist with [`Identity::save`].
     pub fn set_name(&mut self, name: &str) -> Result<()> {
         let name = name.trim();
@@ -972,6 +982,14 @@ mod tests {
     /// The display name both UIs set: trimmed, never empty, at most 48
     /// *characters* (a name in a non-Latin script must not hit the limit at a
     /// third of its length), and a refused name leaves the old one in place.
+    #[test]
+    fn a_placeholder_name_is_not_announced() {
+        for placeholder in ["User", "TUI_User"] {
+            assert_eq!(fresh(placeholder).announced_name(), None);
+        }
+        assert_eq!(fresh("Maya").announced_name(), Some("Maya"));
+    }
+
     #[test]
     fn set_name_trims_and_enforces_its_limits() {
         let mut identity = fresh("Old");

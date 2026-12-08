@@ -521,6 +521,8 @@ impl Bridge {
         let mut chat_manager = ChatManager::new(Config::default());
         // Lets the manager refuse the user's own invite link.
         chat_manager.set_my_fingerprint(identity.fingerprint.clone());
+        // Announced to each peer once it is verified, so they see a name.
+        chat_manager.set_my_display_name(identity.announced_name());
         Bridge {
             manager: Arc::new(Mutex::new(chat_manager)),
             party: Arc::new(Mutex::new(PartyManager::new())),

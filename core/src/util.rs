@@ -220,6 +220,31 @@ pub fn has_hidden_characters(name: &str) -> bool {
     })
 }
 
+/// A display name another peer announced (`ProtocolMessage::Profile`), reduced to
+/// what is safe to show: invisible and text-direction characters dropped (so
+/// what is shown is what the bytes spell), runs of whitespace collapsed to one
+/// space, trimmed, and at most [`crate::MAX_DISPLAY_NAME_CHARS`] characters.
+/// `None` when nothing printable is left.
+pub fn clean_display_name(raw: &str) -> Option<String> {
+    let visible: String = raw
+        .chars()
+        // A line break or tab separates words; it is not dropped like a hidden
+        // character, or "a\nb" would read "ab".
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !has_hidden_characters(c.encode_utf8(&mut [0; 4])))
+        .collect();
+    let name = visible
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(crate::MAX_DISPLAY_NAME_CHARS)
+        .collect::<String>()
+        .trim_end()
+        .to_string();
+    (!name.is_empty()).then_some(name)
+}
+
 /// Tag a file received from a peer the way a browser tags a download, so the
 /// OS applies its own protections when it is opened (TAURI-06): on Windows a
 /// `Zone.Identifier` stream with `ZoneId=3` (Internet) is what makes
@@ -515,6 +540,34 @@ mod tests {
                 c as u32
             );
         }
+    }
+
+    #[test]
+    fn clean_display_name_shows_only_what_the_bytes_spell() {
+        assert_eq!(super::clean_display_name("  Zoë  ").as_deref(), Some("Zoë"));
+        assert_eq!(
+            super::clean_display_name("ad\u{200B}min").as_deref(),
+            Some("admin")
+        );
+        assert_eq!(
+            super::clean_display_name("photo\u{202E}gnp.exe").as_deref(),
+            Some("photognp.exe")
+        );
+        assert_eq!(
+            super::clean_display_name("a\n\tb   c").as_deref(),
+            Some("a b c")
+        );
+        for blank in ["", "   ", "\u{200B}\u{FEFF}", "\u{3164}"] {
+            assert_eq!(super::clean_display_name(blank), None, "{blank:?}");
+        }
+        let long = "é".repeat(100);
+        assert_eq!(
+            super::clean_display_name(&long).unwrap().chars().count(),
+            crate::MAX_DISPLAY_NAME_CHARS
+        );
+        // Truncation never leaves a trailing space.
+        let spaced = format!("{} b", "a".repeat(crate::MAX_DISPLAY_NAME_CHARS - 1));
+        assert!(!super::clean_display_name(&spaced).unwrap().ends_with(' '));
     }
 
     /// CRYPTO-13: Windows reserves more device names than the list had, and

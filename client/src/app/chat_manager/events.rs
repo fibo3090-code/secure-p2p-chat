@@ -330,9 +330,11 @@ impl ChatManager {
                 }
 
                 if let Some(chat) = self.chats.get_mut(&chat_id) {
-                    // Keep a title the user chose.
+                    // Keep a title the user chose, and the name the peer
+                    // gave last time: a reconnect must not turn "Alice" back
+                    // into an address until her name arrives again.
                     if !chat.title_is_custom {
-                        chat.title = peer;
+                        chat.title = chat.peer_name.clone().unwrap_or(peer);
                     }
                     chat.is_host_placeholder = false;
                     // The label says which route won; a dial that fell back
@@ -389,6 +391,9 @@ impl ChatManager {
                 tracing::info!("Session {} is ready", chat_id);
                 self.add_toast(ToastLevel::Success, "Connection established!".to_string());
                 self.ready_sessions.insert(chat_id);
+                // Our name, so the peer sees who this is rather than an
+                // address or a key prefix.
+                self.announce_profile(chat_id);
                 // Only now: the peer's key has been accepted, so what was
                 // written offline goes to the person it was written to.
                 self.flush_queued_messages(chat_id);
@@ -724,6 +729,7 @@ impl ChatManager {
             }
             // Keyed by session id: that is where the wire seq was stamped.
             ProtocolMessage::Ack { acked_seq, .. } => self.mark_delivered(session_id, acked_seq),
+            ProtocolMessage::Profile { name, .. } => self.apply_peer_profile(chat_id, &name),
             other => {
                 tracing::warn!(
                     "Received unhandled protocol message in message loop: {:?}",
@@ -731,6 +737,29 @@ impl ChatManager {
                 );
             }
         }
+    }
+
+    /// The peer announced its display name. It names the conversation unless
+    /// the user named it, or a saved contact holding this key does (a name the
+    /// user chose or accepted beats one the peer chose for itself). Display
+    /// only: the name is self-asserted and never touches trust.
+    fn apply_peer_profile(&mut self, chat_id: Uuid, raw: &str) {
+        let Some(name) = messenger_core::util::clean_display_name(raw) else {
+            return;
+        };
+        let contact_named = self
+            .chats
+            .get(&chat_id)
+            .and_then(|c| c.peer_fingerprint.clone())
+            .and_then(|fp| self.contact_name_for_fingerprint(&fp))
+            .is_some_and(|n| !n.trim().is_empty());
+        let Some(chat) = self.chats.get_mut(&chat_id) else {
+            return;
+        };
+        if !chat.title_is_custom && !contact_named {
+            chat.title = name.clone();
+        }
+        chat.peer_name = Some(name);
     }
 
     /// Record a peer's text, acknowledge `ack_seq`, and notify.

@@ -68,6 +68,12 @@ pub enum ProtocolMessage {
     /// Delivery receipt for the peer's frame with transport sequence `acked_seq`; `seq`
     /// is this frame's own. Older peers drop the unknown tag (seq gaps are tolerated).
     Ack { acked_seq: u64, seq: u64 },
+
+    /// The sender's display name, sent once the session is verified and again
+    /// when the user renames themselves. Self-asserted and display only: it
+    /// never decides trust. Older peers drop the unknown tag (seq gaps are
+    /// tolerated), so it needs no version bump.
+    Profile { name: String, seq: u64 },
 }
 
 impl std::fmt::Debug for ProtocolMessage {
@@ -135,6 +141,11 @@ impl std::fmt::Debug for ProtocolMessage {
                 .debug_struct("Ack")
                 .field("seq", seq)
                 .field("acked_seq", acked_seq)
+                .finish(),
+            Self::Profile { name, seq } => f
+                .debug_struct("Profile")
+                .field("seq", seq)
+                .field("name_len", &name.len())
                 .finish(),
         }
     }
@@ -271,7 +282,8 @@ impl ProtocolMessage {
             | Self::TypingStart { seq }
             | Self::TypingStop { seq }
             | Self::Rekey { seq, .. }
-            | Self::Ack { seq, .. } => Some(*seq),
+            | Self::Ack { seq, .. }
+            | Self::Profile { seq, .. } => Some(*seq),
             Self::Version { .. }
             | Self::EphemeralKey { .. }
             | Self::SupportedSignatureSchemes { .. } => None,
@@ -292,7 +304,8 @@ impl ProtocolMessage {
             | Self::TypingStart { seq }
             | Self::TypingStop { seq }
             | Self::Rekey { seq, .. }
-            | Self::Ack { seq, .. } => *seq = new_seq,
+            | Self::Ack { seq, .. }
+            | Self::Profile { seq, .. } => *seq = new_seq,
             Self::Version { .. }
             | Self::EphemeralKey { .. }
             | Self::SupportedSignatureSchemes { .. } => {}
@@ -387,6 +400,11 @@ impl ProtocolMessage {
                 v.push(13u8);
                 v.extend_from_slice(&seq.to_be_bytes());
                 v.extend_from_slice(&acked_seq.to_be_bytes());
+            }
+            Self::Profile { name, seq } => {
+                v.push(14u8);
+                v.extend_from_slice(&seq.to_be_bytes());
+                put_len_prefixed(&mut v, name.as_bytes());
             }
         }
         v
@@ -564,6 +582,14 @@ impl ProtocolMessage {
                 let acked_seq = r.u64()?;
                 Self::Ack { acked_seq, seq }
             }
+            14 => {
+                let seq = r.u64()?;
+                let name = r.len_prefixed(0..=crate::MAX_PROFILE_NAME_BYTES)?;
+                Self::Profile {
+                    name: decode_text(name)?.to_string(),
+                    seq,
+                }
+            }
             _ => return None,
         };
         Some(msg)
@@ -647,6 +673,44 @@ mod tests {
             acked_seq: 42,
             seq: 8,
         });
+        assert_roundtrip(ProtocolMessage::Profile {
+            name: "Zoë 🌍".to_string(),
+            seq: 9,
+        });
+    }
+
+    /// The wire layout is pinned: an older or newer peer must read the same
+    /// bytes, and the cap and strict decoding hold.
+    #[test]
+    fn profile_frame_layout_cap_and_strict_text() {
+        let bytes = ProtocolMessage::Profile {
+            name: "Al".to_string(),
+            seq: 3,
+        }
+        .to_plain_bytes();
+        assert_eq!(
+            bytes,
+            [14, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 2, b'A', b'l'],
+            "tag 14, u64 seq, u32 length, UTF-8"
+        );
+
+        let at_cap = ProtocolMessage::Profile {
+            name: "x".repeat(crate::MAX_PROFILE_NAME_BYTES),
+            seq: 1,
+        };
+        assert_roundtrip(at_cap);
+        let over = ProtocolMessage::Profile {
+            name: "x".repeat(crate::MAX_PROFILE_NAME_BYTES + 1),
+            seq: 1,
+        };
+        assert!(decode(&over).is_none(), "an over-long name must be refused");
+
+        let mut invalid = vec![14u8, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2];
+        invalid.extend_from_slice(&[0xFF, 0xFE]);
+        assert!(
+            ProtocolMessage::from_plain_bytes(&invalid).is_none(),
+            "invalid UTF-8 must be refused, not repaired"
+        );
     }
 
     #[test]
