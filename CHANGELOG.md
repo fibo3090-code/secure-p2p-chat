@@ -13,6 +13,11 @@ predate tagged releases.
 
 ### Added
 
+- Six new themes in Settings → Appearance: **Fjord**, **Abyss** and **Mocha**
+  (dark), **Paper**, **Lilac** and **Mint** (light). Every theme now shares one
+  finish (same type, same depth and glow recipe) and only changes colours, and
+  the logo takes each theme's own colours. The **Forest** and **Rosé** themes
+  are withdrawn; anyone using one is moved to **Midnight**.
 - A conversation you started by typing someone's address now offers
   **Reconnect** once they go offline: the app remembers the address you dialled
   and calls it again into the same conversation. Before, it could only offer to

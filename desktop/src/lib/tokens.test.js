@@ -54,7 +54,7 @@ describe("design tokens", () => {
     expect(declarations("accent")[0]).toBe(tokens.brand.flatAccent.toLowerCase());
   });
 
-  it.each(["midnight", "forest", "rose"])(
+  it.each(["midnight", "fjord", "abyss", "mocha", "paper", "lilac", "mint"])(
     "%s theme matches its tokens",
     (name) => {
       const block = themeBlock(name);
