@@ -27,10 +27,9 @@ predate tagged releases.
 
 - The community server (`messenger-server`) now listens on **12346** by
   default, and the app dials 12346 when a community address has no port. It
-  used 12345, the app's own port, so the two could not run on one machine. An
-  existing server keeps working if it was started with `--port`; one relying
-  on the default should be given `--port 12345`, or its members should add
-  `:12346`.
+  used 12345, the app's own port, so the two could not run on one machine. A
+  server that relied on the default moves to 12346 when upgraded: start it
+  with `--port 12345` to keep members' saved addresses working.
 
 - `curve25519-dalek` 5.0.0 → 5.1.0 for RUSTSEC-2026-0620 (wrong results from
   the AVX-512 backend on attacker-chosen points). This app never enabled that
