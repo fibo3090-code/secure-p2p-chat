@@ -108,7 +108,9 @@ export function Contacts({ onConnected, onOpenChat, connectedChats }) {
           // Title Case next to an amber dot, read like a fault in the app.
           // Already talking: offer the conversation, not a second session.
           const live = !!(c.chat_id && connectedChats && connectedChats.has(c.chat_id));
-          const reach = blocked ? t("Blocked") : live ? t("Connected")
+          // The trust word beside it already says "Blocked"; this line says
+          // what that does.
+          const reach = blocked ? t("Their connections are refused") : live ? t("Connected")
             : !c.reachable ? t("No saved address")
               : c.relay_only ? t("Reachable via relay") : t("Reachable directly");
           return (

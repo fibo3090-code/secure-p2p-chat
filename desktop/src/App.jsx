@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, onBridge, summaryToConv, chatToContact, friendlyError } from "./lib/bridge.js";
+import { api, onBridge, summaryToConv, chatToContact, friendlyError, normalizeTransport } from "./lib/bridge.js";
 import { localizeBackend } from "./lib/backendText.js";
 import { computeUnread } from "./lib/partyUnread.js";
 import { Icon } from "./lib/Icon.jsx";
@@ -86,6 +86,12 @@ function AppShell() {
   // still unread on the next launch. The refs mirror the open conversation and
   // visibility so the event-driven refresh never reads a stale closure.
   const activeIdRef = useRef(null);
+  // Conversations past verification at the last refresh (null before the
+  // first), the dialog's state and `openConv`, for the refresh that runs from
+  // a bridge event and must not read stale closures.
+  const readyRef = useRef(null);
+  const creatorOpenRef = useRef(false);
+  const openConvRef = useRef(null);
   const visibleRef = useRef(true);
   // The open conversation is only "on screen" while the Chats section is: a
   // conversation left open behind Communities or Settings had its arrivals
@@ -205,6 +211,22 @@ function AppShell() {
       // conversation the user is looking at right now reads as zero immediately,
       // instead of flashing a badge until `mark_read` round-trips.
       const cur = activeIdRef.current;
+      // A conversation that just became ready (both safety codes accepted
+      // here, or a known peer reconnecting through a relay) is opened when
+      // nothing else is: after accepting the code the user was left on
+      // "Select a conversation", and a relay session that connected changed
+      // nothing on screen at all, the dialog still showing the token.
+      const nowReady = new Set(list.filter((c) => c.ready && !c.placeholder).map((c) => c.id));
+      const before = readyRef.current;
+      readyRef.current = nowReady;
+      if (before) {
+        const arrived = list.find((c) => nowReady.has(c.id) && !before.has(c.id));
+        if (arrived && openConvRef.current &&
+            (creatorOpenRef.current || (!activeIdRef.current && navRef.current === "chats"))) {
+          setCreatorOpen(false);
+          openConvRef.current(arrived.id);
+        }
+      }
       setConvs(list.map((c) => (
         c.id === cur && visibleRef.current && navRef.current === "chats" ? { ...c, unread: 0 } : c
       )));
@@ -227,7 +249,8 @@ function AppShell() {
             // The user may have switched while this was in flight; showing it
             // now would put A on screen with B as the recipient.
             if (activeIdRef.current !== cur) return;
-            setActive(chatToContact(chat, list.find((c) => c.id === cur)?.connected));
+            const row = list.find((c) => c.id === cur);
+            setActive(chatToContact(chat, row?.connected, row?.ready));
           }).catch(() => {});
         }
         return cur;
@@ -335,6 +358,8 @@ function AppShell() {
   // counting it made a host with one peer read "2 connected".
   const connCount = listRows.filter((c) => c.state === "connected").length;
 
+  creatorOpenRef.current = creatorOpen;
+  openConvRef.current = openConv;
   async function openConv(id) {
     setActiveId(id);
     activeIdRef.current = id;
@@ -350,7 +375,8 @@ function AppShell() {
       const chat = await api.getConversation(id);
       // A slower response for an earlier click must not replace a later one.
       if (activeIdRef.current !== id) return;
-      setActive(chatToContact(chat, convs.find((c) => c.id === id)?.connected));
+      const row = convs.find((c) => c.id === id);
+      setActive(chatToContact(chat, row?.connected, row?.ready));
     } catch { /* ignore */ }
   }
 
@@ -421,7 +447,12 @@ function AppShell() {
   // and reopened within a second.
   async function stopListening(id) {
     try {
-      await api.stopHost();
+      // A relay rendezvous can run beside the direct listener; stopping it
+      // must leave the other one alone (`delete_chat` on a listener stops
+      // only that listener).
+      const listener = convs.find((c) => c.id === id);
+      if (listener && listener.placeholder && normalizeTransport(listener.transport) === "relay") await api.deleteChat(id);
+      else await api.stopHost();
       if (activeId === id) { setActiveId(null); activeIdRef.current = null; setActive(null); }
       toast(t("Stopped listening"), "info");
       refresh();
@@ -438,9 +469,17 @@ function AppShell() {
     catch (e) { toast(friendlyError(e), "error"); }
   }
 
+  async function unblockChat(c) {
+    const k = savedContactFor(c);
+    if (!k) return;
+    try { await api.unblockContact(k.id); refresh(); }
+    catch (e) { toast(friendlyError(e), "error"); }
+  }
+
   async function blockChat(c) {
     setBlockTarget(null);
-    try { await api.blockChat(c.id); toast(t("{name} is blocked", { name: c.name }), "info"); refresh(); }
+    // The bridge announces it ("Blocked …"); saying it here too stacked two.
+    try { await api.blockChat(c.id); refresh(); }
     catch (e) { toast(friendlyError(e), "error"); }
   }
 
@@ -573,6 +612,7 @@ function AppShell() {
                 onDisconnect={disconnectChat}
                 onSaveContact={saveContact}
                 onBlock={(c) => setBlockTarget(c)}
+                onUnblock={unblockChat}
                 onInfo={(c) => setInfoTarget(c)} />
             </main>
           </>

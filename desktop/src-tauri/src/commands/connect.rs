@@ -26,8 +26,18 @@ pub(crate) async fn start_host(
             .await
             .map(|_chat_id| ())
             .map_err(|e| e.to_string())?;
+        // Listening is the user's standing choice, not a one-off: after a
+        // restart nobody could reach them until they remembered to start it
+        // again, and a peer's "Reconnect" just failed. The port they picked
+        // is remembered with it, or a custom port chosen because 12345 was
+        // taken fell back to 12345 at the next launch.
+        mgr.config.auto_host_on_startup = true;
+        if let Some(bound) = mgr.hosting_port.filter(|p| *p != 0) {
+            mgr.config.listen_port = bound;
+        }
         mgr.config.enable_mdns
     };
+    persist_history(&state.manager, &state.history_path, &state.saved_sig).await;
     // Best-effort LAN advertisement.
     if enable_mdns {
         if let Some(d) = discovery(&state).as_mut() {
@@ -173,7 +183,13 @@ pub(crate) async fn set_locked(
 #[tauri::command]
 pub(crate) async fn stop_host(state: tauri::State<'_, Bridge>) -> Result<(), String> {
     ensure_ready(&state)?;
-    state.manager.lock().await.stop_hosting();
+    {
+        let mut mgr = state.manager.lock().await;
+        mgr.stop_hosting();
+        // Stopped on purpose: stay stopped across a restart too.
+        mgr.config.auto_host_on_startup = false;
+    }
+    persist_history(&state.manager, &state.history_path, &state.saved_sig).await;
     if let Some(d) = lock_or_recover(&state.discovery).as_mut() {
         if let Err(e) = d.unregister() {
             tracing::warn!("mDNS unregister on stop failed: {e}");

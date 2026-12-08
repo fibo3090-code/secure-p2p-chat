@@ -20,6 +20,9 @@ const REDUNDANT = [
   /^Stopped hosting$/,
   /^Fingerprint verification required( \(\d+ waiting\))?$/,
   /^Connection established!$/,
+  // The file card says it: "Sent" until they save it, then "Delivered". A
+  // "File sent" toast while they had not even accepted it read as delivered.
+  /^File sent: .+$/,
 ];
 
 // The cause inside a connection error, in words a person can act on.
@@ -30,7 +33,7 @@ const CAUSES = [
   [/timed out|timeout/i, N_("no answer in time. They may be offline, or a firewall is in the way.")],
   [/No route to host|Network is unreachable|Host is unreachable/i, N_("that address cannot be reached from this network.")],
   [/failed to lookup address|Name or service not known|nodename nor servname|No such host/i, N_("that name could not be found. Check the address.")],
-  [/Address already in use|address in use|os error 98|os error 10048/i, N_("that port is already used by another program (or another copy of this app). Pick another port.")],
+  [/Address already in use|address in use|os error 98|os error 10048/i, N_("that port is already used by another program (or another copy of this app). Pick another port in New connection › Host; it is remembered for next time.")],
   [/incorrect server password/i, N_("the server password is wrong.")],
   [/Decryption failed/i, N_("a message could not be decrypted, so the connection was closed for safety.")],
 ];
@@ -53,12 +56,16 @@ const MESSAGES = [
   [/^Already listening on port (\d+)$/, N_("Already listening on port {port}"), ["port"]],
   [/^Connected to (.+)$/, N_("Connected to {address}"), ["address"]],
   [/^Connection lost$/, N_("Connection lost"), []],
+  [/^(.+) disconnected — 1 message did not get through and will be sent again when you reconnect$/, N_("{name} disconnected — 1 message did not get through and will be sent again when you reconnect"), ["name"]],
+  [/^(.+) disconnected — (\d+) messages did not get through and will be sent again when you reconnect$/, N_("{name} disconnected — {n} messages did not get through and will be sent again when you reconnect"), ["name", "n"]],
   [/^(.+) disconnected$/, N_("{name} disconnected"), ["name"]],
   [/^Wrong password\.?$/, N_("Wrong password."), []],
   [/^Wrong password — nothing was deleted$/, N_("Wrong password — nothing was deleted"), []],
+  // Before the bare "Blocked …", which would swallow it ("contact … refused
+  // bloqué(e)").
+  [/^Blocked contact (.+) tried to connect — refused$/, N_("{name} is blocked and tried to connect — refused"), ["name"]],
   [/^Blocked (.+)$/, N_("Blocked {name}"), ["name"]],
   [/^Unblocked (.+)$/, N_("Unblocked {name}"), ["name"]],
-  [/^Blocked contact (.+) tried to connect — refused$/, N_("{name} is blocked and tried to connect — refused"), ["name"]],
   [/^File sent: (.+)$/, N_("File sent: {file}"), ["file"]],
   [/^File received: (.+)$/, N_("File received: {file}"), ["file"]],
   [/^Receiving file: (.+)$/, N_("Receiving file: {file}"), ["file"]],

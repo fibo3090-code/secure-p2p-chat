@@ -256,7 +256,11 @@ export function Creator({ open, onClose, initialMode, initialRelay = false }) {
   if (mode === "host" && !viaRelay) primary = hosting
     ? <Button icon="check" onClick={onClose}>{t("Done")}</Button>
     : <Button icon="radio" onClick={host} disabled={busy}>{t("Start hosting")}</Button>;
-  if (mode === "host" && viaRelay) primary = <Button icon="satellite" onClick={relayHost} disabled={busy}>{t("Open relay session")}</Button>;
+  // Same for a relay session: once the token is on screen, a second "Open"
+  // would only be refused. The dialog closes by itself when they connect.
+  if (mode === "host" && viaRelay) primary = hostToken
+    ? <Button icon="check" onClick={onClose}>{t("Done")}</Button>
+    : <Button icon="satellite" onClick={relayHost} disabled={busy}>{t("Open relay session")}</Button>;
   if (mode === "invite") primary = <Button icon="userPlus" onClick={doImport} disabled={busy}>{t("Add")}</Button>;
 
   return (

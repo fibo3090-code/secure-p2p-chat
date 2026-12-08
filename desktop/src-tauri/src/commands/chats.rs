@@ -11,6 +11,9 @@ pub(crate) struct ConvSummary {
     /// preview with "You:" — without it a row cannot say whose turn it is.
     last_from_me: bool,
     connected: bool,
+    /// Connected and past verification on this side; `connected && !ready`
+    /// is still dialling or waiting on a safety-code answer.
+    ready: bool,
     placeholder: bool,
     kind: &'static str,
     transport: &'static str,
@@ -70,6 +73,7 @@ pub(crate) async fn list_conversations(
                 last,
                 last_from_me: chat.messages.last().is_some_and(|m| m.from_me),
                 connected: mgr.is_connected(&id),
+                ready: mgr.is_ready(&id),
                 placeholder: chat.is_host_placeholder,
                 kind: kind_str(chat.kind),
                 transport: transport_str(chat.transport),

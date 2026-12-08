@@ -204,6 +204,20 @@ pub struct ChatManager {
     /// so a message written then is queued like an offline one, not handed to
     /// a lane a rejected prompt would discard. Dropped by `teardown_session`.
     pub(super) ready_sessions: std::collections::HashSet<Uuid>,
+    /// Sessions the peer has sent at least one frame on. A peer still deciding
+    /// whether to trust us reads nothing, so a session that ends without a
+    /// word from the peer may have dropped everything we wrote on it.
+    pub(super) heard_from: std::collections::HashSet<Uuid>,
+    /// Sessions whose end the user caused or already knows about (they
+    /// refused the safety code, blocked the peer, or pressed Disconnect): the
+    /// `Error`/`Disconnected` that follow are not news, and toasting them said
+    /// "you refused their safety code" to a user who had blocked someone.
+    pub(super) quiet_sessions: std::collections::HashSet<Uuid>,
+    /// Bumped whenever a session starts or ends, so a shell that diffs state
+    /// sees a dial that started and failed between two of its polls (the
+    /// connected flag was false before and after, and the conversation kept
+    /// the "Connected" it had fetched while the dial was in flight).
+    pub(super) session_epoch: u64,
     pub history_key: Option<[u8; 32]>,
     /// Why the history file could not be loaded. While set, nothing may be
     /// written over it (the empty state is only the failed load's). Cleared by
@@ -449,7 +463,11 @@ impl ChatManager {
         if self.hosting_port.is_none() {
             return false;
         }
-        !self.chats.values().any(|c| c.is_host_placeholder)
+        // A relay rendezvous running beside it is not a direct listener.
+        !self
+            .chats
+            .values()
+            .any(|c| c.is_host_placeholder && c.transport != Transport::Relay)
     }
 
     /// Close the door to new peers: lock and stop listening, remembering the
@@ -486,10 +504,51 @@ impl ChatManager {
         self.upnp_cancel = None;
         self.pending_upnp = None;
         self.external_address = None;
-        if let Some(id) = self.host_placeholder_id() {
-            self.add_toast(ToastLevel::Info, "Stopped hosting".to_string());
+        let mut stopped = false;
+        while let Some(id) = self.host_placeholder_id() {
+            stopped = true;
             self.remove_host_placeholder(id);
         }
+        if stopped {
+            self.add_toast(ToastLevel::Info, "Stopped hosting".to_string());
+        }
+    }
+
+    /// Stop one listener and leave any other running: a relay rendezvous and
+    /// a direct listener can run side by side (refusing a relay session while
+    /// listening made the user drop every direct caller to use one). Stopping
+    /// the direct listener is [`Self::stop_hosting`] for it alone.
+    pub fn stop_listener(&mut self, id: Uuid) {
+        let Some(transport) = self
+            .chats
+            .get(&id)
+            .filter(|c| c.is_host_placeholder)
+            .map(|c| c.transport)
+        else {
+            return;
+        };
+        if transport == Transport::Relay {
+            self.remove_host_placeholder(id);
+            self.add_toast(ToastLevel::Info, "Stopped hosting".to_string());
+        } else {
+            // The direct listener: what `stop_hosting` forgets is all its own
+            // (port, UPnP, the resume port), so run it and keep the relays.
+            let relays: Vec<Chat> = self
+                .chats
+                .values()
+                .filter(|c| c.is_host_placeholder && c.transport == Transport::Relay)
+                .cloned()
+                .collect();
+            for r in &relays {
+                // Out of the way of `stop_hosting`, session left running.
+                self.chats.remove(&r.id);
+            }
+            self.stop_hosting();
+            for r in relays {
+                self.chats.insert(r.id, r);
+            }
+        }
+        self.is_hosting = self.chats.values().any(|c| c.is_host_placeholder);
     }
 
     pub fn set_history_key(&mut self, key: [u8; 32]) {
@@ -633,6 +692,19 @@ impl ChatManager {
         self.sessions.contains_key(&self.session_for_chat(*chat_id))
     }
 
+    /// Connected *and* past verification on this side: the message loop is
+    /// running. A session that exists but is not ready is still dialling, in
+    /// its handshake, or waiting on a safety-code answer.
+    pub fn is_ready(&self, chat_id: &Uuid) -> bool {
+        let session = self.session_for_chat(*chat_id);
+        self.sessions.contains_key(&session) && self.ready_sessions.contains(&session)
+    }
+
+    /// Changes every time a session starts or ends (see `session_epoch`).
+    pub fn session_epoch(&self) -> u64 {
+        self.session_epoch
+    }
+
     pub fn chat_ids(&self) -> Vec<Uuid> {
         self.chats.keys().copied().collect()
     }
@@ -674,6 +746,8 @@ impl ChatManager {
         self.drop_fingerprint_requests_for_session(session_id);
         self.expected_fingerprints.remove(&session_id);
         self.ready_sessions.remove(&session_id);
+        self.heard_from.remove(&session_id);
+        self.session_epoch = self.session_epoch.wrapping_add(1);
         self.pending_text_sends.remove(&session_id);
         self.pending_file_sends.remove(&session_id);
         self.awaiting_ack.retain(|(sid, _), _| *sid != session_id);
@@ -689,6 +763,8 @@ impl ChatManager {
         if !self.sessions.contains_key(&session) {
             return false;
         }
+        // The user hung up: no "X disconnected" for it.
+        self.quiet_sessions.insert(session);
         self.abort_session_task(session);
         self.handle_session_event(session, SessionEvent::Disconnected);
         true
@@ -730,7 +806,7 @@ impl ChatManager {
             .get(&chat_id)
             .is_some_and(|c| c.is_host_placeholder)
         {
-            self.stop_hosting();
+            self.stop_listener(chat_id);
             return;
         }
         let session_id = self.session_for_chat(chat_id);

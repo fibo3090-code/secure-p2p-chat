@@ -33,11 +33,20 @@ describe("localizeBackend", () => {
 
   it("translates the sentences a user meets", () => {
     setLanguage("fr");
-    expect(localizeBackend("Maya disconnected")).toBe("Maya s'est déconnecté(e)");
+    expect(localizeBackend("Maya disconnected")).toBe("Connexion avec Maya terminée");
+    expect(localizeBackend("Maya disconnected — 2 messages did not get through and will be sent again when you reconnect"))
+      .toBe("Connexion avec Maya terminée — 2 messages ne sont pas arrivés ; ils repartiront à la reconnexion");
+    // The specific sentence first: "Blocked …" used to swallow it.
+    expect(localizeBackend("Blocked contact Maya tried to connect — refused")).toBe("Connexion de Maya refusée : vous l'avez bloqué");
+    expect(localizeBackend("Blocked Maya")).toBe("Vous avez bloqué Maya");
     expect(localizeBackend("Connected to 10.0.0.2:12345")).toBe("Connecté à 10.0.0.2:12345");
     expect(localizeBackend("File received: photo.png")).toBe("Fichier reçu : photo.png");
     expect(localizeBackend("Sent 3 messages written while offline")).toBe("3 messages écrits hors ligne envoyés");
     expect(localizeBackend("Connection error: early eof")).toBe("Échec de la connexion : l'autre côté a fermé la connexion.");
+  });
+
+  it("drops a 'file sent' the file card already shows, before the peer saved it", () => {
+    expect(localizeBackend("File sent: photo.png")).toBeNull();
   });
 
   it("keeps an unknown message, minus OS error codes", () => {

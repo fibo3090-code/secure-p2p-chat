@@ -2652,10 +2652,10 @@ fn an_unsigned_invite_cannot_change_an_existing_contact() {
     assert_eq!(mgr.contacts[&id].trust_state, TrustState::Verified);
 }
 
-/// One listener at a time: a second `start_host` is refused while the first
-/// is live (and so is relay hosting), but a placeholder whose session has
-/// died — its task gone, nothing listening — is cleared and replaced rather
-/// than blocking hosting for the rest of the process.
+/// One direct listener at a time: a second `start_host` is refused while the
+/// first is live, but a placeholder whose session has died — its task gone,
+/// nothing listening — is cleared and replaced rather than blocking hosting
+/// for the rest of the process.
 #[tokio::test]
 async fn hosting_twice_is_refused_but_a_dead_listener_is_replaced() {
     let mut mgr = ChatManager::default();
@@ -2666,10 +2666,6 @@ async fn hosting_twice_is_refused_but_a_dead_listener_is_replaced() {
         again.unwrap_err().to_string().contains("Already listening"),
         "a second listener was started"
     );
-    let relay = mgr
-        .start_host_via_relay("127.0.0.1:1", None, throwaway_key())
-        .await;
-    assert!(relay.unwrap_err().to_string().contains("Already hosting"));
     assert_eq!(
         mgr.chats.values().filter(|c| c.is_host_placeholder).count(),
         1
@@ -3650,7 +3646,8 @@ fn a_text_the_peer_never_acknowledged_waits_again_after_the_session_ends() {
 }
 
 /// An app that predates receipts acknowledges nothing; re-queuing for it
-/// would resend everything on every reconnect.
+/// would resend everything on every reconnect. Such a peer is one that talked
+/// on the session (it read ours, it wrote its own) and still sent no receipt.
 #[test]
 fn nothing_is_requeued_for_a_peer_that_never_sent_a_receipt() {
     let mut mgr = ChatManager::default();
@@ -3660,8 +3657,170 @@ fn nothing_is_requeued_for_a_peer_that_never_sent_a_receipt() {
     mgr.handle_session_event(chat, SessionEvent::Ready);
     mgr.send_or_queue(chat, "hello".into()).unwrap();
     mgr.handle_session_event(chat, SessionEvent::TextSendComplete { seq: 5 });
+    mgr.handle_session_event(
+        chat,
+        SessionEvent::MessageReceived(ProtocolMessage::Text {
+            text: "hi back".into(),
+            timestamp: 0,
+            seq: 1,
+        }),
+    );
     mgr.handle_session_event(chat, SessionEvent::Disconnected);
     assert_eq!(queued_count(&mgr, chat), 0);
+}
+
+/// First contact, found on two real instances: the caller accepted the
+/// safety code first and wrote at once; the other side was still deciding,
+/// then refused. No receipt had ever been seen from that peer, so the text
+/// stayed "sent" forever, delivered nowhere. A session that ends without a
+/// single frame from the peer reads nothing of ours: the text waits again,
+/// and the toast says so instead of a bare "X disconnected".
+#[test]
+fn a_text_written_before_the_peer_accepted_waits_again_after_a_refusal() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    mgr.send_or_queue(chat, "before they accepted".into())
+        .unwrap();
+    mgr.handle_session_event(chat, SessionEvent::TextSendComplete { seq: 5 });
+    assert_eq!(wire_texts(&mut rx), ["before they accepted"]);
+    mgr.toasts.clear();
+
+    mgr.handle_session_event(chat, SessionEvent::Disconnected);
+    assert_eq!(queued_count(&mgr, chat), 1, "the refused text was lost");
+    assert!(
+        mgr.toasts
+            .iter()
+            .any(|t| t.message.contains("1 message did not get through")),
+        "nothing said the message did not arrive: {:?}",
+        mgr.toasts.iter().map(|t| &t.message).collect::<Vec<_>>()
+    );
+
+    // They accept next time: it goes, once.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    assert_eq!(wire_texts(&mut rx), ["before they accepted"]);
+}
+
+/// A dial that starts and fails between two polls of the shell left
+/// `is_connected` false on both sides of it, so a shell diffing that flag saw
+/// no change and kept the "Connected" it had fetched while the dial was in
+/// flight. The session epoch moves on both edges.
+#[test]
+fn the_session_epoch_moves_when_a_session_starts_and_ends() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    let before = mgr.session_epoch();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    assert!(mgr.is_connected(&chat) && !mgr.is_ready(&chat));
+    mgr.handle_session_event(chat, SessionEvent::Disconnected);
+    assert!(!mgr.is_connected(&chat));
+    assert_ne!(mgr.session_epoch(), before, "the failed dial left no trace");
+}
+
+/// Blocking promised that their attempts are refused without asking. A
+/// blocked caller still produced "you refused their safety code", a half-
+/// translated "tried to connect — refused" and "X disconnected" — three toasts
+/// per ring, as often as they liked to ring.
+#[test]
+fn a_blocked_caller_is_refused_without_a_word() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    mgr.block_chat_peer(chat).unwrap();
+    let key = mgr.chats[&chat].peer_fingerprint.clone().unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.toasts.clear();
+
+    mgr.handle_tofu_verification(chat, &key, "127.0.0.1:45376", "12-34-56");
+    mgr.handle_session_event(chat, SessionEvent::Error("Fingerprint rejected".into()));
+    mgr.handle_session_event(chat, SessionEvent::Disconnected);
+    assert!(
+        mgr.toasts.is_empty(),
+        "a blocked caller still made noise: {:?}",
+        mgr.toasts.iter().map(|t| &t.message).collect::<Vec<_>>()
+    );
+}
+
+/// Pressing Disconnect, or refusing a safety code, is news to nobody: the
+/// shell confirms it in its own words, and "X disconnected" or "you refused
+/// their safety code" after it contradicted or repeated that.
+#[test]
+fn hanging_up_or_refusing_is_not_announced_back_to_the_user() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    mgr.toasts.clear();
+    assert!(mgr.disconnect_chat(chat));
+    assert!(
+        mgr.toasts.is_empty(),
+        "{:?}",
+        mgr.toasts.iter().map(|t| &t.message).collect::<Vec<_>>()
+    );
+
+    // And the next session is not muted by the last one.
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Disconnected);
+    assert!(mgr
+        .toasts
+        .iter()
+        .any(|t| t.message.ends_with("disconnected")));
+}
+
+/// A relay session and a direct listener run side by side: refusing the relay
+/// while listening made the user drop every direct caller to use one. Each
+/// stops on its own, and the direct one is still the one auto-rehost keeps.
+#[tokio::test]
+async fn a_relay_session_opens_beside_a_direct_listener_and_each_stops_alone() {
+    let mut mgr = ChatManager::default();
+    let direct = mgr.start_host(0, throwaway_key()).await.unwrap();
+    let (relay, _token) = mgr
+        .start_host_via_relay("127.0.0.1:1", None, throwaway_key())
+        .await
+        .expect("relay refused beside a direct listener");
+    let second_relay = mgr
+        .start_host_via_relay("127.0.0.1:1", None, throwaway_key())
+        .await;
+    assert!(second_relay
+        .unwrap_err()
+        .to_string()
+        .contains("Already hosting"));
+    assert_eq!(
+        mgr.chats.values().filter(|c| c.is_host_placeholder).count(),
+        2
+    );
+    assert!(!mgr.check_rehost_needed());
+
+    // Stopping the relay keeps the direct listener.
+    mgr.delete_chat(relay);
+    assert!(mgr.chats.contains_key(&direct) && mgr.is_connected(&direct));
+    assert!(mgr.is_hosting && mgr.hosting_port.is_some());
+
+    // And the other way round.
+    let (relay, _token) = mgr
+        .start_host_via_relay("127.0.0.1:1", None, throwaway_key())
+        .await
+        .unwrap();
+    mgr.delete_chat(direct);
+    assert!(!mgr.chats.contains_key(&direct));
+    assert!(
+        mgr.chats.contains_key(&relay),
+        "stopping the direct listener stopped the relay"
+    );
+    assert!(mgr.hosting_port.is_none());
+    assert!(
+        !mgr.check_rehost_needed(),
+        "the stopped direct listener would come back"
+    );
+    mgr.stop_hosting();
+    assert!(!mgr.chats.values().any(|c| c.is_host_placeholder));
 }
 
 /// A typo'd address left an empty "127.0.0.1:12399" conversation in the list
