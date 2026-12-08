@@ -188,6 +188,35 @@ predate tagged releases.
 
 ### Fixed
 
+- A message written to someone who then refused the safety code no longer
+  reads "sent" forever. On first contact no receipt had been seen from that
+  peer yet, so the earlier fix did not apply; a session that ends without a
+  word from the peer now puts what it carried back in the queue, and the
+  toast says it did not get through.
+- A Reconnect that fails no longer leaves the conversation showing
+  "Connected": a dial that started and failed between two refreshes was
+  invisible to the window. A session still dialling or waiting on a safety
+  code now reads "Connecting…".
+- Blocking is silent, as promised: a blocked caller is refused with no toast
+  (it used to raise "you refused their safety code" and a half-English
+  "tried to connect" every time they rang). A blocked conversation says so,
+  offers Unblock, and no longer offers to queue messages. Pressing
+  Disconnect or refusing a code is no longer echoed back as "X disconnected".
+- Listening survives a restart: starting it turns on "Listen automatically
+  at startup" with the port actually used (a port picked because 12345 was
+  taken used to fall back to 12345), and stopping it turns that off.
+- A relay session can be opened while listening directly; each stops on its
+  own. After it opens, the dialog offers Done, and it closes itself when the
+  other person connects.
+- The conversation opens by itself once both safety codes are accepted (or a
+  relay session connects), instead of leaving "Select a conversation".
+- A sent file reads "Sent — not saved yet" until the receiver
+  saves it (they may still have to accept it), instead of a "File sent" toast before they had even accepted it.
+- A community owner asked for the password after a server restart is told
+  why: the one-time owner token was used up.
+- French: "Connexion avec X terminée" and "Vous avez bloqué X" instead of
+  "déconnecté(e)" / "bloqué(e)"; a blocked contact no longer reads "Bloqué"
+  twice.
 - Messages from the app's core (toasts and errors) are translated, and say
   why in plain words: "nobody is listening at that address" instead of
   "Connection refused (os error 111)". Errors now go away after 20 seconds,

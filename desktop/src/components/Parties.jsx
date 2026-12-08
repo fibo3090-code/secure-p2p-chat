@@ -219,7 +219,12 @@ function JoinForm({ onJoined, onCancel, initial }) {
           {pickedSaved
             ? pickedSaved.hasPassword
               ? t("Its password is saved on this device: just join.")
-              : t("Add its password if it has one, then join.")
+              // The owner joined with the one-time claim token, which the
+              // server spent: it cannot rejoin with it, and nothing said why
+              // the password was suddenly asked for.
+              : initial?.owner
+                ? t("You own this community. The one-time owner token you first joined with has been used, so enter the community's own password (the one its server was started with). It is saved after that.")
+                : t("Add its password if it has one, then join.")
             : t("Ask the operator for the server address and, if it has one, its password. The first time, you'll check its fingerprint before anything is sent.")}
         </p>
         {pickedSaved && !editDetails ? (
@@ -591,7 +596,7 @@ export function Parties() {
     }
     // The key was verified when this community was first joined: rejoining
     // after a wrong password must not ask to verify it again.
-    setPrefill({ address: server.address, username: server.username || "", fingerprint: server.fingerprint || null });
+    setPrefill({ address: server.address, username: server.username || "", fingerprint: server.fingerprint || null, owner: server.my_role === "owner" });
     setAdding(true);
   }
 

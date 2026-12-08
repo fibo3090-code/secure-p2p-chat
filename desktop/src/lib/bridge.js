@@ -316,7 +316,7 @@ function makeMock() {
       : null,
     last_from_me: c.messages.length ? !!c.messages.at(-1).from_me : false,
     kind: c.kind || "dm", transport: c.transport || "direct",
-    connected: !!connected[c.id], placeholder: c.is_host_placeholder,
+    connected: !!connected[c.id], ready: !!connected[c.id], placeholder: c.is_host_placeholder,
     verified: !!c.peer_fingerprint,
     messages: c.messages.length,
     dial_address: c.dial_address || null,
@@ -691,7 +691,7 @@ export function summaryToConv(s) {
     kind: normalizeKind(s.kind),
     transport,
     relay: transport === "relay" || transport === "server",
-    state: s.connected ? "connected" : s.placeholder ? "hosting" : "offline",
+    state: connState(s.connected, s.ready, s.placeholder),
     // Only claim "verified" once the fingerprint was actually confirmed.
     trust: s.verified ? "verified" : "unverified", unread: s.unread ?? 0, placeholder: s.placeholder,
     // The `host:port` the user dialled to start it, for Reconnect.
@@ -708,12 +708,22 @@ export function queuedState(m, chat) {
   return m.queued_for === chat.peer_fingerprint ? "waiting" : "held";
 }
 
-export function chatToContact(chat, connected) {
+// A session that exists but is not past verification on this side is still
+// dialling or waiting on a safety code: "Connected" there read as reachable
+// when a dial had in fact just failed. A bridge that sends no `ready` (older
+// payloads, tests) counts as ready.
+export function connState(connected, ready, placeholder) {
+  if (placeholder) return connected ? "connected" : "hosting";
+  if (!connected) return "offline";
+  return ready === false ? "connecting" : "connected";
+}
+
+export function chatToContact(chat, connected, ready) {
   if (!chat) return null;
   const transport = normalizeTransport(chat.transport);
   return {
     id: chat.id, name: chat.title,
-    state: connected ? "connected" : chat.is_host_placeholder ? "hosting" : "offline",
+    state: chat.is_host_placeholder ? (connected ? "connected" : "hosting") : connState(connected, ready, false),
     // A stored peer fingerprint means TOFU verification has completed.
     trust: chat.peer_fingerprint ? "verified" : "unverified",
     fingerprint: chat.peer_fingerprint || "",

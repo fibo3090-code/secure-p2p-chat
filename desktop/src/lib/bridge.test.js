@@ -276,6 +276,14 @@ describe("chatToContact", () => {
     expect(chatToContact(chat, false).state).toBe("offline");
     expect(chatToContact(chat, true).state).toBe("connected");
   });
+
+  // A dial in flight (or one that just failed) is not "Connected".
+  it("reads a session that is not past verification as connecting", () => {
+    expect(chatToContact(chat, true, false).state).toBe("connecting");
+    expect(chatToContact(chat, true, true).state).toBe("connected");
+    expect(summaryToConv({ id: "x", title: "X", connected: true, ready: false }).state).toBe("connecting");
+    expect(summaryToConv({ id: "x", title: "X", connected: true, ready: false, placeholder: true }).state).toBe("connected");
+  });
 });
 
 describe("fmtTime", () => {

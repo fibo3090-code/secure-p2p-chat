@@ -157,6 +157,20 @@ describe("ChatPane composer", () => {
     expect(onReconnect).toHaveBeenCalledWith(contact);
   });
 
+  // Found on two real instances: a blocked peer's conversation still said
+  // "what you write is sent when you reconnect", with the box open.
+  it("says a blocked peer is blocked, offers Unblock, and holds nothing for them", async () => {
+    const onUnblock = vi.fn();
+    const contact = contactFixture({ state: "offline", blocked: true, messages: [] });
+    render(<ChatPane {...base} contact={contact} onUnblock={onUnblock}
+      reconnectContact={{ id: "k1", reachable: true, trust: "blocked" }} onReconnect={() => {}} />);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByRole("status").textContent).toMatch(/You blocked/);
+    expect(screen.queryByText(/sent when you reconnect/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /Unblock/ }));
+    expect(onUnblock).toHaveBeenCalledWith(contact);
+  });
+
   it("keeps the composer for an offline verified peer and says the message will wait", async () => {
     const onSend = vi.fn();
     render(<ChatPane {...base} draft="see you" onSend={onSend}

@@ -979,6 +979,52 @@ fn stop_host_stays_stopped_through_the_poll_loop() {
     assert_eq!(running, 0, "a listener is still running");
 }
 
+/// Listening is a standing choice: after a restart nobody could reach a user
+/// who had been listening until they remembered to start it again (and a
+/// peer's Reconnect just failed). Starting it turns listening-at-launch on
+/// with the port actually used; stopping it turns it off.
+#[test]
+fn starting_and_stopping_listening_is_remembered_for_the_next_launch() {
+    let h = ready_harness();
+    h.ipc("start_host", json!({ "port": 0, "password": null }))
+        .expect("start_host");
+    let s = h.ipc("get_settings", json!({})).unwrap();
+    assert_eq!(s["auto_host_on_startup"], true);
+    let port = h.ipc("my_addresses", json!({})).unwrap();
+    let bound = h.bridge().manager.clone();
+    let bound = tauri::async_runtime::block_on(async { bound.lock().await.hosting_port });
+    assert_eq!(s["listen_port"].as_u64(), bound.map(u64::from), "{port}");
+
+    h.ipc("stop_host", json!({})).expect("stop_host");
+    let s = h.ipc("get_settings", json!({})).unwrap();
+    assert_eq!(s["auto_host_on_startup"], false);
+}
+
+/// "Stop listening" on the direct listener leaves a relay session opened
+/// beside it running.
+#[test]
+fn stop_host_leaves_a_relay_session_running() {
+    let h = ready_harness();
+    h.ipc("start_host", json!({ "port": 0, "password": null }))
+        .expect("start_host");
+    h.ipc("host_via_relay", json!({ "relay": "127.0.0.1:1" }))
+        .expect("relay beside the direct listener");
+    h.ipc("stop_host", json!({})).expect("stop_host");
+    let list = h.ipc("list_conversations", json!({})).unwrap();
+    let listeners: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["placeholder"] == true)
+        .map(|c| c["transport"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        listeners,
+        ["relay"],
+        "stopping the direct listener stopped the relay"
+    );
+}
+
 /// The old route — deleting the listener's placeholder conversation — must
 /// stop listening too, not hand the port to auto-rehost.
 #[test]
@@ -1130,9 +1176,13 @@ fn the_invite_advertises_the_port_actually_listening() {
     h.ipc("start_host", json!({ "port": 0, "password": null }))
         .expect("host on a free port");
     let manager = h.bridge().manager.clone();
+    // `start_host` now remembers the port it listens on, so make the setting
+    // disagree on purpose (as when the user changes it while listening).
     let (live, configured) = tauri::async_runtime::block_on(async {
-        let m = manager.lock().await;
-        (m.hosting_port.expect("listening"), m.config.listen_port)
+        let mut m = manager.lock().await;
+        let live = m.hosting_port.expect("listening");
+        m.config.listen_port = if live == 12345 { 12346 } else { 12345 };
+        (live, m.config.listen_port)
     });
     assert_ne!(live, configured, "the test needs the two ports to differ");
     let link = h.ipc("my_invite_link", json!({})).unwrap();

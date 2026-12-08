@@ -82,11 +82,11 @@ impl ChatManager {
 
         if self.is_fingerprint_blocked(fingerprint) {
             tracing::warn!(peer = %peer_name, "Rejected connection from blocked contact");
+            // Silently: blocking promised that their attempts are refused
+            // without asking, and a toast for each one (plus the refusal and
+            // the hang-up that follow) let them keep ringing all the same.
+            self.quiet_sessions.insert(session_id);
             self.answer_fingerprint_check(session_id, false);
-            self.add_toast(
-                ToastLevel::Warning,
-                format!("Blocked contact {} tried to connect — refused", peer_name),
-            );
             return;
         }
 
@@ -399,7 +399,10 @@ impl ChatManager {
                 self.flush_queued_messages(chat_id);
             }
 
-            SessionEvent::MessageReceived(frame) => self.handle_peer_frame(chat_id, frame),
+            SessionEvent::MessageReceived(frame) => {
+                self.heard_from.insert(chat_id);
+                self.handle_peer_frame(chat_id, frame)
+            }
 
             SessionEvent::FileSendComplete { seq } => {
                 let Some(PendingFileSend {
@@ -461,28 +464,37 @@ impl ChatManager {
                     .chats
                     .get(&chat_id)
                     .is_some_and(|c| c.is_host_placeholder);
-                if !failed_dial && !is_listener {
+                let quiet = self.quiet_sessions.remove(&chat_id);
+                // What left this device without a receipt may never have
+                // arrived — a peer that was still deciding whether to trust
+                // us drops it, and so does a dying socket. Put those texts back
+                // in the queue so they go again with the next session instead
+                // of reading "sent" forever.
+                let requeued = self.requeue_unacknowledged_texts(chat_id);
+                if !failed_dial && !is_listener && !quiet {
                     let display = self.chat_for_session(chat_id);
                     let name = self
                         .chats
                         .get(&display)
                         .map(|c| c.title.clone())
                         .unwrap_or_default();
-                    self.add_toast(
-                        ToastLevel::Warning,
-                        if name.is_empty() {
-                            "Connection lost".to_string()
-                        } else {
-                            format!("{} disconnected", name)
-                        },
-                    );
+                    // Messages that did not get through are the news: say
+                    // that, rather than a bare "X disconnected" next to a
+                    // message that still read "sent".
+                    let toast = match (requeued, name.is_empty()) {
+                        (0, true) => "Connection lost".to_string(),
+                        (0, false) => format!("{} disconnected", name),
+                        (1, _) => format!(
+                            "{} disconnected — 1 message did not get through and will be sent again when you reconnect",
+                            name
+                        ),
+                        (n, _) => format!(
+                            "{} disconnected — {} messages did not get through and will be sent again when you reconnect",
+                            name, n
+                        ),
+                    };
+                    self.add_toast(ToastLevel::Warning, toast);
                 }
-                // What left this device without a receipt may never have
-                // arrived — a peer that was still deciding whether to trust
-                // us drops it, and so does a dying socket. Put those texts back
-                // in the queue so they go again with the next session instead
-                // of reading "sent" forever.
-                self.requeue_unacknowledged_texts(chat_id);
                 self.fail_pending_file_sends(chat_id, "connection lost");
                 // Fail receives before dropping `chat_id_mapping`, which is how a
                 // host-side session id resolves to the transfer's conversation.
@@ -534,7 +546,9 @@ impl ChatManager {
 
             SessionEvent::Error(err) => {
                 tracing::error!("Session {} error: {}", chat_id, err);
-                self.add_toast(ToastLevel::Error, format!("Connection error: {}", err));
+                if !self.quiet_sessions.contains(&chat_id) {
+                    self.add_toast(ToastLevel::Error, format!("Connection error: {}", err));
+                }
                 self.fail_pending_file_sends(chat_id, "connection error");
             }
 
@@ -907,7 +921,15 @@ impl ChatManager {
     /// ends, before its bookkeeping is dropped. A peer that received a text
     /// but whose receipt was lost in the crash may see it twice; that is the
     /// lesser failure next to a message that silently never arrives.
-    pub(super) fn requeue_unacknowledged_texts(&mut self, session_id: Uuid) {
+    ///
+    /// Also for a peer that never sent a receipt, on first contact (it has
+    /// never written to us) when this session never heard a single frame from
+    /// it: that is a peer still deciding whether to trust us (it reads nothing
+    /// until it accepts), and a refusal there dropped the text with no trace.
+    /// Returns how many texts went back to waiting.
+    pub(super) fn requeue_unacknowledged_texts(&mut self, session_id: Uuid) -> usize {
+        let never_heard = !self.heard_from.contains(&session_id);
+        let mut requeued = 0;
         let mut unacked: Vec<(Uuid, Uuid)> = self
             .pending_text_sends
             .get(&session_id)
@@ -929,7 +951,14 @@ impl ChatManager {
             // Only for a peer known to send receipts: an app old enough to
             // predate them acknowledges nothing, and every message to it
             // would be sent again on each reconnect.
-            if !chat.messages.iter().any(|m| m.delivered) {
+            // A silent session alone is not proof: an app that predates
+            // receipts may have read the text and simply said nothing, and
+            // re-queuing for it would resend on every reconnect. So only on
+            // first contact — this peer has never written to us at all, which
+            // is the refusal case (they were still deciding) and nothing else
+            // the history can tell apart.
+            let first_contact = never_heard && !chat.messages.iter().any(|m| !m.from_me);
+            if !first_contact && !chat.messages.iter().any(|m| m.delivered) {
                 continue;
             }
             if let Some(m) = chat.messages.iter_mut().find(|m| m.id == message_id) {
@@ -938,9 +967,11 @@ impl ChatManager {
                     && matches!(m.content, MessageContent::Text { .. })
                 {
                     m.queued_for = Some(key);
+                    requeued += 1;
                 }
             }
         }
+        requeued
     }
 
     fn mark_delivered(&mut self, session_id: Uuid, acked_seq: u64) {

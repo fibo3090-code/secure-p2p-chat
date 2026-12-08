@@ -564,7 +564,12 @@ fn ui_signature_from(mgr: &ChatManager, state_sig: u64) -> u64 {
     // pins that it moves.
     for id in mgr.chat_ids() {
         mgr.is_connected(&id).hash(&mut h);
+        mgr.is_ready(&id).hash(&mut h);
     }
+    // A dial that starts and fails between two polls leaves `is_connected`
+    // false on both sides of it, but the webview fetched the conversation
+    // while it was in flight and kept showing "Connected".
+    mgr.session_epoch().hash(&mut h);
     // A transfer starting, finishing or failing changes what the chat pane
     // shows; its byte count ticking up does not need the whole conversation
     // refetched — that is `transfer_signature`'s job (PERF-01).

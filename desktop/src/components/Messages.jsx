@@ -384,7 +384,9 @@ function MessageItemInner({ m, preview, onOpen, onReveal, pos = "single", peerNa
     const where = done
       // Mine follows the receipt beside it: "Sent" next to a double tick read
       // as a contradiction once the file was delivered.
-      ? (mine ? (m.delivered ? t("Delivered") : t("Sent")) : m.dir ? t("Saved to {folder}", { folder: m.dir }) : t("Saved"))
+      // Until their receipt, the file sits with them unsaved (they may still
+      // have to accept it): "Sent" alone read as received.
+      ? (mine ? (m.delivered ? t("Delivered") : t("Sent — not saved yet")) : m.dir ? t("Saved to {folder}", { folder: m.dir }) : t("Saved"))
       : `${m.progress}%`;
     const canOpen = done && m.hasPath;
     const open = canOpen && onOpen ? () => onOpen(m) : undefined;
@@ -622,7 +624,7 @@ function trimPreviews(map) {
   return Object.fromEntries(keep.map((k) => [k, map[k]]));
 }
 
-export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisconnect, onSaveContact, onBlock, onSendFile, draft, setDraft, onSend, onSendQueued, onDiscardQueued, transfers, onAcceptTransfer, onDeclineTransfer, onCancelTransfer, isFirstRun, onStart, reconnectContact, onReconnect, gateClosed, waiting, onJump }) {
+export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisconnect, onSaveContact, onBlock, onUnblock, onSendFile, draft, setDraft, onSend, onSendQueued, onDiscardQueued, transfers, onAcceptTransfer, onDeclineTransfer, onCancelTransfer, isFirstRun, onStart, reconnectContact, onReconnect, gateClosed, waiting, onJump }) {
   const { t, tn, tj } = useT();
   const scrollRef = useRef(null);
   const [shown, setShown] = useState(MSG_WINDOW);
@@ -737,7 +739,11 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
   // it on reconnect. A conversation that never had a verified peer has
   // nobody to hold it for, so it keeps the notice alone — accepting text
   // there is how a typed paragraph used to disappear.
-  const canQueue = !!contact && !online && !hosting && contact.state !== "connecting" && contact.trust === "verified";
+  // Blocked: nothing waits for them and nothing is offered to reach them —
+  // the strip said "what you write is sent when you reconnect" to someone
+  // whose every connection is refused.
+  const blocked = !!contact && !!contact.blocked;
+  const canQueue = !!contact && !blocked && !online && !hosting && contact.state !== "connecting" && contact.trust === "verified";
   const writable = online || canQueue;
   const canRedial = !!(reconnectContact && reconnectContact.reachable && reconnectContact.trust !== "blocked");
   const [redial, setRedial] = useState({ busy: false, failed: "" });
@@ -844,7 +850,9 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
                 peer is here, how the bytes travel, and whether you checked it
                 is really them. The trust word is also the way to act on it. */}
             <div className="chat-head-sub">
-              <span className={"chat-state state-txt-" + contact.state}>{STATE_LABEL[contact.state] ? t(STATE_LABEL[contact.state]) : null}</span>
+              {blocked && !online
+                ? <span className="chat-state state-txt-offline">{t("Blocked")}</span>
+                : <span className={"chat-state state-txt-" + contact.state}>{STATE_LABEL[contact.state] ? t(STATE_LABEL[contact.state]) : null}</span>}
               {!hosting && (
                 <>
                   {contact.transport && contact.transport !== "direct" && (
@@ -926,7 +934,22 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
 
       <TransferBar transfers={transfers} onAccept={onAcceptTransfer} onDecline={onDeclineTransfer} onCancel={onCancelTransfer} />
 
-      {!online && !hosting && (
+      {blocked && !online && !hosting && (
+        <div className="composer">
+          <div className="composer-notice" role="status">
+            <span className="composer-notice-txt">
+              {t("You blocked {name}. Their connections are refused without asking you, and nothing can be sent to them.", { name: contact.name })}
+            </span>
+            {onUnblock && (
+              <span className="composer-notice-actions">
+                <Button size="sm" variant="ghost" icon="check" onClick={() => onUnblock(contact)}>{t("Unblock")}</Button>
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!blocked && !online && !hosting && (
         // Offline, one strip says so once and ends in the one thing that
         // helps: dial them back, or (with no saved address) hand them a way to
         // dial you. Above the composer for a verified peer, in its place for

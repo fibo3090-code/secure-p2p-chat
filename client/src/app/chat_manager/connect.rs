@@ -69,6 +69,11 @@ impl ChatManager {
             self.promote_contact_verified(target_chat_id, &fp);
         }
 
+        if !accept {
+            // The user just said no: "you refused their safety code" and
+            // "X disconnected" after it only repeat that.
+            self.quiet_sessions.insert(chat_id);
+        }
         tx.send(accept)
             .map_err(|e| anyhow!("Failed to send confirmation: {}", e))
     }
@@ -133,6 +138,8 @@ impl ChatManager {
             }
         });
 
+        self.session_epoch = self.session_epoch.wrapping_add(1);
+        self.quiet_sessions.remove(&chat_id);
         self.sessions.insert(
             chat_id,
             SessionHandle {
@@ -148,8 +155,12 @@ impl ChatManager {
 
     /// Before starting a listener: drop a placeholder whose session is gone
     /// (with its task, or it keeps the port bound), and report a live one.
-    fn live_host_placeholder(&mut self) -> Option<Uuid> {
-        let id = self.host_placeholder_id()?;
+    fn live_host_placeholder(&mut self, relay: bool) -> Option<Uuid> {
+        let id = self
+            .chats
+            .values()
+            .find(|c| c.is_host_placeholder && (c.transport == Transport::Relay) == relay)
+            .map(|c| c.id)?;
         if self.sessions.contains_key(&id) {
             return Some(id);
         }
@@ -160,7 +171,7 @@ impl ChatManager {
 
     /// Start hosting on specified port
     pub async fn start_host(&mut self, port: u16, privkey: RsaPrivateKey) -> Result<Uuid> {
-        if self.live_host_placeholder().is_some() {
+        if self.live_host_placeholder(false).is_some() {
             self.add_toast(
                 ToastLevel::Info,
                 format!("Already listening on port {}", port),
@@ -267,7 +278,9 @@ impl ChatManager {
         token: Option<String>,
         privkey: RsaPrivateKey,
     ) -> Result<(Uuid, String)> {
-        if self.live_host_placeholder().is_some() {
+        // Only another *relay* rendezvous is in the way: a direct listener
+        // can keep running beside it.
+        if self.live_host_placeholder(true).is_some() {
             self.add_toast(
                 ToastLevel::Info,
                 "Already hosting a session. Disconnect it before starting relay hosting."
