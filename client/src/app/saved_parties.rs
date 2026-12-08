@@ -388,4 +388,17 @@ mod tests {
         save_saved_parties(&path, &list);
         assert!(!std::fs::read_to_string(&path).unwrap().contains("password"));
     }
+
+    /// A sealed password too short to hold even its nonce (an entry edited by
+    /// hand) opens to nothing instead of crashing the app on start-up.
+    #[test]
+    fn a_truncated_sealed_password_opens_to_nothing() {
+        use base64::Engine as _;
+        let key = [7u8; 32];
+        for len in [0usize, 5, 11, 12] {
+            let mut entry = party("203.0.113.1:23456", "alice", "fp");
+            entry.password = Some(base64::engine::general_purpose::STANDARD.encode(vec![1u8; len]));
+            assert_eq!(open_party_password(&key, &entry), None, "{len} bytes");
+        }
+    }
 }

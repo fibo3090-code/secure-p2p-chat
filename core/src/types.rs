@@ -703,4 +703,15 @@ mod tests {
         assert!(c.tags.is_empty());
         assert!(c.relay_server.is_none());
     }
+
+    /// A queued message carries the key it is waiting for, and says so.
+    #[test]
+    fn a_queued_message_waits_for_its_key() {
+        let text = || MessageContent::Text { text: "hi".into() };
+        let q = Message::queued(Uuid::nil(), text(), "ab".into());
+        assert!(q.is_queued());
+        assert_eq!(q.queued_for.as_deref(), Some("ab"));
+        assert!(q.from_me && !q.delivered);
+        assert!(!Message::sent(Uuid::nil(), text()).is_queued());
+    }
 }

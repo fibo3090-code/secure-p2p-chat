@@ -3026,4 +3026,75 @@ mod tests {
             );
         }
     }
+
+    /// A peer closing its end is an ordinary goodbye: `Disconnected`, never an
+    /// `Error` ("early eof" on screen for someone quitting normally). A frame
+    /// that is actually broken still is one.
+    #[tokio::test]
+    async fn a_hangup_is_a_goodbye_and_a_broken_frame_is_an_error() {
+        use tokio::io::AsyncWriteExt;
+        // `bytes` is written, then the peer either hangs up or stays connected.
+        async fn events_after(bytes: &[u8], hang_up: bool) -> Vec<SessionEvent> {
+            let (loop_stream, mut peer) = tokio::io::duplex(4096);
+            let (to_app_tx, mut to_app_rx) = mpsc::unbounded_channel();
+            let (_from_app_tx, from_app_rx) = mpsc::unbounded_channel();
+            let (_file_tx, file_rx) = mpsc::channel(1);
+            let handle = tokio::spawn(async move {
+                run_message_loop(
+                    loop_stream,
+                    test_cipher(),
+                    b"transport".to_vec(),
+                    to_app_tx,
+                    from_app_rx,
+                    file_rx,
+                )
+                .await
+            });
+            peer.write_all(bytes).await.unwrap();
+            let kept = if hang_up {
+                drop(peer);
+                None
+            } else {
+                Some(peer)
+            };
+            tokio::time::timeout(Duration::from_secs(5), handle)
+                .await
+                .expect("the loop ends")
+                .unwrap()
+                .unwrap();
+            drop(kept);
+            std::iter::from_fn(|| to_app_rx.try_recv().ok()).collect()
+        }
+        let is_error = |e: &SessionEvent| matches!(e, SessionEvent::Error(_));
+
+        let hangup = events_after(&[], true).await;
+        assert!(hangup
+            .iter()
+            .any(|e| matches!(e, SessionEvent::Disconnected)));
+        assert!(!hangup.iter().any(is_error), "{hangup:?}");
+
+        // A length prefix past MAX_PACKET_SIZE, the socket still open.
+        let broken = events_after(&u32::MAX.to_be_bytes(), false).await;
+        assert!(broken.iter().any(is_error), "{broken:?}");
+    }
+
+    #[test]
+    fn only_the_peer_going_away_counts_as_a_hangup() {
+        use std::io::{Error, ErrorKind};
+        for kind in [
+            ErrorKind::UnexpectedEof,
+            ErrorKind::ConnectionReset,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::BrokenPipe,
+        ] {
+            assert!(is_peer_hangup(&Error::from(kind)), "{kind:?}");
+        }
+        for kind in [
+            ErrorKind::InvalidData,
+            ErrorKind::TimedOut,
+            ErrorKind::Other,
+        ] {
+            assert!(!is_peer_hangup(&Error::from(kind)), "{kind:?}");
+        }
+    }
 }

@@ -2510,4 +2510,52 @@ mod tests {
         });
         assert_eq!(rx.await.unwrap().unwrap(), data);
     }
+
+    /// The claim token's shape: exactly 32 lowercase hex characters.
+    #[test]
+    fn only_32_lowercase_hex_characters_look_like_the_claim_token() {
+        let token = "4c935a80f69c40959f371946984c38c4";
+        assert!(looks_like_claim_token(token));
+        assert!(!looks_like_claim_token(&token[1..]));
+        assert!(!looks_like_claim_token(&format!("{token}0")));
+        assert!(!looks_like_claim_token(&token.to_uppercase()));
+        assert!(!looks_like_claim_token("g4c935a80f69c40959f371946984c38c"));
+        assert!(!looks_like_claim_token("correct horse battery staple, ok"));
+    }
+
+    /// Back-off grows, then holds at a minute however long it has failed.
+    #[test]
+    fn reconnect_delays_grow_then_hold_at_a_minute() {
+        let secs = |n| reconnect_delay(n).as_secs();
+        assert_eq!([0, 1, 2, 3, 4, 5].map(secs), [2, 4, 8, 15, 30, 60]);
+        assert_eq!(secs(6), 60);
+        assert_eq!(secs(1_000), 60);
+    }
+
+    /// The password a later launch may rejoin with is the one this connection
+    /// still knows to be good — and Rejoin only applies to a dropped community
+    /// it can actually rejoin.
+    #[test]
+    fn only_a_known_good_password_is_remembered_or_retried() {
+        let (mut fx, _) = Fx::joined();
+        fx.conn_mut().rejoin_password = Some("hunter2-but-longer".into());
+        fx.conn_mut().rejoin_known = false;
+        assert_eq!(fx.conn().password_to_remember(), None);
+        fx.conn_mut().rejoin_known = true;
+        assert_eq!(fx.conn().password_to_remember(), Some("hunter2-but-longer"));
+
+        fx.conn_mut().status = PartyStatus::Joined;
+        assert!(
+            !fx.mgr.reconnect_now(fx.id),
+            "a joined community needs no rejoin"
+        );
+        fx.conn_mut().status = PartyStatus::Disconnected;
+        fx.conn_mut().rejoin_known = false;
+        assert!(!fx.mgr.reconnect_now(fx.id), "nothing known to rejoin with");
+        fx.conn_mut().rejoin_known = true;
+        fx.conn_mut().member_id = None;
+        assert!(!fx.mgr.reconnect_now(fx.id), "never joined");
+        fx.conn_mut().member_id = Some(Uuid::new_v4());
+        assert!(fx.mgr.reconnect_now(fx.id));
+    }
 }
