@@ -17,7 +17,7 @@ import { Toasts } from "./components/Toasts.jsx";
 import { HistoryBanner } from "./components/HistoryBanner.jsx";
 import { RenameDialog, ConfirmDelete, InfoDialog } from "./components/ChatDialogs.jsx";
 import { toast } from "./lib/toast.js";
-import { loadTheme, saveTheme } from "./lib/themes.js";
+import { loadTheme, saveTheme, themeScheme } from "./lib/themes.js";
 import { loadTextSize, saveTextSize, applyTextSize } from "./lib/textSize.js";
 
 function RailBtn({ icon, label, active, onClick, badge }) {
@@ -97,6 +97,7 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
+    document.documentElement.setAttribute("data-scheme", themeScheme(theme));
     document.documentElement.setAttribute("data-density", "regular");
   }, [theme]);
 

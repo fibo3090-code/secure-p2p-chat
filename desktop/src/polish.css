@@ -318,7 +318,7 @@ button.set-row:hover { border-color: var(--border-2); }
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 55%, transparent); }
 .seg-btn.is-active { background: var(--s4); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.2); }
 .seg-btn.is-active > svg { color: var(--accent-text); }
-:root[data-theme="light"] .seg-btn.is-active { background: #fff; }
+:root[data-scheme="light"] .seg-btn.is-active { background: #fff; }
 .creator-pane .field { margin-bottom: 0; }
 .field-grid.is-port { grid-template-columns: 120px 1fr; }
 /* Dialog footer: an option on the left, the one primary action on the right. */

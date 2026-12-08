@@ -1,4 +1,6 @@
 /* Extra themes layered on top of the design system's dark/light blocks.
+   Every theme shares one finish (bottom of this file); a theme only picks
+   colours, never fonts, radii or effects of its own.
    Each overrides the surface ramp + accent; --mine/--shadow/--scrim reuse the
    same formulas as the base dark theme so bubbles/scrims stay consistent. */
 
@@ -14,6 +16,7 @@
   --canvas: var(--bg);
   --shadow: 0 22px 48px -12px rgba(0,0,0,.65);
   --scrim: rgba(6,5,16,.64);
+  --logo-from: #38bdf8; --logo-to: #8b7bff;
 }
 
 :root[data-theme="forest"] {
@@ -28,6 +31,7 @@
   --canvas: var(--bg);
   --shadow: 0 22px 48px -12px rgba(0,0,0,.6);
   --scrim: rgba(5,12,9,.62);
+  --logo-from: #a3e635; --logo-to: #10b981;
 }
 
 :root[data-theme="rose"] {
@@ -42,4 +46,136 @@
   --canvas: var(--bg);
   --shadow: 0 22px 48px -12px rgba(0,0,0,.6);
   --scrim: rgba(14,6,9,.62);
+  --logo-from: #fbbf24; --logo-to: #fb6f92;
 }
+
+:root[data-theme="fjord"] {
+  --bg: #22262f; --s1: #2a2f3a; --s2: #303643; --s3: #3a4151; --s4: #444c5e;
+  --border: rgba(216,222,233,.08); --border-2: rgba(216,222,233,.14);
+  --text: #eceff4; --dim: #b6bfce; --faint: #a3adbf;
+  --accent: #88c0d0; --accent-ink: #1b222c; --accent-text: #8fc9da;
+  --mine: #4a6a92;
+  --mine-bd: transparent;
+  --mine-grad: linear-gradient(160deg, #55779f, #456288);
+  --error: #ff6b5e;
+  --theirs: #353c4b;
+  --canvas: #262b35;
+  --shadow: 0 20px 50px -18px rgba(8,12,20,.7);
+  --scrim: rgba(20,24,32,.6);
+  --logo-from: #8fbcbb; --logo-to: #5e81ac;
+}
+
+:root[data-theme="abyss"] {
+  --bg: #051719; --s1: #092124; --s2: #0d292d; --s3: #14363b; --s4: #1c444a;
+  --border: rgba(125,211,200,.10); --border-2: rgba(125,211,200,.18);
+  --text: #e4f3f1; --dim: #96bab6; --faint: #84a9a4;
+  --accent: #ff7a59; --accent-ink: #2a0b03; --accent-text: #ff9274;
+  --mine: #0f766e;
+  --mine-bd: transparent;
+  --mine-grad: linear-gradient(150deg, #0f766e, #0e5f74);
+  --error: #ff6b5e;
+  --theirs: #11323a;
+  --canvas: #061b1e;
+  --shadow: 0 26px 60px -20px rgba(0,10,12,.8);
+  --scrim: rgba(2,12,14,.62);
+  --logo-from: #ffc06e; --logo-to: #ff6a4d;
+}
+
+:root[data-theme="mocha"] {
+  --bg: #14100d; --s1: #1b1511; --s2: #221a15; --s3: #2d231c; --s4: #392c23;
+  --border: rgba(240,200,160,.08); --border-2: rgba(240,200,160,.15);
+  --text: #f3e8dc; --dim: #c0ab97; --faint: #a9937e;
+  --accent: #e39a52; --accent-ink: #1d1006; --accent-text: #eda96a;
+  --mine: #8a4a1f;
+  --mine-bd: transparent;
+  --mine-grad: linear-gradient(160deg, #94521f, #743d18);
+  --error: #ff6b5e;
+  --theirs: #2a211b;
+  --canvas: #17120f;
+  --shadow: 0 24px 60px -20px rgba(0,0,0,.75);
+  --scrim: rgba(12,8,5,.64);
+  --logo-from: #f4c27a; --logo-to: #c2601f;
+}
+
+/* Light themes take the Daylight status inks: the dark-theme hues are
+   unreadable on a pale page. */
+:root[data-theme="paper"] {
+  --bg: #ece5d8; --s1: #fbf8f1; --s2: #f4eee3; --s3: #eae2d3; --s4: #ded3c0;
+  --border: rgba(70,45,20,.12); --border-2: rgba(70,45,20,.2);
+  --text: #2a2018; --dim: #685645; --faint: #6c5b4a;
+  --accent: #b1452a; --accent-ink: #ffffff; --accent-text: #a13f24;
+  --success: #136c34; --warning: #8a5a00; --error: #c62828;
+  --mine: #b1452a;
+  --mine-bd: transparent;
+  --mine-grad: linear-gradient(160deg, #b84a2d, #9c3a21);
+  --theirs: #fffdf8;
+  --canvas: #f6f1e7;
+  --shadow: 0 2px 4px rgba(70,45,20,.06), 0 18px 40px -16px rgba(70,45,20,.28);
+  --scrim: rgba(60,40,20,.32);
+  --control-edge: #8c7a66;
+  --logo-from: #e0874f; --logo-to: #9c3a21;
+}
+
+:root[data-theme="lilac"] {
+  --bg: #efeaf9; --s1: #fdfcff; --s2: #f6f2fd; --s3: #ece5fa; --s4: #e0d6f5;
+  --border: rgba(90,60,170,.10); --border-2: rgba(90,60,170,.18);
+  --text: #241a3c; --dim: #5c5276; --faint: #605677;
+  --accent: #6a46f5; --accent-ink: #ffffff; --accent-text: #5a36e3;
+  --success: #136c34; --warning: #8a5a00; --error: #c62828;
+  --mine: #6a46f5;
+  --mine-bd: transparent;
+  --mine-grad: linear-gradient(135deg, #6a46f5, #a73ccf);
+  --theirs: #ffffff;
+  --canvas: #f7f4fd;
+  --shadow: 0 24px 60px -24px rgba(90,60,180,.4);
+  --scrim: rgba(60,40,120,.25);
+  --control-edge: #857aa3;
+  --logo-from: #c084fc; --logo-to: #6a46f5;
+}
+
+:root[data-theme="mint"] {
+  --bg: #e4f1eb; --s1: #ffffff; --s2: #f2f8f5; --s3: #e3efe9; --s4: #d1e5db;
+  --border: rgba(15,70,50,.10); --border-2: rgba(15,70,50,.18);
+  --text: #0e2a1f; --dim: #43645a; --faint: #4a695e;
+  --accent: #0b7a55; --accent-ink: #ffffff; --accent-text: #0a6e4c;
+  --success: #136c34; --warning: #8a5a00; --error: #c62828;
+  --mine: #0b7a55;
+  --mine-bd: transparent;
+  --mine-grad: linear-gradient(135deg, #0b7a55, #0b6a7a);
+  --theirs: #ffffff;
+  --canvas: #f4faf7;
+  --shadow: 0 24px 60px -24px rgba(10,80,60,.35);
+  --scrim: rgba(10,50,40,.25);
+  --control-edge: #6f8f84;
+  --logo-from: #34d399; --logo-to: #0b6a7a;
+}
+
+/* ============ SHARED FINISH ============
+   One finish for every theme, driven only by that theme's tokens: a faint
+   top highlight on raised surfaces, accent-tinted light behind the
+   conversation, soft accent glows under the primary actions, and depth on the
+   bubbles. A theme changes colours here, never the recipe. */
+:root {
+  --mine-grad: linear-gradient(135deg, var(--mine), color-mix(in oklab, var(--mine) 78%, #0f766e));
+  --hl: rgba(255,255,255,.035);
+}
+:root[data-scheme="light"] { --hl: rgba(255,255,255,.85); }
+
+.is-mine .msg-bubble { background-image: var(--mine-grad); }
+.msg-bubble { box-shadow: inset 0 1px 0 var(--hl), 0 2px 6px -3px rgba(0,0,0,.35); }
+.is-mine .msg-bubble { box-shadow: inset 0 1px 0 rgba(255,255,255,.14),
+  0 6px 16px -8px color-mix(in oklab, var(--mine) 75%, transparent); }
+:root[data-scheme="light"] .msg-bubble { box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 3px 10px -5px rgba(0,0,0,.14); }
+:root[data-scheme="light"] .is-them .msg-bubble { box-shadow: inset 0 0 0 1px var(--border), 0 3px 10px -6px rgba(0,0,0,.12); }
+
+.chat-pane { background: radial-gradient(80% 55% at 100% 0%,
+  color-mix(in oklab, var(--accent) 7%, transparent), transparent 60%), var(--canvas); }
+
+.btn-primary, .composer-send.is-ready { box-shadow: inset 0 1px 0 rgba(255,255,255,.18),
+  0 6px 16px -8px color-mix(in oklab, var(--accent) 75%, transparent); }
+
+.chat-head, .set-layout .set-row, .card { box-shadow: inset 0 1px 0 var(--hl); }
+.onb-card, .modal { box-shadow: inset 0 1px 0 var(--hl), var(--shadow); }
+
+.rail-btn.is-active, .set-nav-item.is-active, .conv-row.is-active {
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 20%, transparent); }

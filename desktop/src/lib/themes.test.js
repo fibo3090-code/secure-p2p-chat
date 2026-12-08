@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { THEMES, loadTheme, saveTheme } from "./themes.js";
+import { THEMES, loadTheme, saveTheme, themeScheme } from "./themes.js";
 
 const store = new Map();
 vi.stubGlobal("localStorage", {
@@ -11,10 +11,17 @@ vi.stubGlobal("localStorage", {
 beforeEach(() => store.clear());
 
 describe("theme registry", () => {
-  it("exposes the five canonical themes", () => {
+  it("exposes the canonical themes", () => {
     expect(THEMES.map((t) => t.id).sort()).toEqual(
-      ["dark", "forest", "light", "midnight", "rose"].sort(),
+      ["dark", "forest", "light", "midnight", "rose", "fjord", "abyss", "mocha", "paper", "lilac", "mint"].sort(),
     );
+  });
+
+  it("marks the pale themes as light, so native controls follow", () => {
+    expect(THEMES.filter((t) => t.light).map((t) => t.id).sort()).toEqual(["light", "lilac", "mint", "paper"]);
+    expect(themeScheme("paper")).toBe("light");
+    expect(themeScheme("abyss")).toBe("dark");
+    expect(themeScheme("not-a-theme")).toBe("dark");
   });
 
   it("defaults to dark when nothing is saved", () => {

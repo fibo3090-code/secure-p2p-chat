@@ -44,7 +44,7 @@ describe("text contrast", () => {
     expect(contrast("#777777", "#ffffff")).toBeCloseTo(4.48, 2);
   });
 
-  for (const theme of ["dark", "light", "midnight", "forest", "rose"]) {
+  for (const theme of ["dark", "light", "midnight", "forest", "rose", "fjord", "abyss", "mocha", "paper", "lilac", "mint"]) {
     it(`${theme}: faint text meets AA (4.5:1) on every surface it sits on`, () => {
       const t = themeTokens(theme);
       for (const surface of ["bg", "s1", "s2"]) {
