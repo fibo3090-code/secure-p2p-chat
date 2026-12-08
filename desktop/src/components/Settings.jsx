@@ -208,6 +208,24 @@ function DeleteAllDialog({ open, onClose }) {
   );
 }
 
+/// Run `change` (which reflows the page, like a new text size) and scroll so
+/// that `el` stays where it was on screen. Everything above it grows with the
+/// text, so without this the button just clicked slid out of view.
+function keepInPlace(el, change) {
+  const before = el.getBoundingClientRect().top;
+  change();
+  const fix = () => {
+    if (!el.isConnected) return;
+    const delta = el.getBoundingClientRect().top - before;
+    if (!delta) return;
+    let p = el.parentElement;
+    while (p && !(p.scrollHeight > p.clientHeight && /(auto|scroll)/.test(getComputedStyle(p).overflowY))) p = p.parentElement;
+    (p || document.scrollingElement || document.documentElement).scrollTop += delta;
+  };
+  // After React commits and the browser lays out the new size.
+  requestAnimationFrame(() => requestAnimationFrame(fix));
+}
+
 export function Settings({ identity, theme, setTheme, onIdentityChanged, textSize = "default", setTextSize = () => {} }) {
   const { t, lang, setLanguage } = useT();
   const [s, setS] = useState(null);
@@ -452,7 +470,7 @@ export function Settings({ identity, theme, setTheme, onIdentityChanged, textSiz
               {TEXT_SIZES.map((ts) => (
                 <button key={ts.id} aria-pressed={textSize === ts.id}
                   className={cx("seg-btn", textSize === ts.id && "is-active")}
-                  onClick={() => setTextSize(ts.id)}>{t(ts.label)}</button>
+                  onClick={(e) => keepInPlace(e.currentTarget, () => setTextSize(ts.id))}>{t(ts.label)}</button>
               ))}
             </div>
           </div>

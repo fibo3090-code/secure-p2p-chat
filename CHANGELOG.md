@@ -25,6 +25,13 @@ predate tagged releases.
 
 ### Changed
 
+- The community server (`messenger-server`) now listens on **12346** by
+  default, and the app dials 12346 when a community address has no port. It
+  used 12345, the app's own port, so the two could not run on one machine. An
+  existing server keeps working if it was started with `--port`; one relying
+  on the default should be given `--port 12345`, or its members should add
+  `:12346`.
+
 - `curve25519-dalek` 5.0.0 → 5.1.0 for RUSTSEC-2026-0620 (wrong results from
   the AVX-512 backend on attacker-chosen points). This app never enabled that
   backend, so shipped builds were not affected; the update clears the
@@ -73,6 +80,29 @@ predate tagged releases.
   toast.
 
 ### Fixed
+
+- Messages from the app's core (toasts and errors) are translated, and say
+  why in plain words: "nobody is listening at that address" instead of
+  "Connection refused (os error 111)". Errors now go away after 20 seconds,
+  the same message is shown once, and toasts that only repeated what the
+  screen already said ("Listening on port…", "Chat deleted") are gone.
+- Setting a password now also asks for your name (optional), so contacts no
+  longer all see "User".
+- The invite tab warns when you are not listening, since the link cannot reach
+  you until you are; long links are shown on three lines.
+- The safety-code prompt closes the New connection dialog instead of opening
+  underneath it. The Host pane shows **Done** once you are listening, and shows
+  your address straight away if you already were.
+- Communities rejoin on their own after a server restart or a network drop
+  (same pinned key; the password is kept in memory only), and **Rejoin** no
+  longer asks for the password again. After a wrong password the screen says
+  so once, hides member-only controls, and does not ask to verify the server
+  again. The username starts as your own name, and the join form says where
+  the owner claim token goes.
+- A sent file's card says **Delivered** once it is, not "Sent" beside a double
+  tick.
+- A port already in use says so and fills in the next one.
+- Changing the text size keeps the clicked button on screen.
 
 - **Stop listening** now stops listening. It deleted the "listening" row and the
   app opened the port again a second later; it now really stops, and turning

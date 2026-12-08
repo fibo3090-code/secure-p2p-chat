@@ -229,7 +229,7 @@ function JoinForm({ onJoined, onCancel, initial }) {
                 <div className="field-grid">
           <div className="field">
             <label className="field-label" htmlFor="party-addr">{t("Server address")}</label>
-            <Input id="party-addr" value={address} autoFocus placeholder="192.168.1.20:12345"
+            <Input id="party-addr" value={address} autoFocus placeholder="192.168.1.20:12346"
               aria-invalid={errField === "addr" || undefined}
               aria-describedby={errField === "addr" ? "party-addr-err" : undefined}
               onChange={(e) => setAddress(e.target.value)} />

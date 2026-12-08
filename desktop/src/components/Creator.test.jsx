@@ -159,6 +159,19 @@ describe("Creator — hosting", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it("offers the next port when the one asked for is taken", async () => {
+    const api = installApi({
+      listDiscoveredPeers: { enabled: false, peers: [] },
+      myAddresses: { hosting: false, local: null, external: null },
+      startHost: async () => { throw new Error("Could not listen on port 12345: Address already in use (os error 98)"); },
+    });
+    open({ initialMode: "host" });
+    await userEvent.click(await screen.findByRole("button", { name: /Start hosting/ }));
+    expect(await screen.findByText(/Port 12345 is already used by another program/)).toBeTruthy();
+    expect(screen.getByLabelText("Port").value).toBe("12346");
+    expect(api.startHost).toHaveBeenCalledTimes(1);
+  });
+
   it("opened while already listening, shows the address instead of a start button", async () => {
     installApi({
       listDiscoveredPeers: { enabled: false, peers: [] },

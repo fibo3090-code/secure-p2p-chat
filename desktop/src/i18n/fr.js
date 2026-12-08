@@ -695,4 +695,5 @@ export default {
   "How your contacts will see you": "Le nom que verront vos contacts",
   "Connection to this community was lost. Reconnecting…": "La connexion à cette communauté a été perdue. Reconnexion…",
   "Running this server yourself? Paste the owner claim token it printed at startup here, once, to become its owner.": "C'est votre serveur ? Collez ici, une seule fois, le jeton de propriétaire qu'il a affiché au démarrage pour en devenir propriétaire.",
+  "Port {port} is already used by another program. Port {next} is filled in — press Start hosting to try it.": "Le port {port} est déjà utilisé par un autre programme. Le port {next} est proposé : appuyez sur Démarrer l'écoute pour l'essayer.",
 };

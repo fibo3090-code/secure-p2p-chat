@@ -409,6 +409,16 @@ describe("ChatPane image previews", () => {
     expect(api.filePreview).toHaveBeenCalledTimes(1);
   });
 
+  it("a delivered file says Delivered, not Sent beside a double tick", () => {
+    installApi({});
+    const sent = { ...other(100), delivered: false };
+    const { rerender } = render(<ChatPane {...base} contact={contactFixture({ messages: [sent] })} />);
+    expect(screen.getAllByText("Sent").length).toBeGreaterThan(0);
+    rerender(<ChatPane {...base} contact={contactFixture({ messages: [{ ...sent, delivered: true }] })} />);
+    expect(screen.queryAllByText("Sent")).toHaveLength(0);
+    expect(screen.getAllByText("Delivered").length).toBeGreaterThan(0);
+  });
+
   it("drops a preview that lands after the user switched conversations", async () => {
     const pending = [];
     installApi({ filePreview: vi.fn(() => new Promise((r) => pending.push(r))) });

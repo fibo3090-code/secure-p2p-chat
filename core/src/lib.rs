@@ -14,6 +14,10 @@ pub use types::*;
 pub use util::*;
 
 pub const PORT_DEFAULT: u16 = 12345;
+/// A community server's default port. Not `PORT_DEFAULT`: running a community
+/// server on the machine that also listens for direct conversations made the
+/// two fight over 12345, and whichever started second could not bind.
+pub const PARTY_PORT_DEFAULT: u16 = 12346;
 pub const MAX_PACKET_SIZE: usize = 8 * 1024 * 1024; // 8 MiB
 pub const FILE_CHUNK_SIZE: usize = 64 * 1024; // 64 KiB
 pub const MAX_TEXT_MESSAGE_BYTES: usize = 64 * 1024; // 64 KiB

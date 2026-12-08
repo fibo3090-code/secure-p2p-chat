@@ -181,7 +181,15 @@ export function Creator({ open, onClose, initialMode, initialRelay = false }) {
         toast(t("Hosting on :{port} — waiting for a peer", { port: p }), "success");
         // Keep the dialog open and show the address to share.
         try { setHostAddr(await api.myAddresses()); } catch { onClose(); }
-      } catch (e) { setErr(friendlyError(e)); }
+      } catch (e) {
+        // Port taken (often another copy of the app, or a community server):
+        // say so and offer the next port rather than a bare refusal.
+        if (/already in use|os error (98|48|10048)/i.test(String(e?.message ?? e))) {
+          const next = p < 65535 ? p + 1 : 1024;
+          setPort(String(next));
+          setErr(t("Port {port} is already used by another program. Port {next} is filled in — press Start hosting to try it.", { port: p, next }));
+        } else setErr(friendlyError(e));
+      }
     });
   }
   async function relayConnect() {

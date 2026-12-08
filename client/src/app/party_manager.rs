@@ -464,7 +464,7 @@ impl PartyManager {
     ) -> Result<PartyDial> {
         use messenger_core::party::PartyClient;
 
-        let (host, port) = parse_host_port(address, Some(messenger_core::PORT_DEFAULT))?;
+        let (host, port) = parse_host_port(address, Some(messenger_core::PARTY_PORT_DEFAULT))?;
         // Bounded: callers hold their UI loop or the party lock (TUI-08, APP-10).
         let client = tokio::time::timeout(PARTY_CONNECT_TIMEOUT, async {
             let stream = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
