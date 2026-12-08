@@ -13,12 +13,19 @@ predate tagged releases.
 
 ### Added
 
+- **New connection** now opens on invite links: copy yours, or paste theirs and
+  click **Add & connect**. Dialling an address, hosting, and choosing direct or
+  relay moved behind **Advanced**. When nothing is listening, the dialog says
+  your link will not work yet and offers **Start listening**.
+
 - A conversation you started by typing someone's address now offers
   **Reconnect** once they go offline: the app remembers the address you dialled
   and calls it again into the same conversation. Before, it could only offer to
   copy your invite link. The peer's key is still checked on every reconnect.
 
 ### Changed
+
+- **Relays** left the main navigation and is now a section of **Settings**.
 
 - `curve25519-dalek` 5.0.0 → 5.1.0 for RUSTSEC-2026-0620 (wrong results from
   the AVX-512 backend on attacker-chosen points). This app never enabled that
