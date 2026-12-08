@@ -46,6 +46,12 @@ predate tagged releases.
 
 ### Changed
 
+- The community server (`messenger-server`) now listens on **12346** by
+  default, and the app dials 12346 when a community address has no port. It
+  used 12345, the app's own port, so the two could not run on one machine. A
+  server that relied on the default moves to 12346 when upgraded: start it
+  with `--port 12345` to keep members' saved addresses working.
+
 - `curve25519-dalek` 5.0.0 → 5.1.0 for RUSTSEC-2026-0620 (wrong results from
   the AVX-512 backend on attacker-chosen points). This app never enabled that
   backend, so shipped builds were not affected; the update clears the
@@ -167,6 +173,50 @@ predate tagged releases.
   toast.
 
 ### Fixed
+
+- Messages from the app's core (toasts and errors) are translated, and say
+  why in plain words: "nobody is listening at that address" instead of
+  "Connection refused (os error 111)". Errors now go away after 20 seconds,
+  the same message is shown once, and toasts that only repeated what the
+  screen already said ("Listening on port…", "Chat deleted") are gone.
+- Setting a password now also asks for your name (optional), so contacts no
+  longer all see "User".
+- The invite tab warns when you are not listening, since the link cannot reach
+  you until you are; long links are shown on three lines.
+- The safety-code prompt closes the New connection dialog instead of opening
+  underneath it. The Host pane shows **Done** once you are listening, and shows
+  your address straight away if you already were.
+- Communities rejoin on their own after a server restart or a network drop
+  (same pinned key), and every saved community is rejoined when the app is
+  unlocked, so a password is typed once, not at every launch. It is kept in
+  `parties.json` sealed under your identity's history key and bound to that
+  community's address and pinned key, and forgotten when the server refuses
+  it. **Rejoin** no longer asks for the password again. After a wrong password the screen says
+  so once, hides member-only controls, and does not ask to verify the server
+  again. The username starts as your own name, and the join form says where
+  the owner claim token goes.
+- A sent file's card says **Delivered** once it is, not "Sent" beside a double
+  tick.
+- A port already in use says so and fills in the next one.
+- Changing the text size keeps the clicked button on screen.
+
+- **Stop listening** now stops listening. It deleted the "listening" row and the
+  app opened the port again a second later; it now really stops, and turning
+  **Accept new connections** back on resumes on the same port.
+- A conversation menu now has **Disconnect**, **Save to contacts** and
+  **Block**, and the safety-code prompt has **Reject and block** and an
+  optional name for the person, so an unknown caller no longer stays
+  "Peer 1a2b3c4d" forever.
+- The safety code reads `31 85 18` again instead of `31 │ -85-18`.
+- Messages that arrived while another tab (Contacts, Settings…) was open are no
+  longer marked read behind your back.
+- Dialling a wrong address no longer leaves an empty conversation behind, and
+  the other person quitting no longer shows a red "early eof" error, just
+  "… disconnected".
+- Messages still unconfirmed when a connection drops are put back in the queue
+  and sent again on reconnect, instead of looking delivered.
+- Importing the signed invite of someone you already verified links the
+  contact to that conversation and gives it their name.
 
 - A desktop host with one peer connected said "2 connected": the listener
   waiting for the next peer was counted as a person. Starting to host also

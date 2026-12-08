@@ -69,6 +69,7 @@ impl TuiApp {
                     username: conn.username.clone(),
                     name: conn.server_name.clone(),
                     fingerprint: conn.server_fingerprint.clone(),
+                    password: None,
                 },
             );
         }

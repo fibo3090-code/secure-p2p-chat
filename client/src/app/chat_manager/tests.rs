@@ -3603,3 +3603,234 @@ fn queued_state_survives_a_history_round_trip_and_old_history_loads_unqueued() {
     // And a sent message does not write the field at all.
     assert!(!serde_json::to_string(&old).unwrap().contains("queued_for"));
 }
+
+// ── Found by driving two real app instances (Dec 2026) ──────────────────────
+
+/// A text the peer never acknowledged — because it was still deciding whether
+/// to trust us and then refused — read "sent" forever and existed nowhere.
+/// When the session ends it goes back to waiting, and the next session with
+/// the same key sends it again.
+#[test]
+fn a_text_the_peer_never_acknowledged_waits_again_after_the_session_ends() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    // An earlier receipt: this peer is known to acknowledge.
+    mgr.chats.get_mut(&chat).unwrap().messages.push(Message {
+        id: Uuid::new_v4(),
+        from_me: true,
+        content: MessageContent::Text {
+            text: "earlier".into(),
+        },
+        timestamp: chrono::Utc::now(),
+        delivered: true,
+        queued_for: None,
+    });
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    assert_eq!(
+        mgr.send_or_queue(chat, "into the void".into()).unwrap(),
+        SendOutcome::Sent
+    );
+    mgr.handle_session_event(chat, SessionEvent::TextSendComplete { seq: 5 });
+    assert_eq!(wire_texts(&mut rx), ["into the void"]);
+
+    mgr.handle_session_event(chat, SessionEvent::Disconnected);
+    assert_eq!(
+        queued_count(&mgr, chat),
+        1,
+        "the unacknowledged text was not re-queued"
+    );
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    assert_eq!(wire_texts(&mut rx), ["into the void"]);
+    assert_eq!(queued_count(&mgr, chat), 0);
+}
+
+/// An app that predates receipts acknowledges nothing; re-queuing for it
+/// would resend everything on every reconnect.
+#[test]
+fn nothing_is_requeued_for_a_peer_that_never_sent_a_receipt() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    mgr.send_or_queue(chat, "hello".into()).unwrap();
+    mgr.handle_session_event(chat, SessionEvent::TextSendComplete { seq: 5 });
+    mgr.handle_session_event(chat, SessionEvent::Disconnected);
+    assert_eq!(queued_count(&mgr, chat), 0);
+}
+
+/// A typo'd address left an empty "127.0.0.1:12399" conversation in the list
+/// for good, sorted above the real ones.
+#[test]
+fn a_dial_that_never_connected_leaves_no_conversation_behind() {
+    let (mut mgr, chat) = manager_with_chat("127.0.0.1:12399");
+    mgr.get_chat_mut(chat).unwrap().dial_address = Some("127.0.0.1:12399".into());
+    mgr.handle_session_event(chat, SessionEvent::Error("Connection refused".into()));
+    mgr.handle_session_event(chat, SessionEvent::Disconnected);
+    assert!(
+        mgr.get_chat(chat).is_none(),
+        "the failed dial stayed in the list"
+    );
+    assert!(
+        !mgr.toasts
+            .iter()
+            .any(|t| t.message.contains("disconnected")),
+        "a dial that never connected was reported as a disconnection"
+    );
+
+    // A conversation with history is never swept, whatever its key state.
+    let (mut mgr, chat) = manager_with_chat("Kept");
+    mgr.get_chat_mut(chat).unwrap().peer_fingerprint = Some(PEER_KEY.into());
+    mgr.handle_session_event(chat, SessionEvent::Disconnected);
+    assert!(mgr.get_chat(chat).is_some());
+    assert!(mgr.toasts.iter().any(|t| t.message == "Kept disconnected"));
+}
+
+/// Deleting the listener's placeholder means "stop listening": removing only
+/// the placeholder left `is_hosting` set and auto-rehost reopened the port.
+#[test]
+fn deleting_the_listener_placeholder_stops_hosting() {
+    let (mut mgr, chat) = manager_with_chat("Host on :12345");
+    mgr.get_chat_mut(chat).unwrap().is_host_placeholder = true;
+    mgr.is_hosting = true;
+    mgr.hosting_port = Some(12345);
+    mgr.delete_chat(chat);
+    assert!(!mgr.is_hosting);
+    assert!(
+        !mgr.check_rehost_needed(),
+        "auto-rehost would reopen the port"
+    );
+}
+
+/// Closing the door to new peers and opening it again resumes listening on
+/// the same port; opening a door that was closed while not listening starts
+/// nothing.
+#[test]
+fn pausing_listening_remembers_the_port_for_resuming() {
+    let mut mgr = ChatManager::default();
+    mgr.is_hosting = true;
+    mgr.hosting_port = Some(23456);
+    mgr.pause_listening();
+    assert!(mgr.is_conversation_locked());
+    assert!(!mgr.is_hosting);
+    assert_eq!(mgr.resume_listening_port(), Some(23456));
+    assert!(!mgr.is_conversation_locked());
+
+    mgr.pause_listening();
+    assert_eq!(
+        mgr.resume_listening_port(),
+        None,
+        "resumed a listener that was not running"
+    );
+
+    // Closed, then listening started and stopped on purpose while closed:
+    // opening the door must not bring back the listener that was stopped.
+    mgr.is_hosting = true;
+    mgr.hosting_port = Some(23456);
+    mgr.pause_listening();
+    mgr.is_hosting = true;
+    mgr.hosting_port = Some(23457);
+    mgr.stop_hosting();
+    assert_eq!(
+        mgr.resume_listening_port(),
+        None,
+        "an explicit stop is permanent"
+    );
+}
+
+/// A verified conversation can be saved as a contact, which starts Verified
+/// (the accepted key is the verification) and is linked to the conversation.
+#[test]
+fn a_verified_conversation_can_be_saved_and_blocked() {
+    let (mut mgr, chat) = manager_with_chat("Sam");
+    assert!(
+        mgr.save_chat_as_contact(chat).is_err(),
+        "saved an unverified peer"
+    );
+    mgr.get_chat_mut(chat).unwrap().peer_fingerprint = Some(PEER_KEY.into());
+    let id = mgr.save_chat_as_contact(chat).unwrap();
+    assert_eq!(mgr.contacts[&id].name, "Sam");
+    assert_eq!(mgr.contacts[&id].trust_state, TrustState::Verified);
+    assert_eq!(mgr.contact_for_chat(chat).map(|c| c.id), Some(id));
+    assert_eq!(mgr.save_chat_as_contact(chat).unwrap(), id, "saved twice");
+
+    mgr.block_chat_peer(chat).unwrap();
+    assert_eq!(mgr.contacts[&id].trust_state, TrustState::Blocked);
+    assert!(mgr.is_fingerprint_blocked(PEER_KEY));
+}
+
+/// A caller refused at the prompt could ring again at once, as often as they
+/// liked: refusing *and blocking* keeps them out, contact or not.
+#[test]
+fn refusing_and_blocking_a_caller_blocks_their_key() {
+    let mut mgr = ChatManager::default();
+    let session = Uuid::new_v4();
+    mgr.create_local_chat_for_test(session, "127.0.0.1:48164".into());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.fingerprint_confirm_senders.insert(session, tx);
+    mgr.queue_fingerprint_prompt_for_test(PendingFingerprint {
+        fingerprint: "bb".repeat(32),
+        peer_name: "127.0.0.1:48164".into(),
+        sas: "11-22-33 🐔 🍎 🌻".into(),
+        session_id: session,
+        warning: None,
+    });
+    mgr.reject_and_block_fingerprint(session).unwrap();
+    assert!(mgr.is_fingerprint_blocked(&"bb".repeat(32)));
+    assert!(mgr.pending_fingerprint().is_none());
+}
+
+/// Importing the link of someone already verified in a conversation names
+/// that conversation and shares its verification, instead of showing the same
+/// person twice: "Alice — Unverified" and a verified "127.0.0.1:12345".
+#[test]
+fn a_signed_invite_for_a_verified_conversation_names_it_and_is_verified() {
+    let (mut mgr, chat) = manager_with_chat("127.0.0.1:12345");
+    mgr.get_chat_mut(chat).unwrap().peer_fingerprint = Some(PEER_KEY.into());
+    let contact = Contact {
+        id: Uuid::new_v4(),
+        name: "Alice".into(),
+        address: Some("127.0.0.1:12345".into()),
+        addresses: Vec::new(),
+        relay_server: None,
+        relay_token: None,
+        fingerprint: Some(PEER_KEY.into()),
+        public_key: None,
+        created_at: chrono::Utc::now(),
+        trust_state: TrustState::Unverified,
+        notes: String::new(),
+        tags: Vec::new(),
+        last_seen: None,
+    };
+    let id = mgr.import_contact_from_link(contact.clone(), true).unwrap();
+    assert_eq!(mgr.chats[&chat].title, "Alice");
+    assert_eq!(mgr.contacts[&id].trust_state, TrustState::Verified);
+
+    // A contact that already existed before the conversation was verified
+    // (an incoming call) gets linked when its signed link is pasted again.
+    let (mut mgr2, chat2) = manager_with_chat("127.0.0.1:12345");
+    let earlier = mgr2
+        .import_contact_from_link(contact.clone(), true)
+        .unwrap();
+    assert!(mgr2.contact_for_chat(chat2).is_none());
+    mgr2.get_chat_mut(chat2).unwrap().peer_fingerprint = Some(PEER_KEY.into());
+    assert_eq!(
+        mgr2.import_contact_from_link(contact.clone(), true)
+            .unwrap(),
+        earlier
+    );
+    assert_eq!(mgr2.contact_to_chat.get(&earlier), Some(&chat2));
+    assert_eq!(mgr2.chats[&chat2].title, "Alice");
+
+    // Unsigned: anyone could write it, so it may not rename or vouch.
+    let (mut mgr, chat) = manager_with_chat("127.0.0.1:12345");
+    mgr.get_chat_mut(chat).unwrap().peer_fingerprint = Some(PEER_KEY.into());
+    let id = mgr.import_contact_from_link(contact, false).unwrap();
+    assert_eq!(mgr.chats[&chat].title, "127.0.0.1:12345");
+    assert_eq!(mgr.contacts[&id].trust_state, TrustState::Unverified);
+}

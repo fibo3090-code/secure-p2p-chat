@@ -157,6 +157,39 @@ pub(crate) async fn block_contact(
     Ok(())
 }
 
+/// Save the person behind a conversation as a (verified) contact.
+#[tauri::command]
+pub(crate) async fn save_contact(
+    id: String,
+    state: tauri::State<'_, Bridge>,
+) -> Result<String, String> {
+    ensure_ready(&state)?;
+    let uuid = parse_id(&id)?;
+    let contact = state
+        .manager
+        .lock()
+        .await
+        .save_chat_as_contact(uuid)
+        .map_err(|e| e.to_string())?;
+    persist_history(&state.manager, &state.history_path, &state.saved_sig).await;
+    Ok(contact.to_string())
+}
+
+/// Block the person behind a conversation, contact or not. History is kept.
+#[tauri::command]
+pub(crate) async fn block_chat(id: String, state: tauri::State<'_, Bridge>) -> Result<(), String> {
+    ensure_ready(&state)?;
+    let uuid = parse_id(&id)?;
+    state
+        .manager
+        .lock()
+        .await
+        .block_chat_peer(uuid)
+        .map_err(|e| e.to_string())?;
+    persist_history(&state.manager, &state.history_path, &state.saved_sig).await;
+    Ok(())
+}
+
 /// Undo a block; trust returns to Verified when the fingerprint was already
 /// confirmed in a conversation, otherwise Unverified.
 #[tauri::command]

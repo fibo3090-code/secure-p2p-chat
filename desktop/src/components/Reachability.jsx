@@ -92,7 +92,9 @@ export function Reachability({ listeners = [], locked, connected = 0, onToggleLo
           <label className="reach-toggle">
             <span>
               <span className="reach-toggle-l">{t("Accept new peers")}</span>
-              <span className="reach-toggle-h">{t("Off refuses anyone new. Existing conversations keep working.")}</span>
+              <span className="reach-toggle-h">{locked
+                ? t("Off: anyone new is refused. Existing conversations keep working.")
+                : t("On: anyone with your address or invite link can ask to connect. You check each one first.")}</span>
             </span>
             <input type="checkbox" role="switch" checked={!locked}
               onChange={() => onToggleLock && onToggleLock()} />

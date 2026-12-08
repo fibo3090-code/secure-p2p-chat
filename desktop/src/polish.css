@@ -52,7 +52,9 @@
   display: flex; align-items: center; gap: 10px; background: var(--s2);
   border: 1px solid var(--border); border-radius: var(--radius); padding: 11px 13px;
 }
-.copy-line code { font-family: var(--mono); font-size: 12px; color: var(--text); word-break: break-all; flex: 1; }
+.copy-line code { font-family: var(--mono); font-size: 12px; color: var(--text); word-break: break-all; flex: 1;
+  /* An invite link is ~2.6 KB: show its start, copy all of it. */
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 
 /* ---------- Fingerprint / safety grid ---------- */
 .verify-body { display: flex; flex-direction: column; align-items: center; gap: 16px; text-align: center; }
@@ -63,7 +65,10 @@
   background: var(--s2); border-radius: var(--r-sm); padding: 10px 12px; letter-spacing: .5px; }
 .verify-hint { color: var(--dim); font-size: 12.5px; line-height: 1.5; max-width: 360px; }
 .verify-actions { display: flex; gap: 10px; width: 100%; }
-.verify-actions .btn { flex: 1; }
+.verify-actions .btn { flex: 1; min-width: 0; white-space: normal; text-align: center; line-height: 1.25; height: auto; min-height: 38px; }
+/* Optional name for a peer who dialled in: names travel only in invite links. */
+.verify-name { display: flex; flex-direction: column; gap: 6px; width: 100%; font-size: 12.5px; color: var(--text-2); }
+.verify-name .input { width: 100%; }
 /* Escape hatch after a failed decision — deliberately quiet, so it never reads
    as a third way to answer the verification. */
 .verify-dismiss { align-self: center; margin-top: 2px; padding: 4px 6px; border-radius: var(--r-sm);
@@ -382,3 +387,5 @@ button.party-fp:hover { color: var(--text); background: var(--s3); }
 
 .seg-inline { margin: 0; flex: none; }
 .seg-inline .seg-btn { height: 28px; padding: 0 10px; font-size: 12.5px; white-space: nowrap; }
+
+.field-hint.is-warn { color: var(--warning, var(--danger)); display: inline-flex; gap: 6px; align-items: flex-start; }

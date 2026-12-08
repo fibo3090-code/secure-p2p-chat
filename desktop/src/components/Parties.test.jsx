@@ -350,6 +350,53 @@ describe("Parties — managing a community", () => {
     expect(await screen.findByDisplayValue("10.0.0.5:12345")).toBeTruthy();
     expect(screen.getByDisplayValue("you")).toBeTruthy();
   });
+
+  it("says a refused join once, without the member-only controls", async () => {
+    installApi({
+      partyList: [{ ...joinedServer, status: "rejected", status_detail: "incorrect server password",
+        last_error: "join required", channels: [], members: [] }],
+      partySaved: [], partyHistory: [],
+    });
+    render(<Parties />);
+    // Once, and in words: the raw server reason is not shown.
+    expect((await screen.findAllByText(/Join rejected: the server password is wrong\.$/))).toHaveLength(1);
+    expect(screen.queryByText(/incorrect server password/)).toBeNull();
+    expect(screen.queryByText("join required")).toBeNull();
+    expect(screen.queryByLabelText("New channel name")).toBeNull();
+    expect(screen.queryByText("Key pinned")).toBeNull();
+  });
+
+  it("rejoining after a wrong password reuses the key already verified", async () => {
+    const api = installApi({
+      partyList: [{ ...joinedServer, status: "rejected", status_detail: "incorrect server password" }],
+      partySaved: [], partyHistory: [], partyJoin: { status: "joining" },
+    });
+    render(<Parties />);
+    await userEvent.click(await screen.findByRole("button", { name: /Rejoin/ }));
+    await userEvent.type(await screen.findByLabelText(/Server password/), "the-right-one");
+    await userEvent.click(screen.getByRole("button", { name: /Connect & join/ }));
+    await waitFor(() => expect(api.partyJoin)
+      .toHaveBeenCalledWith("10.0.0.5:12345", "you", "the-right-one", "aa".repeat(32)));
+  });
+
+  it("rejoins a dropped community without asking for its password again", async () => {
+    const api = installApi({
+      partyList: [{ ...joinedServer, status: "disconnected", reconnecting: true }],
+      partySaved: [], partyHistory: [], partyReconnect: true,
+    });
+    render(<Parties />);
+    expect(await screen.findByText(/Reconnecting…/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /Rejoin/ }));
+    await waitFor(() => expect(api.partyReconnect).toHaveBeenCalledWith("s1"));
+    expect(screen.queryByText("Join a community")).toBeNull();
+    expect(screen.queryByLabelText(/Server password/)).toBeNull();
+  });
+
+  it("suggests the user's own name as the username", async () => {
+    installApi({ partyList: [], partySaved: [], authStatus: { state: "ready", name: "Alexandre" } });
+    render(<Parties />);
+    expect(await screen.findByDisplayValue("Alexandre")).toBeTruthy();
+  });
 });
 
 // The dialogs are tested on their own in PartyAdmin.test.jsx; what is pinned

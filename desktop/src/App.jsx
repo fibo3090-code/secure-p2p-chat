@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, onBridge, summaryToConv, chatToContact, friendlyError } from "./lib/bridge.js";
+import { localizeBackend } from "./lib/backendText.js";
 import { computeUnread } from "./lib/partyUnread.js";
 import { Icon } from "./lib/Icon.jsx";
 import { Logo } from "./components/Logo.jsx";
@@ -15,7 +16,7 @@ import { Parties } from "./components/Parties.jsx";
 import { Relays } from "./components/Relays.jsx";
 import { Toasts } from "./components/Toasts.jsx";
 import { HistoryBanner } from "./components/HistoryBanner.jsx";
-import { RenameDialog, ConfirmDelete, InfoDialog } from "./components/ChatDialogs.jsx";
+import { RenameDialog, ConfirmDelete, ConfirmBlock, InfoDialog } from "./components/ChatDialogs.jsx";
 import { toast } from "./lib/toast.js";
 import { loadTheme, saveTheme, themeScheme } from "./lib/themes.js";
 import { loadTextSize, saveTextSize, applyTextSize } from "./lib/textSize.js";
@@ -63,7 +64,8 @@ function AppShell() {
   // Shown once, right after a new identity is created.
   const [backupPrompt, setBackupPrompt] = useState(false);
   const [theme, setThemeState] = useState(loadTheme());
-  const [nav, setNav] = useState("chats");
+  const [nav, setNavState] = useState("chats");
+  const setNav = useCallback((n) => { navRef.current = n; setNavState(n); }, []);
   const [convs, setConvs] = useState([]);
   const [activeId, setActiveId] = useState(null);
   const [active, setActive] = useState(null);
@@ -77,6 +79,7 @@ function AppShell() {
   const [fpReq, setFpReq] = useState(null);
   const [renameTarget, setRenameTarget] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [blockTarget, setBlockTarget] = useState(null);
   const [infoTarget, setInfoTarget] = useState(null);
   // Unread is computed by the bridge from a read mark persisted inside the
   // encrypted history, so a message that arrived while the app was closed is
@@ -84,6 +87,10 @@ function AppShell() {
   // visibility so the event-driven refresh never reads a stale closure.
   const activeIdRef = useRef(null);
   const visibleRef = useRef(true);
+  // The open conversation is only "on screen" while the Chats section is: a
+  // conversation left open behind Communities or Settings had its arrivals
+  // marked read (no badge, no notification) though nobody could see them.
+  const navRef = useRef("chats");
   const [transfers, setTransfers] = useState([]);
   // Saved contacts, so an offline conversation can offer "Reconnect" — the
   // notice used to say "reconnect to this peer" with nothing on screen that did.
@@ -186,8 +193,8 @@ function AppShell() {
   // reading right now.
   useEffect(() => {
     if (!ready) return;
-    api.setPresence(focused, activeId).catch(() => {});
-  }, [ready, focused, activeId]);
+    api.setPresence(focused, nav === "chats" ? activeId : null).catch(() => {});
+  }, [ready, focused, activeId, nav]);
 
   const refresh = useCallback(async () => {
     if (!ready) return;
@@ -199,7 +206,7 @@ function AppShell() {
       // instead of flashing a badge until `mark_read` round-trips.
       const cur = activeIdRef.current;
       setConvs(list.map((c) => (
-        c.id === cur && visibleRef.current ? { ...c, unread: 0 } : c
+        c.id === cur && visibleRef.current && navRef.current === "chats" ? { ...c, unread: 0 } : c
       )));
       // Live file-transfer progress, shown in the chat pane.
       api.listTransfers().then(setTransfers).catch(() => {});
@@ -237,8 +244,14 @@ function AppShell() {
     const u5 = onBridge("transfers-updated", () => {
       api.listTransfers().then(setTransfers).catch(() => {});
     });
-    const u2 = onBridge("fingerprint-request", (e) => setFpReq(e.payload));
-    const u3 = onBridge("toast", (e) => toast(e.payload.message, e.payload.level));
+    // Someone is connecting: the safety-code prompt is what matters now, so it
+    // must not open stacked under the New connection dialog (Escape closed the
+    // wrong one).
+    const u2 = onBridge("fingerprint-request", (e) => { setCreatorOpen(false); setFpReq(e.payload); });
+    const u3 = onBridge("toast", (e) => {
+      const text = localizeBackend(e.payload.message);
+      if (text) toast(text, e.payload.level);
+    });
     // Communities unread total for the rail badge — computed here (not in the
     // Parties pane) so messages arriving while another tab is open still badge.
     const u4 = onBridge("party-updated", async () => {
@@ -269,9 +282,9 @@ function AppShell() {
   // is marked read too, without firing on every idle poll.
   const activeMessages = convs.find((c) => c.id === activeId)?.messages ?? 0;
   useEffect(() => {
-    if (!ready || !activeId || !visible) return;
+    if (!ready || !activeId || !visible || nav !== "chats") return;
     api.markRead(activeId).catch(() => {});
-  }, [ready, activeId, visible, activeMessages]);
+  }, [ready, activeId, visible, activeMessages, nav]);
 
   if (!auth) {
     return (
@@ -294,9 +307,11 @@ function AppShell() {
   }
   if (auth.state === "set_password") {
     return <SetPasswordScreen minLength={auth.min_password_len}
-      onSet={async (pw) => {
+      onSet={async (pw, name) => {
         try {
           await api.setPassword(pw);
+          // The name goes into invite links; without asking, everyone was "User".
+          if (name) { try { await api.setDisplayName(name); } catch { /* can be set in Settings */ } }
           await refreshAuth();
           // A brand-new identity is exactly when a backup matters and exactly
           // when nobody thinks to make one — so ask here, once, with the action
@@ -401,8 +416,37 @@ function AppShell() {
     catch (e) { toast(friendlyError(e), "error"); }
   }
 
+  // "Stop listening" stops the listener. It used to delete the listener's
+  // placeholder conversation, which the backend read as "listener consumed"
+  // and reopened within a second.
+  async function stopListening(id) {
+    try {
+      await api.stopHost();
+      if (activeId === id) { setActiveId(null); activeIdRef.current = null; setActive(null); }
+      toast(t("Stopped listening"), "info");
+      refresh();
+    } catch (e) { toast(friendlyError(e), "error"); }
+  }
+
+  async function disconnectChat(c) {
+    try { await api.disconnect(c.id); toast(t("Disconnected from {name}", { name: c.name }), "info"); refresh(); }
+    catch (e) { toast(friendlyError(e), "error"); }
+  }
+
+  async function saveContact(c) {
+    try { await api.saveContact(c.id); toast(t("{name} saved to your contacts", { name: c.name }), "success"); refresh(); }
+    catch (e) { toast(friendlyError(e), "error"); }
+  }
+
+  async function blockChat(c) {
+    setBlockTarget(null);
+    try { await api.blockChat(c.id); toast(t("{name} is blocked", { name: c.name }), "info"); refresh(); }
+    catch (e) { toast(friendlyError(e), "error"); }
+  }
+
   async function doDelete(id) {
     setDeleteTarget(null);
+    if (contacts.find((c) => c.id === id)?.placeholder) { await stopListening(id); return; }
     try {
       await api.deleteChat(id);
       if (activeId === id) { setActiveId(null); activeIdRef.current = null; setActive(null); }
@@ -474,18 +518,14 @@ function AppShell() {
                       try { await api.setLocked(!locked); setLockedState(!locked); toast(!locked ? t("Closed to new peers") : t("Accepting new peers"), "info"); }
                       catch (e) { toast(friendlyError(e), "error"); }
                     }}
-                    onStopListening={async (l) => {
-                      try {
-                        await api.deleteChat(l.id);
-                        if (activeId === l.id) { setActiveId(null); activeIdRef.current = null; setActive(null); }
-                        toast(t("Stopped listening"), "info");
-                        refresh();
-                      } catch (e) { toast(friendlyError(e), "error"); }
-                    }} />
+                    onStopListening={(l) => stopListening(l.id)} />
                 } />
             </aside>
             <main className="col-main" id="main-content" tabIndex={-1}>
-              <ChatPane contact={active} draft={draft} setDraft={setDraft} onSend={send}
+              <ChatPane contact={active && (() => {
+                const row = contacts.find((c) => c.id === active.id);
+                return row ? { ...active, isContact: row.isContact, blocked: row.blocked } : active;
+              })()} draft={draft} setDraft={setDraft} onSend={send}
                 onSendQueued={sendQueued} onDiscardQueued={discardQueued}
                 onSendFile={sendFile}
                 reconnectContact={contactFor(active)}
@@ -530,6 +570,9 @@ function AppShell() {
                 }}
                 onRename={(c) => setRenameTarget(c)}
                 onDelete={(c) => setDeleteTarget(c)}
+                onDisconnect={disconnectChat}
+                onSaveContact={saveContact}
+                onBlock={(c) => setBlockTarget(c)}
                 onInfo={(c) => setInfoTarget(c)} />
             </main>
           </>
@@ -551,6 +594,7 @@ function AppShell() {
       <Verify req={fpReq} onClose={() => setFpReq(null)} />
       <RenameDialog target={renameTarget} onClose={() => setRenameTarget(null)} onSubmit={doRename} />
       <ConfirmDelete target={deleteTarget} onClose={() => setDeleteTarget(null)} onConfirm={doDelete} />
+      <ConfirmBlock target={blockTarget} onClose={() => setBlockTarget(null)} onConfirm={blockChat} />
       <InfoDialog target={infoTarget} onClose={() => setInfoTarget(null)} myFingerprint={auth.fingerprint}
         onRename={(c) => setRenameTarget(c)} onDelete={(c) => setDeleteTarget(c)} />
       <Toasts />

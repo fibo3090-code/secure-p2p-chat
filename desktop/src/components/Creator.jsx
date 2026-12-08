@@ -94,16 +94,39 @@ export function Creator({ open, onClose, initialMode, initialRelay = false }) {
     }
   }, [open, mode, myLink]);
 
+  // The link carries this device's address whether or not it is listening,
+  // and a contact added from it showed "reachable" while every connect failed
+  // with "connection refused". Say so where the link is handed out.
+  const [inviteListening, setInviteListening] = useState(true);
+  useEffect(() => {
+    if (!open || mode !== "invite") return;
+    let live = true;
+    api.myAddresses().then((r) => { if (live) setInviteListening(r?.hosting !== false); }).catch(() => {});
+    return () => { live = false; };
+  }, [open, mode]);
+
   // The UPnP external address can resolve up to ~15s after hosting starts;
   // keep refreshing the shown addresses while the host pane is open.
   const hosting = hostAddr !== null;
   useEffect(() => {
     if (!open || !hosting) return;
     const timer = setInterval(async () => {
-      try { setHostAddr(await api.myAddresses()); } catch { /* keep last */ }
+      try { const r = await api.myAddresses(); setHostAddr(r.hosting === false ? null : r); } catch { /* keep last */ }
     }, 3000);
     return () => clearInterval(timer);
   }, [open, hosting]);
+
+  // Opened while already listening: show the address to share straight away,
+  // rather than a "Start hosting" button that can only answer "Already
+  // listening". Closed and reopened after listening stopped: forget it.
+  useEffect(() => {
+    if (!open || mode !== "host" || transport === "relay") return;
+    let live = true;
+    api.myAddresses()
+      .then((r) => { if (live) setHostAddr(r.hosting ? r : null); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [open, mode, transport]);
 
   // Nearby peers (mDNS) for the direct-connect pane, refreshed while it is
   // open. Hidden entirely when the setting is off (nearby === null).
@@ -158,7 +181,15 @@ export function Creator({ open, onClose, initialMode, initialRelay = false }) {
         toast(t("Hosting on :{port} — waiting for a peer", { port: p }), "success");
         // Keep the dialog open and show the address to share.
         try { setHostAddr(await api.myAddresses()); } catch { onClose(); }
-      } catch (e) { setErr(friendlyError(e)); }
+      } catch (e) {
+        // Port taken (often another copy of the app, or a community server):
+        // say so and offer the next port rather than a bare refusal.
+        if (/already in use|os error (98|48|10048)/i.test(String(e?.message ?? e))) {
+          const next = p < 65535 ? p + 1 : 1024;
+          setPort(String(next));
+          setErr(t("Port {port} is already used by another program. Port {next} is filled in — press Start hosting to try it.", { port: p, next }));
+        } else setErr(friendlyError(e));
+      }
     });
   }
   async function relayConnect() {
@@ -220,7 +251,11 @@ export function Creator({ open, onClose, initialMode, initialRelay = false }) {
   let primary = null;
   if (mode === "connect" && !viaRelay) primary = <Button icon="send" onClick={connect} disabled={busy}>{t("Connect")}</Button>;
   if (mode === "connect" && viaRelay) primary = <Button icon="satellite" onClick={relayConnect} disabled={busy}>{t("Connect")}</Button>;
-  if (mode === "host" && !viaRelay) primary = <Button icon="radio" onClick={host} disabled={busy}>{t("Start hosting")}</Button>;
+  // Once listening, the job is done: a second "Start hosting" only answered
+  // "Already listening", so the button closes the dialog instead.
+  if (mode === "host" && !viaRelay) primary = hosting
+    ? <Button icon="check" onClick={onClose}>{t("Done")}</Button>
+    : <Button icon="radio" onClick={host} disabled={busy}>{t("Start hosting")}</Button>;
   if (mode === "host" && viaRelay) primary = <Button icon="satellite" onClick={relayHost} disabled={busy}>{t("Open relay session")}</Button>;
   if (mode === "invite") primary = <Button icon="userPlus" onClick={doImport} disabled={busy}>{t("Add")}</Button>;
 
@@ -337,6 +372,9 @@ export function Creator({ open, onClose, initialMode, initialRelay = false }) {
             <span className="field-label">{t("Your invite link")}</span>
             <CopyLine value={myLink} />
             <span className="field-hint">{t("Send it however you already talk. It carries your address and key — they'll still compare a safety code with you.")}</span>
+            {!inviteListening && (
+              <span className="field-hint is-warn"><Icon name="alert" size={12} /> {t("You are not listening right now, so they can't reach you with this link until you start listening (Host tab).")}</span>
+            )}
           </div>
           <div className="field">
             <label className="field-label" htmlFor="cr-import">{t("Have their link? Paste it")}</label>
