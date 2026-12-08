@@ -8,8 +8,10 @@
 import { useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
 import { friendlyError } from "../lib/bridge.js";
+import { useT } from "../i18n/I18n.jsx";
 
 export function HistoryBanner({ issue, onSetAside }) {
+  const { t } = useT();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [confirming, setConfirming] = useState(false);
@@ -30,13 +32,9 @@ export function HistoryBanner({ issue, onSetAside }) {
     <div className="history-banner" role="alert">
       <Icon name="alert" size={16} />
       <div className="history-banner-body">
-        <strong>Your message history could not be read.</strong>{" "}
-        It has not been changed, and nothing is being saved over it — new
-        messages from this session will not be kept until you decide.
-        {" "}This usually means the file was written by a newer version of the
-        app, or it was not fully downloaded from a cloud folder. Installing the
-        newer version again, or making the file available offline, will bring
-        it back.
+        <strong>{t("Your message history could not be read.")}</strong>{" "}
+        {t("It has not been changed, and nothing is being saved over it — new messages from this session will not be kept until you decide.")}
+        {" "}{t("This usually means the file was written by a newer version of the app, or it was not fully downloaded from a cloud folder. Installing the newer version again, or making the file available offline, will bring it back.")}
         <div className="history-banner-detail">
           <code>{issue.path}</code> — {issue.error}
         </div>
@@ -44,16 +42,16 @@ export function HistoryBanner({ issue, onSetAside }) {
       </div>
       {confirming ? (
         <div className="history-banner-actions">
-          <span>Start a new, empty history? The unreadable file is kept, renamed.</span>
+          <span>{t("Start a new, empty history? The unreadable file is kept, renamed.")}</span>
           <button className="tb-btn" disabled={busy} onClick={setAside}>
-            {busy ? "Moving…" : "Yes, start new"}
+            {busy ? t("Moving…") : t("Yes, start new")}
           </button>
-          <button className="tb-btn" disabled={busy} onClick={() => setConfirming(false)}>Cancel</button>
+          <button className="tb-btn" disabled={busy} onClick={() => setConfirming(false)}>{t("Cancel")}</button>
         </div>
       ) : (
         <div className="history-banner-actions">
           <button className="tb-btn" onClick={() => setConfirming(true)}>
-            Start a new history…
+            {t("Start a new history…")}
           </button>
         </div>
       )}

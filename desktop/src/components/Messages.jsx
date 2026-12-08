@@ -7,6 +7,8 @@ import { toast } from "../lib/toast.js";
 import { cx, Avatar, IconButton, Button, Modal, arrowNav } from "./ui.jsx";
 import { fileKind, splitName } from "../lib/fileKind.js";
 import { Logo } from "./Logo.jsx";
+import { useT } from "../i18n/I18n.jsx";
+import { t as tr, tn as trn, N_ } from "../i18n/index.js";
 
 const IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp)$/i;
 const isImageName = (name) => IMAGE_RE.test(name || "");
@@ -44,6 +46,7 @@ function LinkifiedText({ text }) {
 }
 
 function ChatMenu({ contact, onVerify, onRename, onDelete, onInfo }) {
+  const { t } = useT();
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   useEffect(() => {
@@ -60,22 +63,22 @@ function ChatMenu({ contact, onVerify, onRename, onDelete, onInfo }) {
   const isPlaceholder = contact.placeholder;
   return (
     <div className="chat-head-actions">
-      <IconButton name="info" label="Conversation info" onClick={() => onInfo && onInfo(contact)} />
+      <IconButton name="info" label={t("Conversation info")} onClick={() => onInfo && onInfo(contact)} />
       <div className="pop-wrap" ref={ref}>
-        <IconButton name="more" label="More actions" active={open} aria-haspopup="menu" aria-expanded={open}
+        <IconButton name="more" label={t("More actions")} active={open} aria-haspopup="menu" aria-expanded={open}
           onClick={() => setOpen((o) => !o)} />
         {open && (
           <div className="pop-menu" role="menu" onKeyDown={arrowNav('[role="menuitem"]')}
             ref={(el) => { if (el && !el.contains(document.activeElement)) el.querySelector('[role="menuitem"]')?.focus(); }}>
             {!isPlaceholder && (
-              <button role="menuitem" onClick={item(onVerify)}><Icon name="fingerprint" size={15} /> Verify safety code</button>
+              <button role="menuitem" onClick={item(onVerify)}><Icon name="fingerprint" size={15} /> {t("Verify safety code")}</button>
             )}
             {!isPlaceholder && (
-              <button role="menuitem" onClick={item(onRename)}><Icon name="edit" size={15} /> Rename</button>
+              <button role="menuitem" onClick={item(onRename)}><Icon name="edit" size={15} /> {t("Rename")}</button>
             )}
             <hr className="pop-sep" />
             <button role="menuitem" className="is-danger" onClick={item(onDelete)}>
-              <Icon name="trash" size={15} /> {isPlaceholder ? "Stop listening" : "Delete conversation"}
+              <Icon name="trash" size={15} /> {isPlaceholder ? t("Stop listening") : t("Delete conversation")}
             </button>
           </div>
         )}
@@ -84,13 +87,14 @@ function ChatMenu({ contact, onVerify, onRename, onDelete, onInfo }) {
   );
 }
 
-const STATE_LABEL = { connected: "Connected", hosting: "Listening for a peer", offline: "Offline", connecting: "Connecting…" };
-const TRANSPORT_WORD = { direct: "Direct", relay: "Via relay", server: "Via server" };
+const STATE_LABEL = { connected: N_("Connected"), hosting: N_("Listening for a peer"), offline: N_("Offline"), connecting: N_("Connecting…") };
+const TRANSPORT_WORD = { direct: N_("Direct"), relay: N_("Via relay"), server: N_("Via server") };
 
 // What a listener shows instead of an empty, black thread: the address a peer
 // needs, ready to copy. "Share your address" with no address on screen was a
 // dead end.
 function HostingCard({ onStop, paused }) {
+  const { t } = useT();
   const [addr, setAddr] = useState(null);
   const [invite, setInvite] = useState("");
   useEffect(() => {
@@ -99,21 +103,22 @@ function HostingCard({ onStop, paused }) {
     api.myInviteLink().then((l) => live && setInvite(l || "")).catch(() => {});
     return () => { live = false; };
   }, []);
-  const copy = (text, what) => navigator.clipboard?.writeText(text)
-    .then(() => toast(`${what} copied`, "success"))
-    .catch(() => toast("Could not copy", "error"));
+  // `done` is the whole, translated confirmation ("Address copied").
+  const copy = (text, done) => navigator.clipboard?.writeText(text)
+    .then(() => toast(done, "success"))
+    .catch(() => toast(t("Could not copy"), "error"));
   const lines = [
-    addr?.local && { label: "On this network", value: addr.local },
-    addr?.external && { label: "Over the internet", value: addr.external },
+    addr?.local && { label: t("On this network"), copyLabel: t("Copy on this network address"), value: addr.local },
+    addr?.external && { label: t("Over the internet"), copyLabel: t("Copy over the internet address"), value: addr.external },
   ].filter(Boolean);
   return (
     <div className={cx("hosting-card", paused && "is-paused")}>
       <span className="hosting-pulse" aria-hidden="true"><Icon name={paused ? "ban" : "radio"} size={24} /></span>
-      <div className="hosting-h">{paused ? "Paused — not accepting new peers" : "Waiting for someone to connect"}</div>
+      <div className="hosting-h">{paused ? t("Paused — not accepting new peers") : t("Waiting for someone to connect")}</div>
       <p className="hosting-p">
         {paused
-          ? "New peers are refused while “Accepting” is switched off in the sidebar. Switch it back on to let someone connect."
-          : "Give the other person one of these. When they connect you'll both see a safety code to compare before anything is sent."}
+          ? t("New peers are refused while “Accepting” is switched off in the sidebar. Switch it back on to let someone connect.")
+          : t("Give the other person one of these. When they connect you'll both see a safety code to compare before anything is sent.")}
       </p>
       {lines.length > 0 ? (
         <div className="hosting-addrs">
@@ -121,20 +126,20 @@ function HostingCard({ onStop, paused }) {
             <div key={l.label} className="hosting-addr">
               <span className="hosting-addr-l">{l.label}</span>
               <code className="hosting-addr-v">{l.value}</code>
-              <button className="hosting-copy" onClick={() => copy(l.value, "Address")} aria-label={`Copy ${l.label.toLowerCase()} address`}>
-                <Icon name="copy" size={14} /> Copy
+              <button className="hosting-copy" onClick={() => copy(l.value, t("Address copied"))} aria-label={l.copyLabel}>
+                <Icon name="copy" size={14} /> {t("Copy")}
               </button>
             </div>
           ))}
         </div>
       ) : (
-        <div className="hosting-p">Looking up your address…</div>
+        <div className="hosting-p">{t("Looking up your address…")}</div>
       )}
       <div className="hosting-actions">
         {invite && (
-          <Button size="sm" variant="ghost" icon="link" onClick={() => copy(invite, "Invite link")}>Copy invite link</Button>
+          <Button size="sm" variant="ghost" icon="link" onClick={() => copy(invite, t("Invite link copied"))}>{t("Copy invite link")}</Button>
         )}
-        {onStop && <Button size="sm" variant="danger-ghost" icon="x" onClick={onStop}>Stop listening</Button>}
+        {onStop && <Button size="sm" variant="danger-ghost" icon="x" onClick={onStop}>{t("Stop listening")}</Button>}
       </div>
     </div>
   );
@@ -145,9 +150,9 @@ function HostingCard({ onStop, paused }) {
 // and go out on reconnect); one that never had a peer cannot, so say which
 // situation this is and what would fix it.
 const OFFLINE_NOTICE = {
-  offline: "Not connected — messages can't be sent yet. Reconnect to this peer, or ask them to connect to you.",
-  hosting: "Waiting for a peer to connect. Share your address, then you can start the conversation.",
-  connecting: "Connecting… you'll be able to send as soon as the peer answers.",
+  offline: N_("Not connected — messages can't be sent yet. Reconnect to this peer, or ask them to connect to you."),
+  hosting: N_("Waiting for a peer to connect. Share your address, then you can start the conversation."),
+  connecting: N_("Connecting… you'll be able to send as soon as the peer answers."),
 };
 
 // The markers beside a conversation are icons and a bare count, so a screen
@@ -157,17 +162,17 @@ const OFFLINE_NOTICE = {
 // accessible name.
 export function rowStatusLabel(c) {
   const bits = [];
-  if (c.unread > 0) bits.push(`${c.unread} unread message${c.unread === 1 ? "" : "s"}`);
-  if (c.kind === "group") bits.push("group");
-  if (c.kind === "channel") bits.push("channel");
-  if (c.transport === "relay") bits.push("over a relay");
-  if (c.transport === "server") bits.push("over a community server");
-  if (c.state === "hosting") bits.push("hosting, waiting for a peer");
-  else if (c.state === "connected") bits.push("connected");
-  else if (c.state === "connecting") bits.push("connecting");
-  else bits.push("offline");
-  if (c.trust === "verified" && c.state !== "hosting") bits.push("verified");
-  if (c.trust === "unverified" && c.state !== "hosting") bits.push("not verified");
+  if (c.unread > 0) bits.push(trn(c.unread, "{n} unread message", "{n} unread messages"));
+  if (c.kind === "group") bits.push(tr("group"));
+  if (c.kind === "channel") bits.push(tr("channel"));
+  if (c.transport === "relay") bits.push(tr("over a relay"));
+  if (c.transport === "server") bits.push(tr("over a community server"));
+  if (c.state === "hosting") bits.push(tr("hosting, waiting for a peer"));
+  else if (c.state === "connected") bits.push(tr("connected"));
+  else if (c.state === "connecting") bits.push(tr("connecting"));
+  else bits.push(tr("offline"));
+  if (c.trust === "verified" && c.state !== "hosting") bits.push(tr("verified"));
+  if (c.trust === "unverified" && c.state !== "hosting") bits.push(tr("not verified"));
   return bits.join(", ");
 }
 
@@ -188,6 +193,9 @@ function convRowsEqual(a, b) {
 }
 
 const ConvRow = memo(function ConvRow({ c, active, onSelect, paused, tabStop = true }) {
+  // Subscribes the row to language changes, which its by-value memo would
+  // otherwise hide.
+  const { t } = useT();
   const status = rowStatusLabel(c);
   const hosting = c.state === "hosting";
   return (
@@ -211,17 +219,17 @@ const ConvRow = memo(function ConvRow({ c, active, onSelect, paused, tabStop = t
         </div>
         <div className="conv-line2">
           <span className="conv-preview">
-            {c.typing ? <em className="conv-typing">typing…</em>
-              : <>{c.lastFromMe && c.last && <span className="conv-you">You: </span>}{c.last}</>}
+            {c.typing ? <em className="conv-typing">{t("typing…")}</em>
+              : <>{c.lastFromMe && c.last && <span className="conv-you">{t("You: ")}</span>}{c.last}</>}
           </span>
           <span className="conv-markers" aria-hidden="true">
             {c.kind === "group" && <Icon name="users" size={12} />}
             {c.kind === "channel" && <Icon name="hash" size={12} />}
             {hosting && (paused
-              ? <span className="conv-chip is-paused">Paused</span>
-              : <span className="conv-chip is-hosting">Listening</span>)}
-            {c.transport === "relay" && <span className="conv-chip" title="Via relay">Relay</span>}
-            {c.transport === "server" && <span className="conv-chip" title="Via server">Server</span>}
+              ? <span className="conv-chip is-paused">{t("Paused")}</span>
+              : <span className="conv-chip is-hosting">{t("Listening")}</span>)}
+            {c.transport === "relay" && <span className="conv-chip" title={t("Via relay")}>{t("Relay")}</span>}
+            {c.transport === "server" && <span className="conv-chip" title={t("Via server")}>{t("Server")}</span>}
             {/* Only a real peer can be unverified. A listener with nobody on
                 the other end used to wear the same warning, and a warning that
                 shows up where nothing is wrong is one people learn to skip. */}
@@ -234,6 +242,7 @@ const ConvRow = memo(function ConvRow({ c, active, onSelect, paused, tabStop = t
 }, convRowsEqual);
 
 export function ConvList({ contacts, activeId, onSelect, onAdd, query, setQuery, connectedCount = 0, gateClosed = false, status }) {
+  const { t, tn } = useT();
   const filtered = useMemo(
     () => contacts.filter((c) => c.name.toLowerCase().includes(query.toLowerCase())),
     [contacts, query],
@@ -248,31 +257,31 @@ export function ConvList({ contacts, activeId, onSelect, onAdd, query, setQuery,
     <div className="conv-list">
       <div className="conv-head">
         <div className="conv-head-txt">
-          <h1 className="conv-title">Chats</h1>
+          <h1 className="conv-title">{t("Chats")}</h1>
           {status || (
             <span className="conv-sub">
               {connectedCount > 0
-                ? <><span className="conv-sub-dot" aria-hidden="true" />{connectedCount} connected</>
-                : "Nobody connected"}
+                ? <><span className="conv-sub-dot" aria-hidden="true" />{tn(connectedCount, "{n} connected", "{n} connected")}</>
+                : t("Nobody connected")}
             </span>
           )}
         </div>
-        <button className="conv-add" onClick={onAdd} title="New connection" aria-label="New connection">
+        <button className="conv-add" onClick={onAdd} title={t("New connection")} aria-label={t("New connection")}>
           <Icon name="compose" size={17} />
         </button>
       </div>
       <label className="conv-search">
         <Icon name="search" size={15} />
-        <input placeholder="Search" aria-label="Search conversations"
+        <input placeholder={t("Search")} aria-label={t("Search conversations")}
           value={query} onChange={(e) => setQuery(e.target.value)} />
       </label>
       <div className="sr-only" role="status" aria-live="polite">
-        {totalUnread > 0 ? `${totalUnread} unread message${totalUnread === 1 ? "" : "s"}` : "No unread messages"}
+        {totalUnread > 0 ? tn(totalUnread, "{n} unread message", "{n} unread messages") : t("No unread messages")}
       </div>
       {/* listbox/option: the rows are a single-select list of conversations,
           not a run of unrelated buttons, so a reader announces "3 of 12"
           instead of leaving the user to count. */}
-      <div className="conv-scroll" role="listbox" aria-label="Conversations" onKeyDown={arrowNav('[role="option"]')}>
+      <div className="conv-scroll" role="listbox" aria-label={t("Conversations")} onKeyDown={arrowNav('[role="option"]')}>
         {filtered.map((c, i) => (
           <ConvRow key={c.id} c={c} active={activeId === c.id} onSelect={onSelect} paused={gateClosed}
             tabStop={activeId ? activeId === c.id : i === 0} />
@@ -281,13 +290,13 @@ export function ConvList({ contacts, activeId, onSelect, onAdd, query, setQuery,
           <div className="conv-empty">
             {contacts.length === 0 ? (
               <>
-                No conversations yet.
+                {t("No conversations yet.")}
                 <button className="conv-empty-cta" onClick={onAdd}>
-                  <Icon name="plus" size={14} /> Start a connection
+                  <Icon name="plus" size={14} /> {t("Start a connection")}
                 </button>
               </>
             ) : (
-              "No conversations match your search."
+              t("No conversations match your search.")
             )}
           </div>
         )}
@@ -300,41 +309,48 @@ export function ConvList({ contacts, activeId, onSelect, onAdd, query, setQuery,
 // written while the peer was offline, still on this device. One tick: sent
 // from this device. Two: the peer's app confirmed receipt.
 function Receipt({ delivered, queued }) {
+  const { t } = useT();
   if (queued === "waiting") {
-    return <span className="msg-receipt is-queued" title="Waiting — sent when they're back online"><Icon name="clock" size={13} /><span className="sr-only">Waiting to send</span></span>;
+    return <span className="msg-receipt is-queued" title={t("Waiting — sent when they're back online")}><Icon name="clock" size={13} /><span className="sr-only">{t("Waiting to send")}</span></span>;
   }
   if (queued === "held") {
-    return <span className="msg-receipt is-held" title="Not sent"><Icon name="alert" size={13} /><span className="sr-only">Not sent</span></span>;
+    return <span className="msg-receipt is-held" title={t("Not sent")}><Icon name="alert" size={13} /><span className="sr-only">{t("Not sent")}</span></span>;
   }
   return delivered
-    ? <span className="msg-receipt is-delivered" title="Delivered"><Icon name="checkCheck" size={14} /><span className="sr-only">Delivered</span></span>
-    : <span className="msg-receipt" title="Sent"><Icon name="check" size={14} /><span className="sr-only">Sent</span></span>;
+    ? <span className="msg-receipt is-delivered" title={t("Delivered")}><Icon name="checkCheck" size={14} /><span className="sr-only">{t("Delivered")}</span></span>
+    : <span className="msg-receipt" title={t("Sent")}><Icon name="check" size={14} /><span className="sr-only">{t("Sent")}</span></span>;
 }
 
 // Under a message that has not left this device: what will happen to it, and
 // the way to take it back. A held one (the peer's key changed after it was
 // written) is never sent on its own, so it also carries the explicit Send.
 function QueuedActions({ m, peerName, online, onSendQueued, onDiscardQueued }) {
+  const { t } = useT();
   const held = m.queued === "held";
   return (
     <div className={cx("msg-queued", held && "is-held")}>
       <span className="msg-queued-txt">
         {held
-          ? `Not sent — ${peerName || "their"}'s safety key changed after you wrote this.`
-          : `Waiting — sent when ${peerName || "they"} ${peerName ? "is" : "are"} back online`}
+          ? (peerName
+            ? t("Not sent — {name}'s safety key changed after you wrote this.", { name: peerName })
+            : t("Not sent — their safety key changed after you wrote this."))
+          : (peerName
+            ? t("Waiting — sent when {name} is back online", { name: peerName })
+            : t("Waiting — sent when they're back online"))}
       </span>
       {held && (
         <button className="msg-queued-btn" disabled={!online}
-          title={online ? "Send it now, to the key this conversation trusts now" : "Not connected"}
-          onClick={() => onSendQueued && onSendQueued(m)}>Send</button>
+          title={online ? t("Send it now, to the key this conversation trusts now") : t("Not connected")}
+          onClick={() => onSendQueued && onSendQueued(m)}>{t("Send")}</button>
       )}
       <button className="msg-queued-btn" onClick={() => onDiscardQueued && onDiscardQueued(m)}
-        aria-label={`Delete this unsent message`}>Delete</button>
+        aria-label={t("Delete this unsent message")}>{t("Delete")}</button>
     </div>
   );
 }
 
 function MessageItemInner({ m, preview, onOpen, onReveal, pos = "single", peerName, online, onSendQueued, onDiscardQueued }) {
+  const { t } = useT();
   if (m.kind === "system") {
     return (
       <div className={cx("sys-msg", m.warn && "is-warn", m.ok && "is-ok")}>
@@ -357,7 +373,7 @@ function MessageItemInner({ m, preview, onOpen, onReveal, pos = "single", peerNa
     // wrong for anyone who picked a different download folder — and this card
     // is the only place the app ever says where a received file landed.
     const where = done
-      ? (mine ? "Sent" : m.dir ? `Saved to ${m.dir}` : "Saved")
+      ? (mine ? t("Sent") : m.dir ? t("Saved to {folder}", { folder: m.dir }) : t("Saved"))
       : `${m.progress}%`;
     const canOpen = done && m.hasPath;
     const open = canOpen && onOpen ? () => onOpen(m) : undefined;
@@ -365,17 +381,17 @@ function MessageItemInner({ m, preview, onOpen, onReveal, pos = "single", peerNa
       <div className={cx("msg-row", mine ? "is-mine" : "is-them", "pos-" + pos)}>
         <div className={cx("file-card", mine && "is-mine", canOpen && "is-openable", risky && "is-risky")}>
           {preview && (
-            <button className="file-thumb" onClick={open} title={"Open " + m.name}>
+            <button className="file-thumb" onClick={open} title={t("Open {name}", { name: m.name })}>
               <img src={preview} alt={m.name} loading="lazy" />
             </button>
           )}
-          <span className="sr-only">{mine ? "You sent a file: " : `${peerName || "They"} sent a file: `}</span>
+          <span className="sr-only">{mine ? t("You sent a file: ") : peerName ? t("{name} sent a file: ", { name: peerName }) : t("They sent a file: ")}</span>
           <div className="file-card-row">
             <button className="file-ic" onClick={open} disabled={!canOpen}
-              aria-label={canOpen ? `Open ${m.name}` : m.name}
-              title={canOpen ? "Open file" : undefined}><Icon name={kind.icon} size={20} /></button>
+              aria-label={canOpen ? t("Open {name}", { name: m.name }) : m.name}
+              title={canOpen ? t("Open file") : undefined}><Icon name={kind.icon} size={20} /></button>
             <button className="file-meta" onClick={open} disabled={!canOpen}
-              title={m.path || (canOpen ? "Open file" : undefined)}>
+              title={m.path || (canOpen ? t("Open file") : undefined)}>
               <div className="file-name">
                 {/* The final extension is the one the OS acts on, so it is the
                     one that must not be lost to an ellipsis: a long stem
@@ -385,12 +401,12 @@ function MessageItemInner({ m, preview, onOpen, onReveal, pos = "single", peerNa
               </div>
               <div className="file-sub">
                 {risky
-                  ? <span className="file-risk"><Icon name="alert" size={12} /> Program — runs code if opened</span>
+                  ? <span className="file-risk"><Icon name="alert" size={12} /> {t("Program — runs code if opened")}</span>
                   : <span>{kind.label} · {m.size}</span>}
               </div>
             </button>
             {canOpen && (
-              <button className="file-reveal" title="Show in folder" aria-label={`Show ${m.name} in folder`}
+              <button className="file-reveal" title={t("Show in folder")} aria-label={t("Show {name} in folder", { name: m.name })}
                 onClick={() => onReveal && onReveal(m)}><Icon name="folder" size={16} /></button>
             )}
           </div>
@@ -413,7 +429,7 @@ function MessageItemInner({ m, preview, onOpen, onReveal, pos = "single", peerNa
       <div className="msg-bubble">
         {m.author && !mine && <span className="msg-author">{m.author}</span>}
         {/* Left/right is a visual cue only; say who wrote it. */}
-        <span className="sr-only">{mine ? "You: " : `${m.author || peerName || "Them"}: `}</span>
+        <span className="sr-only">{mine ? t("You: ") : (m.author || peerName) ? t("{name}: ", { name: m.author || peerName }) : t("Them: ")}</span>
         <span className="msg-text"><LinkifiedText text={m.text} /></span>
         {/* The spacer reserves room for the timestamp on the last line, so
             short messages keep it inline and long ones never run under it. */}
@@ -456,10 +472,10 @@ function transferPct(t) {
 }
 
 function transferLabel(t) {
-  if (t.status === "failed") return t.error || "failed";
-  if (t.status === "cancelled") return "cancelled";
-  if (t.status === "done") return "done";
-  if (t.status === "awaiting") return "incoming file";
+  if (t.status === "failed") return t.error || tr("failed");
+  if (t.status === "cancelled") return tr("cancelled");
+  if (t.status === "done") return tr("done");
+  if (t.status === "awaiting") return tr("incoming file");
   return `${transferPct(t)}%`;
 }
 
@@ -469,6 +485,7 @@ function transferLabel(t) {
 // instead of a progress bar (nothing is saved until the user accepts).
 // In-flight transfers get a cancel button (either direction).
 function TransferBar({ transfers, onAccept, onDecline, onCancel }) {
+  const { t: tx } = useT();
   if (!transfers || transfers.length === 0) return null;
   return (
     <div className="transfer-bar">
@@ -478,8 +495,8 @@ function TransferBar({ transfers, onAccept, onDecline, onCancel }) {
           <span className="transfer-name">{t.filename}</span>
           {t.status === "awaiting" && t.direction !== "outgoing" ? (
             <span className="transfer-offer">
-              <Button icon="check" onClick={() => onAccept && onAccept(t)}>Accept</Button>
-              <Button variant="danger-ghost" icon="x" onClick={() => onDecline && onDecline(t)}>Decline</Button>
+              <Button icon="check" onClick={() => onAccept && onAccept(t)}>{tx("Accept")}</Button>
+              <Button variant="danger-ghost" icon="x" onClick={() => onDecline && onDecline(t)}>{tx("Decline")}</Button>
             </span>
           ) : (
             <div className="transfer-track"><div className="transfer-fill" style={{ width: `${transferPct(t)}%` }} /></div>
@@ -488,8 +505,8 @@ function TransferBar({ transfers, onAccept, onDecline, onCancel }) {
           {t.cancellable && (
             <button
               className="transfer-cancel"
-              title="Cancel transfer"
-              aria-label={`Cancel transfer of ${t.filename}`}
+              title={tx("Cancel transfer")}
+              aria-label={tx("Cancel transfer of {name}", { name: t.filename })}
               onClick={() => onCancel && onCancel(t.id)}
             >
               <Icon name="x" size={12} />
@@ -509,38 +526,37 @@ const START_PATHS = [
   {
     mode: "invite",
     icon: "user",
-    title: "Send them an invite link",
-    body: "Copy your link and send it however you already talk — chat, email, a message. They paste it in and connect.",
-    hint: "Easiest if you can reach them somewhere else already",
+    title: N_("Send them an invite link"),
+    body: N_("Copy your link and send it however you already talk — chat, email, a message. They paste it in and connect."),
+    hint: N_("Easiest if you can reach them somewhere else already"),
   },
   {
     mode: "connect",
     icon: "send",
-    title: "Dial their address",
-    body: "If they are already hosting, enter the address they gave you (like 192.168.1.40:12345) and connect.",
-    hint: "Works on the same network with no setup",
+    title: N_("Dial their address"),
+    body: N_("If they are already hosting, enter the address they gave you (like 192.168.1.40:12345) and connect."),
+    hint: N_("Works on the same network with no setup"),
   },
   {
     mode: "host",
     icon: "server",
-    title: "Let them come to you",
-    body: "Start listening and share the address the app shows you. They dial it from their side.",
-    hint: "Across the internet this needs a port forward or a relay",
+    title: N_("Let them come to you"),
+    body: N_("Start listening and share the address the app shows you. They dial it from their side."),
+    hint: N_("Across the internet this needs a port forward or a relay"),
   },
 ];
 
 function GetStarted({ onStart }) {
+  const { t } = useT();
   return (
     <div className="chat-pane chat-start">
       <div className="chat-start-inner">
         <div className="chat-start-head">
           <span className="chat-empty-ic"><Icon name="shieldCheck" size={26} /></span>
           <div>
-            <div className="chat-start-h">Let’s get you connected</div>
+            <div className="chat-start-h">{t("Let’s get you connected")}</div>
             <div className="chat-start-p">
-              There are no accounts here and no directory to search — your messages
-              go straight to the other person. That means the first connection
-              takes one deliberate step. Pick whichever is easiest:
+              {t("There are no accounts here and no directory to search — your messages go straight to the other person. That means the first connection takes one deliberate step. Pick whichever is easiest:")}
             </div>
           </div>
         </div>
@@ -550,9 +566,9 @@ function GetStarted({ onStart }) {
             <button key={p.mode} className="start-card" onClick={() => onStart(p.mode)}>
               <span className="start-card-ic"><Icon name={p.icon} size={18} /></span>
               <span className="start-card-txt">
-                <span className="start-card-h">{p.title}</span>
-                <span className="start-card-b">{p.body}</span>
-                <span className="start-card-hint">{p.hint}</span>
+                <span className="start-card-h">{t(p.title)}</span>
+                <span className="start-card-b">{t(p.body)}</span>
+                <span className="start-card-hint">{t(p.hint)}</span>
               </span>
               <span className="start-card-go"><Icon name="chevronRight" size={16} /></span>
             </button>
@@ -562,9 +578,7 @@ function GetStarted({ onStart }) {
         <div className="chat-start-foot">
           <Icon name="fingerprint" size={14} />
           <span>
-            When you connect, both of you will see the same six digits and three
-            emoji. Read them out over a call — if they match, nobody is in the
-            middle. That check is what makes the encryption mean something.
+            {t("When you connect, both of you will see the same six digits and three emoji. Read them out over a call — if they match, nobody is in the middle. That check is what makes the encryption mean something.")}
           </span>
         </div>
       </div>
@@ -598,6 +612,7 @@ function trimPreviews(map) {
 }
 
 export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSendFile, draft, setDraft, onSend, onSendQueued, onDiscardQueued, transfers, onAcceptTransfer, onDeclineTransfer, onCancelTransfer, isFirstRun, onStart, reconnectContact, onReconnect, gateClosed, waiting, onJump }) {
+  const { t, tn, tj } = useT();
   const scrollRef = useRef(null);
   const [shown, setShown] = useState(MSG_WINDOW);
   // Inline previews for image files, fetched once per message id (null =
@@ -701,7 +716,7 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSend
   // Revealing never launches anything, so it is never gated.
   const revealFile = useCallback((m) =>
     api.openFile(contactId, m.id, true)
-      .catch((e) => toast(`Could not show the file: ${friendlyError(e)}`, "error")),
+      .catch((e) => toast(tr("Could not show the file: {error}", { error: friendlyError(e) }), "error")),
   [contactId]);
 
   const online = contact ? contact.state === "connected" : false;
@@ -723,8 +738,8 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSend
   };
   const copyInvite = () => api.myInviteLink()
     .then((l) => navigator.clipboard?.writeText(l))
-    .then(() => toast("Invite link copied", "success"))
-    .catch(() => toast("Could not copy the invite link", "error"));
+    .then(() => toast(t("Invite link copied"), "success"))
+    .catch(() => toast(t("Could not copy the invite link"), "error"));
   // One outgoing file at a time per conversation: `FileChunk` carries no
   // transfer id, so two concurrent sends interleave on the wire and corrupt
   // both files. The backend refuses the second send; the button must not
@@ -733,10 +748,10 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSend
     (t) => t.direction === "outgoing" && (t.status === "pending" || t.status === "active"),
   );
   const clipTitle = !online
-    ? "Not connected"
+    ? t("Not connected")
     : sending
-      ? "Already sending a file in this conversation"
-      : "Send file";
+      ? t("Already sending a file in this conversation")
+      : t("Send file");
 
   // The rendered window and its day separators, recomputed only when the thread
   // or the window actually changes. `Date` parsing per message on every poll
@@ -781,20 +796,24 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSend
           {waiting && waiting.total > 0 ? (
             <>
               <div className="chat-empty-h">
-                {waiting.total} unread {waiting.total === 1 ? "message" : "messages"}
-                {waiting.chats > 1 ? ` in ${waiting.chats} conversations` : ""}
+                {waiting.chats > 1
+                  ? tn(waiting.total, "{n} unread message in {chats} conversations", "{n} unread messages in {chats} conversations", { chats: waiting.chats })
+                  : tn(waiting.total, "{n} unread message", "{n} unread messages")}
               </div>
               <div className="chat-empty-p">
-                <button className="chat-empty-link" onClick={() => onJump && onJump(waiting.firstId)}>
-                  Open {waiting.firstName}
-                </button>
-                {" "}or pick a conversation on the left.
+                {tj("{open} or pick a conversation on the left.", {
+                  open: (
+                    <button className="chat-empty-link" onClick={() => onJump && onJump(waiting.firstId)}>
+                      {t("Open {name}", { name: waiting.firstName })}
+                    </button>
+                  ),
+                })}
               </div>
             </>
           ) : (
             <>
-              <div className="chat-empty-h">Select a conversation</div>
-              <div className="chat-empty-p">Pick a conversation on the left, or start a new connection.</div>
+              <div className="chat-empty-h">{t("Select a conversation")}</div>
+              <div className="chat-empty-p">{t("Pick a conversation on the left, or start a new connection.")}</div>
             </>
           )}
         </div>
@@ -814,21 +833,21 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSend
                 peer is here, how the bytes travel, and whether you checked it
                 is really them. The trust word is also the way to act on it. */}
             <div className="chat-head-sub">
-              <span className={"chat-state state-txt-" + contact.state}>{STATE_LABEL[contact.state]}</span>
+              <span className={"chat-state state-txt-" + contact.state}>{STATE_LABEL[contact.state] ? t(STATE_LABEL[contact.state]) : null}</span>
               {!hosting && (
                 <>
                   {contact.transport && contact.transport !== "direct" && (
                     <>
                       <span className="chat-dot" aria-hidden="true">·</span>
-                      <span>{TRANSPORT_WORD[contact.transport]}</span>
+                      <span>{TRANSPORT_WORD[contact.transport] ? t(TRANSPORT_WORD[contact.transport]) : null}</span>
                     </>
                   )}
                   <span className="chat-dot" aria-hidden="true">·</span>
                   <button className={cx("chat-trust", contact.trust === "verified" ? "is-ok" : "is-pending")}
                     onClick={() => onVerify && onVerify(contact)}
-                    title={contact.trust === "verified" ? "Show fingerprints" : "How to verify this contact"}>
+                    title={contact.trust === "verified" ? t("Show fingerprints") : t("How to verify this contact")}>
                     <Icon name={contact.trust === "verified" ? "shieldCheck" : "shieldAlert"} size={13} />
-                    {contact.trust === "verified" ? "Verified" : "Not verified"}
+                    {contact.trust === "verified" ? t("Verified") : t("Not verified")}
                   </button>
                 </>
               )}
@@ -841,7 +860,7 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSend
       {/* A log: a screen reader announces arrivals in the open conversation,
           and the region is focusable so the keyboard can scroll history. */}
       <div className="chat-scroll" ref={scrollRef} role="log" aria-live="polite"
-        aria-label={`Messages with ${contact.name}`} tabIndex={0} onScroll={onThreadScroll}>
+        aria-label={t("Messages with {name}", { name: contact.name })} tabIndex={0} onScroll={onThreadScroll}>
         {hosting && <HostingCard paused={gateClosed} onStop={onDelete ? () => onDelete(contact) : null} />}
         <div className="chat-thread" hidden={hosting && contact.messages.length === 0}>
           {!hosting && (
@@ -852,18 +871,20 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSend
               onClick={() => onVerify && onVerify(contact)}>
               <Icon name="lock" size={13} />
               <span>
-                End-to-end encrypted{contact.transport === "relay" ? " — the relay can't read messages, but sees both IP addresses" : ""}.{" "}
+                {contact.transport === "relay"
+                  ? t("End-to-end encrypted — the relay can't read messages, but sees both IP addresses.")
+                  : t("End-to-end encrypted.")}{" "}
                 {contact.trust === "verified"
-                  ? <span className="e2e-ok">Safety code verified.</span>
+                  ? <span className="e2e-ok">{t("Safety code verified.")}</span>
                   : online
-                    ? <span className="e2e-action">Compare safety codes.</span>
-                    : <span className="e2e-later">You'll verify on the next connection.</span>}
+                    ? <span className="e2e-action">{t("Compare safety codes.")}</span>
+                    : <span className="e2e-later">{t("You'll verify on the next connection.")}</span>}
               </span>
             </button>
           )}
           {contact.messages.length > shown && (
             <button className="thread-more" onClick={() => setShown((s) => s + MSG_WINDOW)}>
-              Show earlier messages ({contact.messages.length - shown} more)
+              {t("Show earlier messages ({n} more)", { n: contact.messages.length - shown })}
             </button>
           )}
           {visible.map(({ m, sep, key, pos }) => (
@@ -873,7 +894,7 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSend
                   text between two messages, with nothing saying the thread has
                   moved to another day. */}
               {sep && (
-                <div className="day-sep" role="separator" aria-label={`Messages from ${sep}`}>
+                <div className="day-sep" role="separator" aria-label={t("Messages from {day}", { day: sep })}>
                   <span>{sep}</span>
                 </div>
               )}
@@ -887,7 +908,7 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSend
 
       {newBelow && (
         <button className="new-below" onClick={toBottom}>
-          <Icon name="arrowDown" size={14} /> New messages
+          <Icon name="arrowDown" size={14} /> {t("New messages")}
         </button>
       )}
 
@@ -902,24 +923,27 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSend
           <div className={cx("composer-notice", redial.failed && "is-failed")} role="status">
             <span className="composer-notice-txt">
               {contact.state === "connecting"
-                ? OFFLINE_NOTICE.connecting
+                ? t(OFFLINE_NOTICE.connecting)
                 : redial.failed
-                  ? <>Couldn't reach {contact.name}{reconnectContact?.address ? ` at ${reconnectContact.address}` : ""}. They need P2PEM open and accepting new peers — or send them your invite link. <span className="composer-notice-why">({redial.failed})</span></>
+                  ? <>{reconnectContact?.address
+                    ? t("Couldn't reach {name} at {address}. They need P2PEM open and accepting new peers — or send them your invite link.", { name: contact.name, address: reconnectContact.address })
+                    : t("Couldn't reach {name}. They need P2PEM open and accepting new peers — or send them your invite link.", { name: contact.name })}{" "}
+                    <span className="composer-notice-why">({redial.failed})</span></>
                   : canQueue
-                    ? `${contact.name} is offline. What you write now waits here and is sent when you reconnect.`
+                    ? t("{name} is offline. What you write now waits here and is sent when you reconnect.", { name: contact.name })
                     : canRedial
-                      ? `${contact.name} is offline. You can write again once you're connected.`
-                      : `${contact.name} is offline and there's no saved address to reach them. Send them your invite link so they can connect to you.`}
+                      ? t("{name} is offline. You can write again once you're connected.", { name: contact.name })
+                      : t("{name} is offline and there's no saved address to reach them. Send them your invite link so they can connect to you.", { name: contact.name })}
             </span>
             {contact.state !== "connecting" && (
               <span className="composer-notice-actions">
                 {canRedial && (
                   <Button size="sm" icon="refresh" disabled={redial.busy} onClick={doReconnect}>
-                    {redial.busy ? "Connecting…" : redial.failed ? "Try again" : "Reconnect"}
+                    {redial.busy ? t("Connecting…") : redial.failed ? t("Try again") : t("Reconnect")}
                   </Button>
                 )}
                 {(!canRedial || redial.failed) && (
-                  <Button size="sm" variant="ghost" icon="link" onClick={copyInvite}>Copy invite link</Button>
+                  <Button size="sm" variant="ghost" icon="link" onClick={copyInvite}>{t("Copy invite link")}</Button>
                 )}
               </span>
             )}
@@ -936,15 +960,15 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSend
             disabled={!online || sending}
             onClick={() => onSendFile && onSendFile(contact)}><Icon name="paperclip" size={19} /></button>
           <textarea className="composer-input" id="composer-input" rows={1}
-            aria-label={online ? `Message ${contact.name}` : `Message ${contact.name} — sent when they're back online`}
+            aria-label={online ? t("Message {name}", { name: contact.name }) : t("Message {name} — sent when they're back online", { name: contact.name })}
             placeholder={online
-              ? `Message ${contact.name.split(" ")[0]}`
-              : `Message ${contact.name.split(" ")[0]} — sent when they're back online`}
+              ? t("Message {name}", { name: contact.name.split(" ")[0] })
+              : t("Message {name} — sent when they're back online", { name: contact.name.split(" ")[0] })}
             value={draft} onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); onSend(); } }} />
           <button className={cx("composer-send", draft.trim() && "is-ready")}
-            onClick={onSend} title={online ? "Send (Enter)" : "Send when they're back online (Enter)"}
-            aria-label={online ? "Send" : "Send when they're back online"}>
+            onClick={onSend} title={online ? t("Send (Enter)") : t("Send when they're back online (Enter)")}
+            aria-label={online ? t("Send") : t("Send when they're back online")}>
             <Icon name={online ? "send" : "clock"} size={17} />
           </button>
         </div>
@@ -952,25 +976,21 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSend
 
       {riskyOpen && !riskyOpen.runs && (
         <Modal open onClose={() => setRiskyOpen(null)} width={440}
-          title="Open this file?" icon="alert">
+          title={t("Open this file?")} icon="alert">
           <div className="creator-pane">
             <p className="creator-lead">
-              <strong>{riskyOpen.filename}</strong>{" "}
               {riskyOpen.kind
-                ? <>is a <code>.{riskyOpen.kind}</code> file.</>
-                : <>has no extension, so your system will guess what to open it with.</>}{" "}
-              Pictures, PDFs, text, audio and video open straight away; other
-              kinds of file can contain code that runs when they are opened —
-              macros, scripts, installers.
+                ? tj("{file} is a {ext} file.", { file: <strong>{riskyOpen.filename}</strong>, ext: <code>.{riskyOpen.kind}</code> })
+                : tj("{file} has no extension, so your system will guess what to open it with.", { file: <strong>{riskyOpen.filename}</strong> })}{" "}
+              {t("Pictures, PDFs, text, audio and video open straight away; other kinds of file can contain code that runs when they are opened — macros, scripts, installers.")}
             </p>
             <p className="creator-lead">
-              It came from <strong>{contact.name}</strong>. Open it if you were
-              expecting it from them.
+              {tj("It came from {name}. Open it if you were expecting it from them.", { name: <strong>{contact.name}</strong> })}
             </p>
             <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
-              <Button icon="x" onClick={() => setRiskyOpen(null)}>Don't open</Button>
+              <Button icon="x" onClick={() => setRiskyOpen(null)}>{t("Don't open")}</Button>
               <Button variant="danger" icon="alert" onClick={confirmRiskyOpen}>
-                Open anyway
+                {t("Open anyway")}
               </Button>
             </div>
           </div>
@@ -978,23 +998,22 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSend
       )}
       {riskyOpen && riskyOpen.runs && (
         <Modal open onClose={() => setRiskyOpen(null)} width={440}
-          title="This file will run as a program" icon="alert">
+          title={t("This file will run as a program")} icon="alert">
           <div className="creator-pane">
             <p className="creator-lead">
-              <strong>{riskyOpen.filename}</strong> is a{" "}
-              <code>.{riskyOpen.kind}</code> file. Opening it doesn't show you
-              anything — it hands it to your system to <strong>execute</strong>,
-              with your account's access to your files.
+              {tj("{file} is a {ext} file. Opening it doesn't show you anything — it hands it to your system to {execute}, with your account's access to your files.", {
+                file: <strong>{riskyOpen.filename}</strong>,
+                ext: <code>.{riskyOpen.kind}</code>,
+                execute: <strong>{t("execute")}</strong>,
+              })}
             </p>
             <p className="creator-lead">
-              It came from <strong>{contact.name}</strong>. Only continue if you
-              were expecting a program from them and you trust it. If you're not
-              sure, close this and ask them on a call.
+              {tj("It came from {name}. Only continue if you were expecting a program from them and you trust it. If you're not sure, close this and ask them on a call.", { name: <strong>{contact.name}</strong> })}
             </p>
             <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
-              <Button icon="x" variant="primary" autoFocus onClick={() => setRiskyOpen(null)}>Don't open</Button>
+              <Button icon="x" variant="primary" autoFocus onClick={() => setRiskyOpen(null)}>{t("Don't open")}</Button>
               <Button variant="danger-ghost" icon="alert" onClick={confirmRiskyOpen}>
-                Run it anyway
+                {t("Run it anyway")}
               </Button>
             </div>
           </div>

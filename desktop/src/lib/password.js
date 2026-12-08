@@ -1,6 +1,7 @@
 // Password policy for the set-password screen. The floor comes from the bridge
 // (`auth.min_password_len`) and `Identity::encrypt` enforces it; this only
 // explains it, so the UI never coaches one length while accepting another.
+import { t, tn, N_ } from "../i18n/index.js";
 
 // Used only if the bridge did not report a floor (a mock, or an older backend).
 export const FALLBACK_MIN_PASSWORD = 12;
@@ -17,12 +18,12 @@ export function pwStrength(pw, min = FALLBACK_MIN_PASSWORD) {
   const floor = floorOf(min);
   // Code points, like the Rust side's `chars()`.
   const len = [...(pw || "")].length;
-  if (!len) return { score: 0, label: `Use at least ${floor} characters`, ok: false };
+  if (!len) return { score: 0, label: t("Use at least {n} characters", { n: floor }), ok: false };
   if (len < floor) {
     const missing = floor - len;
     return {
       score: 0,
-      label: `${missing} more character${missing === 1 ? "" : "s"} needed`,
+      label: tn(missing, "{n} more character needed", "{n} more characters needed"),
       ok: false,
     };
   }
@@ -30,16 +31,16 @@ export function pwStrength(pw, min = FALLBACK_MIN_PASSWORD) {
   if (len >= floor + 4) s++;
   if (/[A-Z]/.test(pw) && /[0-9]/.test(pw)) s++;
   if (/[^A-Za-z0-9]/.test(pw)) s++;
-  const labels = ["", "Acceptable", "Good", "Strong", "Excellent"];
+  const labels = ["", N_("Acceptable"), N_("Good"), N_("Strong"), N_("Excellent")];
   const score = Math.min(s, 4);
-  return { score, label: labels[score], ok: true };
+  return { score, label: t(labels[score]), ok: true };
 }
 
 /** Why a set-password form cannot be submitted, or "" when it can. */
 export function passwordFormError(pw, confirm, min = FALLBACK_MIN_PASSWORD) {
   const floor = floorOf(min);
-  if (!pwStrength(pw, floor).ok) return `Password must be at least ${floor} characters.`;
-  if (!confirm) return "Confirm your password.";
-  if (pw !== confirm) return "The two passwords don't match.";
+  if (!pwStrength(pw, floor).ok) return t("Password must be at least {n} characters.", { n: floor });
+  if (!confirm) return t("Confirm your password.");
+  if (pw !== confirm) return t("The two passwords don't match.");
   return "";
 }
