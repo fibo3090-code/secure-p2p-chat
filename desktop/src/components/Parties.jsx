@@ -677,7 +677,7 @@ export function Parties() {
                   change your own role, the owner's, or that of a peer at your
                   own level, and you can only grant roles below your own. */}
               {assignableRoles(server?.my_role, m).length > 0 && (
-                <select className="party-rolesel" value={m.role}
+                <select className="select is-sm party-rolesel" value={m.role}
                   title={t("Role for {name}", { name: m.username })} aria-label={t("Role for {name}", { name: m.username })}
                   onChange={(e) => setRole(m, e.target.value)}>
                   {assignableRoles(server?.my_role, m).map((r) => (

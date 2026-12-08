@@ -361,14 +361,19 @@ export function Settings({ identity, theme, setTheme, onIdentityChanged, textSiz
                 on={s.enable_notifications} onChange={(v) => apply({ enable_notifications: v })} />
               {s.enable_notifications && (
                 <div className="set-row">
-                  <label className="set-label" htmlFor="notif-content">{t("What notifications show")}</label>
-                  <select id="notif-content" value={s.notification_content || "sender_only"}
+                  <span className="set-row-txt">
+                    <label className="set-row-label" htmlFor="notif-content">{t("What notifications show")}</label>
+                    <span className="set-row-hint" id="notif-content-hint">
+                      {t("Notifications are kept by your system and can appear on the lock screen, outside the app's encryption.")}
+                    </span>
+                  </span>
+                  <select id="notif-content" className="select" aria-describedby="notif-content-hint"
+                    value={s.notification_content || "sender_only"}
                     onChange={(e) => apply({ notification_content: e.target.value })}>
                     <option value="sender_only">{t("Who wrote — not the message")}</option>
                     <option value="hidden">{t("Nothing — just “New message”")}</option>
                     <option value="full">{t("Who wrote and the message")}</option>
                   </select>
-                  <div className="set-hint">{t("Notifications are kept by your system and can appear on the lock screen, outside the app's encryption.")}</div>
                 </div>
               )}
               <Toggle label={t("Send typing indicators")} hint={t("Peers can see when you are typing (they see nothing when off)")}
