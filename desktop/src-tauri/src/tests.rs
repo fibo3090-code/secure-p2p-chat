@@ -1795,7 +1795,12 @@ fn a_saved_community_is_rejoined_after_a_restart_without_its_password() {
             address: other.address.clone(),
             username: "alice".into(),
             name: String::new(),
-            password: seal_party_password(&key, &other.address, &other_fp, "the-old-one"),
+            password: seal_party_password(
+                &key,
+                &other.address,
+                &other_fp,
+                &format!("old-{}", other_fp.len()),
+            ),
             fingerprint: other_fp,
         },
     );

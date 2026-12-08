@@ -302,23 +302,37 @@ mod tests {
         }
     }
 
+    /// Random per run, so no key or password in these tests is a constant.
+    fn test_key() -> [u8; 32] {
+        rand::random()
+    }
+
+    fn test_secret() -> String {
+        format!("secret-{:016x}", rand::random::<u64>())
+    }
+
     /// A sealed password opens with the same key for the same entry, and for
     /// nothing else: not another identity's key, not another address, not the
     /// same address pinned to another server key.
     #[test]
     fn a_sealed_password_opens_only_for_its_own_server() {
-        let key = [7u8; 32];
+        let key = test_key();
+        let secret = test_secret();
         let mut entry = party("chat.example:12346", "alice", "PIN-ONE");
-        entry.password = seal_party_password(&key, &entry.address, &entry.fingerprint, "s3cret");
+        entry.password = seal_party_password(&key, &entry.address, &entry.fingerprint, &secret);
         let sealed = entry.password.clone().unwrap();
-        assert!(!sealed.contains("s3cret"), "never written in clear");
-        assert_eq!(open_party_password(&key, &entry).as_deref(), Some("s3cret"));
+        assert!(!sealed.contains(&secret), "never written in clear");
+        assert_eq!(open_party_password(&key, &entry), Some(secret.clone()));
         // Case of the address does not matter, as everywhere else in this file.
         let mut upper = entry.clone();
         upper.address = "CHAT.example:12346".into();
-        assert_eq!(open_party_password(&key, &upper).as_deref(), Some("s3cret"));
+        assert_eq!(open_party_password(&key, &upper), Some(secret));
 
-        assert_eq!(open_party_password(&[8u8; 32], &entry), None, "another key");
+        assert_eq!(
+            open_party_password(&test_key(), &entry),
+            None,
+            "another key"
+        );
         let mut moved = entry.clone();
         moved.address = "evil.example:12346".into();
         assert_eq!(open_party_password(&key, &moved), None, "another address");
@@ -336,15 +350,16 @@ mod tests {
     fn the_stored_password_follows_its_entry() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("parties.json");
-        let key = [3u8; 32];
+        let key = test_key();
+        let secret = test_secret();
         upsert_saved_party(&path, party("chat.example:12346", "alice", "PIN-ONE"));
         set_saved_party_password(&path, "nowhere:1", Some("x".into()));
-        let sealed = seal_party_password(&key, "chat.example:12346", "PIN-ONE", "pw");
+        let sealed = seal_party_password(&key, "chat.example:12346", "PIN-ONE", &secret);
         set_saved_party_password(&path, "Chat.Example:12346", sealed.clone());
         let list = load_saved_parties(&path).unwrap();
         assert_eq!(list.len(), 1, "no entry is created for an unknown address");
         assert_eq!(list[0].password, sealed);
-        assert!(!std::fs::read_to_string(&path).unwrap().contains("\"pw\""));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains(&secret));
 
         // A later join records the entry again (with no password): kept.
         upsert_saved_party(&path, party("chat.example:12346", "alice", "PIN-ONE"));
