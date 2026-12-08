@@ -3,12 +3,13 @@
 // window (zoomHotkeysEnabled in tauri.conf.json), kept as a setting so it
 // survives a restart. Stored through `localStore` like the theme.
 import { read, write } from "./localStore.js";
+import { N_ } from "../i18n/index.js";
 
 export const TEXT_SIZES = [
-  { id: "small", label: "Smaller", scale: 0.92 },
-  { id: "default", label: "Default", scale: 1 },
-  { id: "large", label: "Larger", scale: 1.12 },
-  { id: "xlarge", label: "Largest", scale: 1.25 },
+  { id: "small", label: N_("Smaller"), scale: 0.92 },
+  { id: "default", label: N_("Default"), scale: 1 },
+  { id: "large", label: N_("Larger"), scale: 1.12 },
+  { id: "xlarge", label: N_("Largest"), scale: 1.25 },
 ];
 
 const KEY = "p2pem.textSize";

@@ -19,17 +19,22 @@ import { RenameDialog, ConfirmDelete, InfoDialog } from "./components/ChatDialog
 import { toast } from "./lib/toast.js";
 import { loadTheme, saveTheme } from "./lib/themes.js";
 import { loadTextSize, saveTextSize, applyTextSize } from "./lib/textSize.js";
+import { I18nProvider, useT } from "./i18n/I18n.jsx";
+import { t as tr } from "./i18n/index.js";
 
 function RailBtn({ icon, label, active, onClick, badge }) {
+  const { tn } = useT();
   // The badge is a bare number next to an icon, so a reader announced "Chats"
   // whether or not anything was waiting. Fold the count into the accessible
   // name and hide the visual duplicate.
-  const unreadLabel = badge > 0 ? `, ${badge} unread` : "";
+  const unreadLabel = badge > 0 ? tn(badge, ", {n} unread", ", {n} unread") : "";
   return (
     <button className={cx("rail-btn", active && "is-active")} onClick={onClick} title={label}
       aria-label={`${label}${unreadLabel}`} aria-current={active ? "page" : undefined}>
       <Icon name={icon} size={20} />
-      <span className="rail-label">{label}</span>
+      {/* A translated label can outgrow the 76px button ("Communautés"):
+          tighten it rather than cut it to an ellipsis. */}
+      <span className={cx("rail-label", label.length > 10 && "is-long")}>{label}</span>
       {badge > 0 && <span className="rail-badge" aria-hidden="true">{badge}</span>}
     </button>
   );
@@ -40,6 +45,15 @@ function RailBtn({ icon, label, active, onClick, badge }) {
 const BOOT_RETRY_MS = [400, 800, 1600, 3200, 6400, 10000];
 
 export default function App() {
+  return (
+    <I18nProvider>
+      <AppShell />
+    </I18nProvider>
+  );
+}
+
+function AppShell() {
+  const { t } = useT();
   const [auth, setAuth] = useState(null);
   // Boot state. `auth === null` used to render nothing at all, so a single
   // failed or slow `auth_status` left a permanently blank window with no
@@ -118,7 +132,7 @@ export default function App() {
         await refreshAuth();
       } catch (e) {
         if (cancelled) return;
-        setBootError(String(e?.message || e) || "The backend did not respond.");
+        setBootError(String(e?.message || e) || tr("The backend did not respond."));
         const delay = BOOT_RETRY_MS[Math.min(bootAttempt, BOOT_RETRY_MS.length - 1)];
         timer = setTimeout(() => !cancelled && setBootAttempt((n) => n + 1), delay);
       }
@@ -252,7 +266,7 @@ export default function App() {
   // replace it (that would abandon the user's history and their contacts'
   // trust), so there is nothing to retry — explain and stop.
   if (auth.state === "error") {
-    return <BootScreen fatal error={auth.error || "The identity could not be loaded."} />;
+    return <BootScreen fatal error={auth.error || t("The identity could not be loaded.")} />;
   }
 
   if (auth.state === "unlock") {
@@ -365,7 +379,7 @@ export default function App() {
 
   async function doRename(id, title) {
     setRenameTarget(null);
-    try { await api.renameChat(id, title); toast("Conversation renamed", "success"); refresh(); }
+    try { await api.renameChat(id, title); toast(t("Conversation renamed"), "success"); refresh(); }
     catch (e) { toast(friendlyError(e), "error"); }
   }
 
@@ -374,7 +388,7 @@ export default function App() {
     try {
       await api.deleteChat(id);
       if (activeId === id) { setActiveId(null); activeIdRef.current = null; setActive(null); }
-      toast("Conversation deleted", "success");
+      toast(t("Conversation deleted"), "success");
       refresh();
     } catch (e) { toast(friendlyError(e), "error"); }
   }
@@ -386,15 +400,15 @@ export default function App() {
           button, "New connection", the theme menu, five rail buttons and every
           conversation in the list — twenty-plus stops before typing, every
           launch. Hidden until focused (see .skip-link). */}
-      <a className="skip-link" href="#main-content">Skip to main content</a>
+      <a className="skip-link" href="#main-content">{t("Skip to main content")}</a>
       {nav === "chats" && activeId && (
-        <a className="skip-link" href="#composer-input">Skip to message box</a>
+        <a className="skip-link" href="#composer-input">{t("Skip to message box")}</a>
       )}
       {historyIssue && (
         <HistoryBanner issue={historyIssue} onSetAside={async () => {
           const moved = await api.setAsideHistory();
           setHistoryIssue(null);
-          toast(moved ? `Old history kept as ${moved}` : "Started a new history", "info");
+          toast(moved ? t("Old history kept as {file}", { file: moved }) : t("Started a new history"), "info");
         }} />
       )}
       <div className="app-body">
@@ -402,7 +416,7 @@ export default function App() {
             an unlabelled one is announced only as "navigation", and this app has
             more than one region a reader will call that. Naming it is what makes
             the landmark list usable. */}
-        <nav className="rail" role="navigation" aria-label="Primary">
+        <nav className="rail" role="navigation" aria-label={t("Primary")}>
           {/* The app's one brand moment inside the shell. There is no app-wide
               title bar any more: the window already has one, and ours only held
               controls that each had a better home (theme → Settings, new
@@ -411,18 +425,18 @@ export default function App() {
             <Logo size={36} title="P2PEM" />
           </div>
           <div className="rail-nav">
-            <RailBtn icon="message" label="Chats" active={nav === "chats"} onClick={() => setNav("chats")}
+            <RailBtn icon="message" label={t("Chats")} active={nav === "chats"} onClick={() => setNav("chats")}
               badge={convs.reduce((n, c) => n + (c.unread || 0), 0)} />
-            <RailBtn icon="users" label="Communities" active={nav === "parties"} onClick={() => setNav("parties")}
+            <RailBtn icon="users" label={t("Communities")} active={nav === "parties"} onClick={() => setNav("parties")}
               badge={partyUnread} />
-            <RailBtn icon="server" label="Relays" active={nav === "relays"} onClick={() => setNav("relays")} />
-            <RailBtn icon="user" label="Contacts" active={nav === "contacts"} onClick={() => setNav("contacts")} />
-            <RailBtn icon="settings" label="Settings" active={nav === "settings"} onClick={() => setNav("settings")} />
+            <RailBtn icon="server" label={t("Relays")} active={nav === "relays"} onClick={() => setNav("relays")} />
+            <RailBtn icon="user" label={t("Contacts")} active={nav === "contacts"} onClick={() => setNav("contacts")} />
+            <RailBtn icon="settings" label={t("Settings")} active={nav === "settings"} onClick={() => setNav("settings")} />
           </div>
           <div className="rail-foot">
             <button className="rail-id"
-              title={`${auth.name} — open your identity settings`}
-              aria-label={`${auth.name} — open your identity settings`}
+              title={t("{name} — open your identity settings", { name: auth.name })}
+              aria-label={t("{name} — open your identity settings", { name: auth.name })}
               onClick={() => setNav("settings")}>
               <Avatar name={auth.name} size={34} />
             </button>
@@ -439,14 +453,14 @@ export default function App() {
                   <Reachability listeners={listeners} locked={locked} connected={connCount}
                     onChanged={refresh}
                     onToggleLock={async () => {
-                      try { await api.setLocked(!locked); setLockedState(!locked); toast(!locked ? "Closed to new peers" : "Accepting new peers", "info"); }
+                      try { await api.setLocked(!locked); setLockedState(!locked); toast(!locked ? t("Closed to new peers") : t("Accepting new peers"), "info"); }
                       catch (e) { toast(friendlyError(e), "error"); }
                     }}
                     onStopListening={async (l) => {
                       try {
                         await api.deleteChat(l.id);
                         if (activeId === l.id) { setActiveId(null); activeIdRef.current = null; setActive(null); }
-                        toast("Stopped listening", "info");
+                        toast(t("Stopped listening"), "info");
                         refresh();
                       } catch (e) { toast(friendlyError(e), "error"); }
                     }} />
@@ -473,7 +487,7 @@ export default function App() {
                 // A swallowed failure here is a cancel button that does
                 // nothing, on a transfer the user is actively trying to stop.
                 onCancelTransfer={(id) =>
-                  api.cancelTransfer(id).catch((e) => toast(`Could not cancel: ${friendlyError(e)}`, "error"))}
+                  api.cancelTransfer(id).catch((e) => toast(t("Could not cancel: {error}", { error: friendlyError(e) }), "error"))}
                 transfers={transfers.filter((t) =>
                   // done/cancelled rows can linger in the snapshot until the next
                   // transfer; the completed file already shows as a message, so

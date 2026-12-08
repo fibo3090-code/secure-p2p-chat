@@ -9,18 +9,19 @@
 // first as soon as the list grew: a card calling a `.dmg` a "DMG file" while
 // the click asked "this is a program — open anyway?".
 import { RISKY_EXTENSIONS } from "./bridge.js";
+import { t, N_ } from "../i18n/index.js";
 
 export { RISKY_EXTENSIONS };
 
 const KINDS = [
-  [/^(png|jpe?g|gif|webp|bmp|heic|svg|tiff?)$/, "Image", "fileImage"],
+  [/^(png|jpe?g|gif|webp|bmp|heic|svg|tiff?)$/, N_("Image"), "fileImage"],
   [/^(pdf)$/, "PDF", "fileText"],
-  [/^(docx?|odt|rtf|txt|md|pages)$/, "Document", "fileText"],
-  [/^(xlsx?|ods|csv|numbers)$/, "Spreadsheet", "fileText"],
-  [/^(pptx?|odp|key)$/, "Presentation", "fileText"],
-  [/^(zip|7z|rar|tar|gz|tgz|bz2|xz)$/, "Archive", "file"],
-  [/^(mp3|wav|flac|ogg|m4a|aac|opus)$/, "Audio", "file"],
-  [/^(mp4|mov|mkv|webm|avi)$/, "Video", "file"],
+  [/^(docx?|odt|rtf|txt|md|pages)$/, N_("Document"), "fileText"],
+  [/^(xlsx?|ods|csv|numbers)$/, N_("Spreadsheet"), "fileText"],
+  [/^(pptx?|odp|key)$/, N_("Presentation"), "fileText"],
+  [/^(zip|7z|rar|tar|gz|tgz|bz2|xz)$/, N_("Archive"), "file"],
+  [/^(mp3|wav|flac|ogg|m4a|aac|opus)$/, N_("Audio"), "file"],
+  [/^(mp4|mov|mkv|webm|avi)$/, N_("Video"), "file"],
 ];
 
 /** Split a filename into its stem and *final* extension (the one the OS uses). */
@@ -38,7 +39,7 @@ export function splitName(name) {
 export function fileKind(name) {
   const { ext } = splitName(name);
   const e = ext.toLowerCase();
-  if (RISKY_EXTENSIONS.has(e)) return { label: "Program", icon: "fileWarn", risky: true, ext: e };
-  for (const [re, label, icon] of KINDS) if (re.test(e)) return { label, icon, risky: false, ext: e };
-  return { label: e ? e.toUpperCase() : "File", icon: "file", risky: false, ext: e };
+  if (RISKY_EXTENSIONS.has(e)) return { label: t("Program"), icon: "fileWarn", risky: true, ext: e };
+  for (const [re, label, icon] of KINDS) if (re.test(e)) return { label: t(label), icon, risky: false, ext: e };
+  return { label: e ? e.toUpperCase() : t("File"), icon: "file", risky: false, ext: e };
 }
