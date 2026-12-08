@@ -592,6 +592,10 @@ fn frontend_payload_keys_bind_to_command_args() {
         ("unblock_contact", json!({ "id": uuid })),
         ("connect_contact", json!({ "id": uuid })),
         ("redial", json!({ "id": uuid })),
+        ("disconnect", json!({ "id": uuid })),
+        ("reject_and_block", json!({ "id": uuid })),
+        ("save_contact", json!({ "id": uuid })),
+        ("block_chat", json!({ "id": uuid })),
         ("import_invite", json!({ "link": "not-a-link" })),
         // Dead endpoints: the connection fails, but only after the args bind.
         (
@@ -950,6 +954,52 @@ fn lock_stops_hosting_and_unlock_allows_rehost() {
     h.ipc("set_locked", json!({ "locked": false }))
         .expect("set_locked off");
     assert_eq!(h.ipc("lock_state", json!({})).unwrap(), false);
+    // Opening the door again resumes the listening it stopped: it used to say
+    // "accepting new peers" while nothing listened.
+    let addr = h.ipc("my_addresses", json!({})).unwrap();
+    assert_eq!(addr["hosting"], true, "unlocking did not resume listening");
+}
+
+/// "Stop listening" stops listening. It used to delete the listener's
+/// placeholder, which left the app intending to host, and the poll loop's
+/// auto-rehost reopened the port within a second.
+#[test]
+fn stop_host_stays_stopped_through_the_poll_loop() {
+    let h = ready_harness();
+    h.ipc("start_host", json!({ "port": 0, "password": null }))
+        .expect("start_host");
+    h.ipc("stop_host", json!({})).expect("stop_host");
+    let ctx = crate::PollContext::from_bridge(&h.bridge());
+    tauri::async_runtime::block_on(ctx.auto_rehost());
+    let addr = h.ipc("my_addresses", json!({})).unwrap();
+    assert_eq!(addr["hosting"], false, "the listener came back");
+    let manager = h.bridge().manager.clone();
+    let running = tauri::async_runtime::block_on(async { manager.lock().await.sessions_len() });
+    assert_eq!(running, 0, "a listener is still running");
+}
+
+/// The old route — deleting the listener's placeholder conversation — must
+/// stop listening too, not hand the port to auto-rehost.
+#[test]
+fn deleting_the_listener_placeholder_stops_listening() {
+    let h = ready_harness();
+    h.ipc("start_host", json!({ "port": 0, "password": null }))
+        .expect("start_host");
+    let list = h.ipc("list_conversations", json!({})).unwrap();
+    let placeholder = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["placeholder"] == true)
+        .expect("listener placeholder")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    h.ipc("delete_chat", json!({ "id": placeholder }))
+        .expect("delete_chat");
+    let ctx = crate::PollContext::from_bridge(&h.bridge());
+    tauri::async_runtime::block_on(ctx.auto_rehost());
+    assert_eq!(h.ipc("my_addresses", json!({})).unwrap()["hosting"], false);
 }
 
 #[test]

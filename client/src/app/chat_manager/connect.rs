@@ -89,6 +89,21 @@ impl ChatManager {
         answered
     }
 
+    /// Refuse a caller at the safety-code prompt *and* block their key, so the
+    /// same person cannot ring again (each "Reconnect" on their side otherwise
+    /// put a new prompt in front of the user, as often as they liked).
+    pub fn reject_and_block_fingerprint(&mut self, session_id: Uuid) -> Result<()> {
+        let prompt = self
+            .fingerprint_verification_requests
+            .iter()
+            .find(|p| p.session_id == session_id)
+            .map(|p| (p.fingerprint.clone(), p.peer_name.clone()))
+            .ok_or_else(|| anyhow!("No connection is waiting for that answer"))?;
+        let answered = self.reject_fingerprint(session_id);
+        self.block_fingerprint(&prompt.0, &prompt.1)?;
+        answered
+    }
+
     /// Wire up a session and spawn the task that runs it (`run` gets the task's
     /// channel ends). State is registered before the session dials, so any
     /// failure is reported as `Error` (prefixed with `failure`) then

@@ -151,6 +151,12 @@ const realApi = {
   deleteAllData: (password, confirm) => invoke("delete_all_data", { password, confirm }),
   lockState: () => invoke("lock_state"),
   setLocked: (locked) => invoke("set_locked", { locked }),
+  // Stop listening for new peers (running conversations keep going).
+  stopHost: () => invoke("stop_host"),
+  // Hang up a conversation and keep it (history, name, trust).
+  disconnect: (id) => invoke("disconnect", { id }),
+  // Refuse a caller at the safety-code prompt and block their key.
+  rejectAndBlock: (id) => invoke("reject_and_block", { id }),
   listConversations: () => invoke("list_conversations"),
   getConversation: (id) => invoke("get_conversation", { id }),
   markRead: (id) => invoke("mark_read", { id }),
@@ -195,6 +201,9 @@ const realApi = {
   removeContact: (id) => invoke("remove_contact", { id }),
   blockContact: (id) => invoke("block_contact", { id }),
   unblockContact: (id) => invoke("unblock_contact", { id }),
+  // Save the person behind a verified conversation as a contact / block them.
+  saveContact: (id) => invoke("save_contact", { id }),
+  blockChat: (id) => invoke("block_chat", { id }),
   myInviteLink: () => invoke("my_invite_link"),
   importInvite: (link) => invoke("import_invite", { link }),
   connectContact: (id) => invoke("connect_contact", { id }),
@@ -316,6 +325,8 @@ function makeMock() {
       return n;
     })(),
     last_at: c.messages.length ? c.messages.at(-1).timestamp : null,
+    contact: contacts.some((k) => k.chat_id === c.id || (c.peer_fingerprint && k.fingerprint === c.peer_fingerprint)),
+    blocked: contacts.some((k) => (k.chat_id === c.id || (c.peer_fingerprint && k.fingerprint === c.peer_fingerprint)) && k.blocked),
   }));
   const ok = async () => {};
   // ── Party (Communities) mock — a single joinable server with two channels ──
@@ -390,6 +401,9 @@ function makeMock() {
     },
     lockState: async () => mockSettings._locked || false,
     setLocked: async (locked) => { mockSettings._locked = locked; },
+    stopHost: async () => { for (const id of Object.keys(chats)) if (chats[id].is_host_placeholder) delete chats[id]; },
+    disconnect: async (id) => { const was = !!connected[id]; connected[id] = false; return was; },
+    rejectAndBlock: ok,
     listConversations: async () => summaries(),
     getConversation: async (id) => chats[id],
     markRead: async (id) => { if (chats[id]) readMarks[id] = chats[id].messages.length; },
@@ -463,7 +477,7 @@ function makeMock() {
         fingerprint: new URLSearchParams(location.search).get("mockVerify") === "changed"
           ? "0123456789abcdef".repeat(4)
           : chats["22222222-2222-2222-2222-222222222222"]?.peer_fingerprint || "ff".repeat(32),
-        sas: "482 913 🦊🎈🌵" }
+        sas: "48-29-13 🦊 🎈 🌵" }
       : null),
     renameChat: async (id, title) => { if (chats[id]) chats[id].title = title; },
     deleteChat: async (id) => { delete chats[id]; },
@@ -471,6 +485,8 @@ function makeMock() {
     removeContact: async (id) => { const i = contacts.findIndex((c) => c.id === id); if (i > -1) contacts.splice(i, 1); },
     blockContact: async (id) => { const c = contacts.find((x) => x.id === id); if (c) c.trust = "blocked"; },
     unblockContact: async (id) => { const c = contacts.find((x) => x.id === id); if (c) c.trust = "unverified"; },
+    saveContact: async (id) => { const c = chats[id]; contacts.push({ id: "c" + (contacts.length + 1), name: c?.title || "", fingerprint: c?.peer_fingerprint, chat_id: id, trust: "verified", reachable: false, relay_only: false, blocked: false }); return contacts[contacts.length - 1].id; },
+    blockChat: async (id) => { const c = contacts.find((x) => x.chat_id === id); if (c) { c.trust = "blocked"; c.blocked = true; } },
     myInviteLink: async () => "chat-p2p://invite/eyJuYW1lIjoiTWF5YSIsImFkZHJlc3MiOiIxOTIuMTY4LjEuOToxMjM0NSJ9",
     importInvite: async () => ({
       contact: { id: "c3", name: "Imported", fingerprint: "abc", address: "1.2.3.4:12345", trust: "unverified", reachable: true, relay_only: false, blocked: false },
@@ -675,6 +691,7 @@ export function summaryToConv(s) {
     trust: s.verified ? "verified" : "unverified", unread: s.unread ?? 0, placeholder: s.placeholder,
     // The `host:port` the user dialled to start it, for Reconnect.
     dialAddress: s.dial_address || null,
+    isContact: !!s.contact, blocked: !!s.blocked,
   };
 }
 

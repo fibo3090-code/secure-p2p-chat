@@ -16,7 +16,7 @@ function group(fp) {
 // and eighteen", which is not how two people compare a code.
 function SasCode({ sas }) {
   const [digits, emoji] = splitSas(sas);
-  const spokenDigits = digits.replace(/\s/g, "").split("").join(" ");
+  const spokenDigits = digits.replace(/[\s-]/g, "").split("").join(" ");
   const spoken = emoji ? t("{digits}, then {emoji}", { digits: spokenDigits, emoji }) : spokenDigits;
   return (
     <div className="verify-sas" role="img" aria-label={t("Safety code: {code}", { code: spoken })}>
@@ -26,13 +26,22 @@ function SasCode({ sas }) {
   );
 }
 
-// Digits (and the spaces between them) first, emoji after. A single linear
-// scan rather than a backtracking pattern.
-function splitSas(sas) {
+// Digits (with the spaces or hyphens between them) first, emoji after. The
+// backend writes "31-85-18 🐼 🍎 🐻"; stopping at the first hyphen showed
+// "31 │ -85-18 🐼…" and read the code aloud as "3 1, then -85-18". A single
+// linear scan rather than a backtracking pattern.
+export function splitSas(sas) {
   const s = String(sas || "");
   let i = 0;
-  while (i < s.length && /[\d\s]/.test(s[i])) i++;
+  while (i < s.length && /[\d\s-]/.test(s[i])) i++;
   return i === 0 ? [s, ""] : [s.slice(0, i).trim(), s.slice(i).trim()];
+}
+
+// A host sees a caller as "203.0.113.7:51234" (an ephemeral port), which is not
+// a name to "read this aloud with".
+export function looksLikeAddress(name) {
+  const s = String(name || "");
+  return /^(relay:|p2p:)/.test(s) || /^\[?[0-9a-f:.]+\]?:\d+$/i.test(s);
 }
 
 // Fingerprints compared as the same 64 hex characters, whatever spacing or
@@ -83,10 +92,11 @@ export function Verify({ req, onClose }) {
   const { t } = useT();
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [name, setName] = useState("");
   // The component stays mounted (returns null when req is falsy), so clear any
   // stale error when a new request arrives — a security-sensitive dialog must
   // not show a previous request's failure before the user acts.
-  useEffect(() => { setErr(""); }, [req?.chat_id]);
+  useEffect(() => { setErr(""); setName(""); }, [req?.chat_id]);
   // What we already know about this conversation: a fingerprint stored from an
   // earlier verification (so a *different* one now means the key changed), and
   // how the bytes are travelling. A key change must not read as "first
@@ -145,10 +155,20 @@ export function Verify({ req, onClose }) {
   // changed-key state is known, not only on mount.
   useEffect(() => { if (alarm) rejectRef.current?.focus(); }, [alarm]);
   if (!req) return null;
-  const first = req.peer_name.split(" ")[0];
+  const anonymous = looksLikeAddress(req.peer_name);
+  const first = anonymous ? t("the other person") : req.peer_name.split(" ")[0];
+  const askName = !alarm && settled && !known?.fingerprint;
   const route = known?.transport === "relay" ? t("Via relay — the relay can't read this conversation")
     : known?.transport === "server" ? t("Via a community server")
       : known?.transport === "direct" ? t("Direct connection") : null;
+  async function rejectAndBlock() {
+    if (busy) return;
+    setBusy(true);
+    setErr("");
+    try { await api.rejectAndBlock(req.chat_id); onClose(); }
+    catch (e) { setErr(friendlyError(e)); }
+    finally { setBusy(false); }
+  }
   async function decide(accept) {
     if (busy) return;
     setBusy(true);
@@ -157,6 +177,9 @@ export function Verify({ req, onClose }) {
     // the command succeeds, so on failure we keep the modal open to retry.
     try {
       await api.confirmFingerprint(req.chat_id, accept);
+      // Names travel only in invite links, so a peer who dialled in would
+      // stay "Peer 8de3…" or "203.0.113.7:51234" forever without this.
+      if (accept && name.trim()) await api.renameChat(req.chat_id, name.trim()).catch(() => {});
       onClose();
     } catch (e) {
       setErr(friendlyError(e));
@@ -170,10 +193,11 @@ export function Verify({ req, onClose }) {
     // hanging with no explanation and the prompt reappearing on the next poll,
     // which reads as a bug. The only ways out are Verify and Reject.
     <Modal open={!!req} onClose={onClose} width={440}
-      title={changed ? t("{name}'s safety code changed", { name: first }) : t("Verify {name}", { name: req.peer_name })}
+      title={changed ? t("{name}'s safety code changed", { name: first })
+        : anonymous ? t("Verify a new connection") : t("Verify {name}", { name: req.peer_name })}
       icon={alarm ? "alert" : "fingerprint"} tone={alarm ? "warn" : undefined}
       dismissable={false}
-      sub={subtitle(changed, warning, unknown, first)}>
+      sub={anonymous && !changed && !warning && !unknown ? t("From {address}", { address: req.peer_name }) : subtitle(changed, warning, unknown, first)}>
       <div className="verify-body">
         {/* One warning, never two: the backend's verdict when it gave one
             (it covers both a changed key and an invite mismatch), otherwise
@@ -219,6 +243,13 @@ export function Verify({ req, onClose }) {
             </div>
           </>
         )}
+        {askName && (
+          <label className="verify-name">
+            <span>{t("Their name (optional)")}</span>
+            <input className="input" value={name} maxLength={50} placeholder={anonymous ? t("e.g. Sam") : req.peer_name}
+              onChange={(e) => setName(e.target.value)} />
+          </label>
+        )}
         {err && <div className="onb-err"><Icon name="alert" size={13} /> {err}</div>}
         {/* Both outcomes are real choices, so neither is an afterthought —
             rejecting a connection you could not verify is the correct action,
@@ -235,6 +266,11 @@ export function Verify({ req, onClose }) {
             {trustLabel(busy, alarm)}
           </Button>
         </div>
+        {/* A refusal on its own let the same caller ring again at once, as
+            often as they liked. */}
+        <button className="verify-dismiss" disabled={busy} onClick={rejectAndBlock}>
+          {t("Reject and block — don't let them ask again")}
+        </button>
         {/* Escape hatch, shown only after a failed decision. The dialog is
             otherwise undismissable so a pending prompt can't be waved away by
             accident — but if the session has gone (the usual reason confirming

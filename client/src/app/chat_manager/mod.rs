@@ -218,6 +218,10 @@ pub struct ChatManager {
     pub is_hosting: bool,
     /// Consecutive failed binds (see [`MAX_CONSECUTIVE_REHOST_FAILURES`]).
     rehost_failures: u32,
+    /// The port that was listening when the user closed the door to new peers
+    /// ([`Self::pause_listening`]), so opening it again resumes listening there
+    /// instead of only flipping a flag while nothing listens.
+    relisten_port: Option<u16>,
     /// The port the live listener actually bound (may differ from
     /// `config.listen_port`); what "share this address" must use.
     pub hosting_port: Option<u16>,
@@ -448,8 +452,31 @@ impl ChatManager {
         !self.chats.values().any(|c| c.is_host_placeholder)
     }
 
+    /// Close the door to new peers: lock and stop listening, remembering the
+    /// port so [`Self::resume_listening_port`] can reopen it.
+    pub fn pause_listening(&mut self) {
+        if self.hosting_port.is_some() {
+            self.relisten_port = self.hosting_port;
+        }
+        self.set_conversation_locked(true);
+        self.stop_hosting();
+        // `stop_hosting` forgets the port it closed; the pause keeps it.
+    }
+
+    /// Open the door again. Returns the port to listen on when listening was
+    /// running at the moment it was closed.
+    pub fn resume_listening_port(&mut self) -> Option<u16> {
+        self.set_conversation_locked(false);
+        self.relisten_port.take()
+    }
+
     /// Stop hosting (user action). Drops the UPnP mapping and aborts the
     /// listener task, which otherwise holds the port.
+    ///
+    /// This, not deleting the listener's placeholder conversation, is how a
+    /// listener stops: the placeholder going away while `is_hosting` stays set
+    /// is exactly what `check_rehost_needed` reads as "consumed, rebind" — so a
+    /// shell that deletes it sees listening come back within a second.
     pub fn stop_hosting(&mut self) {
         self.is_hosting = false;
         self.rehost_failures = 0;
@@ -514,6 +541,8 @@ impl ChatManager {
     /// Rename a conversation (marks the title custom so `Connected` keeps it).
     pub fn rename_chat(&mut self, chat_id: Uuid, new_title: String) -> Result<()> {
         // Truncate by chars so multi-byte titles never split.
+        // The safety-code prompt names a host-side conversation by its session.
+        let chat_id = self.resolve_display_chat_id(chat_id);
         let title: String = new_title.trim().chars().take(50).collect();
         if title.is_empty() {
             bail!("A conversation name cannot be empty");
@@ -691,6 +720,17 @@ impl ChatManager {
     /// placeholder, so removing only the chat left the socket open).
     pub fn delete_chat(&mut self, chat_id: Uuid) {
         tracing::info!(chat_id = %chat_id, "Deleting chat");
+        // A listener's placeholder is not a conversation: deleting it means
+        // "stop listening". Removing only the placeholder left `is_hosting`
+        // set, and auto-rehost reopened the port within a second.
+        if self
+            .chats
+            .get(&chat_id)
+            .is_some_and(|c| c.is_host_placeholder)
+        {
+            self.stop_hosting();
+            return;
+        }
         let session_id = self.session_for_chat(chat_id);
         // Callers may name either end (the TUI's rejection passes the session
         // id), so incoming conversations served by that session go too.

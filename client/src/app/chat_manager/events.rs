@@ -90,6 +90,19 @@ impl ChatManager {
             return;
         }
 
+        // A saved contact holding exactly this key names the conversation
+        // (unless the user named it), so "Alice" is not shown as an address or
+        // a key prefix. Display only: whether to trust it is decided below.
+        let contact_name = self.contact_name_for_fingerprint(fingerprint);
+        if let Some(name) = &contact_name {
+            if let Some(chat) = self.chats.get_mut(&chat_id) {
+                if !chat.title_is_custom {
+                    chat.title = name.clone();
+                }
+            }
+        }
+        let peer_name = contact_name.as_deref().unwrap_or(peer_name);
+
         let Some(stored) = self.chats.get(&chat_id).map(|c| c.peer_fingerprint.clone()) else {
             tracing::error!("TOFU check failed: Chat {} not found", chat_id);
             return;
@@ -426,7 +439,45 @@ impl ChatManager {
 
             SessionEvent::Disconnected => {
                 tracing::warn!("Session {} disconnected", chat_id);
-                self.add_toast(ToastLevel::Warning, "Connection lost".to_string());
+                // A dial that never reached anyone: no key, nothing written,
+                // no name, no contact. It is a failed attempt, not a
+                // conversation — kept, every typo'd address stayed in the
+                // list (above the real conversations) as an empty "127.0.0.1:…".
+                let failed_dial = self.chats.get(&chat_id).is_some_and(|c| {
+                    // `dial_address` marks a conversation this app started by
+                    // dialling an address (`connect_to_host`).
+                    c.dial_address.is_some()
+                        && !c.is_host_placeholder
+                        && c.peer_fingerprint.is_none()
+                        && c.messages.is_empty()
+                        && !c.title_is_custom
+                }) && !self.contact_to_chat.values().any(|v| *v == chat_id);
+                let is_listener = self
+                    .chats
+                    .get(&chat_id)
+                    .is_some_and(|c| c.is_host_placeholder);
+                if !failed_dial && !is_listener {
+                    let display = self.chat_for_session(chat_id);
+                    let name = self
+                        .chats
+                        .get(&display)
+                        .map(|c| c.title.clone())
+                        .unwrap_or_default();
+                    self.add_toast(
+                        ToastLevel::Warning,
+                        if name.is_empty() {
+                            "Connection lost".to_string()
+                        } else {
+                            format!("{} disconnected", name)
+                        },
+                    );
+                }
+                // What left this device without a receipt may never have
+                // arrived — a peer that was still deciding whether to trust
+                // us drops it, and so does a dying socket. Put those texts back
+                // in the queue so they go again with the next session instead
+                // of reading "sent" forever.
+                self.requeue_unacknowledged_texts(chat_id);
                 self.fail_pending_file_sends(chat_id, "connection lost");
                 // Fail receives before dropping `chat_id_mapping`, which is how a
                 // host-side session id resolves to the transfer's conversation.
@@ -457,6 +508,11 @@ impl ChatManager {
                 for incoming in abandoned {
                     tracing::info!(%incoming, "Dropped an incoming conversation that was never verified");
                     self.chats.remove(&incoming);
+                }
+
+                if failed_dial {
+                    tracing::info!(%chat_id, "Dropped a dial that never connected");
+                    self.chats.remove(&chat_id);
                 }
 
                 // A dead listener's placeholder would make `check_rehost_needed`
@@ -816,6 +872,48 @@ impl ChatManager {
     }
 
     /// The peer's delivery receipt for the frame we sent as `acked_seq`.
+    /// Texts sent on `session_id` that the peer never acknowledged go back to
+    /// waiting for that peer's key (see [`Self::send_or_queue`]), so the next
+    /// session with the same key sends them again. Called as the session
+    /// ends, before its bookkeeping is dropped. A peer that received a text
+    /// but whose receipt was lost in the crash may see it twice; that is the
+    /// lesser failure next to a message that silently never arrives.
+    pub(super) fn requeue_unacknowledged_texts(&mut self, session_id: Uuid) {
+        let mut unacked: Vec<(Uuid, Uuid)> = self
+            .pending_text_sends
+            .get(&session_id)
+            .map(|q| q.iter().copied().collect())
+            .unwrap_or_default();
+        unacked.extend(
+            self.awaiting_ack
+                .iter()
+                .filter(|((sid, _), _)| *sid == session_id)
+                .map(|(_, v)| *v),
+        );
+        for (chat_id, message_id) in unacked {
+            let Some(chat) = self.chats.get_mut(&chat_id) else {
+                continue;
+            };
+            let Some(key) = chat.peer_fingerprint.clone() else {
+                continue;
+            };
+            // Only for a peer known to send receipts: an app old enough to
+            // predate them acknowledges nothing, and every message to it
+            // would be sent again on each reconnect.
+            if !chat.messages.iter().any(|m| m.delivered) {
+                continue;
+            }
+            if let Some(m) = chat.messages.iter_mut().find(|m| m.id == message_id) {
+                if !m.delivered
+                    && m.queued_for.is_none()
+                    && matches!(m.content, MessageContent::Text { .. })
+                {
+                    m.queued_for = Some(key);
+                }
+            }
+        }
+    }
+
     fn mark_delivered(&mut self, session_id: Uuid, acked_seq: u64) {
         let Some((chat_id, message_id)) = self.awaiting_ack.remove(&(session_id, acked_seq)) else {
             tracing::debug!(

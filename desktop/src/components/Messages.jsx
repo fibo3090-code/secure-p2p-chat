@@ -45,7 +45,7 @@ function LinkifiedText({ text }) {
   );
 }
 
-function ChatMenu({ contact, onVerify, onRename, onDelete, onInfo }) {
+function ChatMenu({ contact, onVerify, onRename, onDelete, onInfo, onDisconnect, onSaveContact, onBlock }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
@@ -76,7 +76,16 @@ function ChatMenu({ contact, onVerify, onRename, onDelete, onInfo }) {
             {!isPlaceholder && (
               <button role="menuitem" onClick={item(onRename)}><Icon name="edit" size={15} /> {t("Rename")}</button>
             )}
+            {!isPlaceholder && contact.trust === "verified" && !contact.isContact && onSaveContact && (
+              <button role="menuitem" onClick={item(onSaveContact)}><Icon name="user" size={15} /> {t("Save to contacts")}</button>
+            )}
+            {!isPlaceholder && contact.state === "connected" && onDisconnect && (
+              <button role="menuitem" onClick={item(onDisconnect)}><Icon name="x" size={15} /> {t("Disconnect")}</button>
+            )}
             <hr className="pop-sep" />
+            {!isPlaceholder && contact.trust === "verified" && !contact.blocked && onBlock && (
+              <button role="menuitem" className="is-danger" onClick={item(onBlock)}><Icon name="ban" size={15} /> {t("Block")}</button>
+            )}
             <button role="menuitem" className="is-danger" onClick={item(onDelete)}>
               <Icon name="trash" size={15} /> {isPlaceholder ? t("Stop listening") : t("Delete conversation")}
             </button>
@@ -611,7 +620,7 @@ function trimPreviews(map) {
   return Object.fromEntries(keep.map((k) => [k, map[k]]));
 }
 
-export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSendFile, draft, setDraft, onSend, onSendQueued, onDiscardQueued, transfers, onAcceptTransfer, onDeclineTransfer, onCancelTransfer, isFirstRun, onStart, reconnectContact, onReconnect, gateClosed, waiting, onJump }) {
+export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisconnect, onSaveContact, onBlock, onSendFile, draft, setDraft, onSend, onSendQueued, onDiscardQueued, transfers, onAcceptTransfer, onDeclineTransfer, onCancelTransfer, isFirstRun, onStart, reconnectContact, onReconnect, gateClosed, waiting, onJump }) {
   const { t, tn, tj } = useT();
   const scrollRef = useRef(null);
   const [shown, setShown] = useState(MSG_WINDOW);
@@ -854,7 +863,8 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSend
             </div>
           </div>
         </div>
-        <ChatMenu contact={contact} onVerify={onVerify} onRename={onRename} onDelete={onDelete} onInfo={onInfo} />
+        <ChatMenu contact={contact} onVerify={onVerify} onRename={onRename} onDelete={onDelete} onInfo={onInfo}
+          onDisconnect={onDisconnect} onSaveContact={onSaveContact} onBlock={onBlock} />
       </header>
 
       {/* A log: a screen reader announces arrivals in the open conversation,

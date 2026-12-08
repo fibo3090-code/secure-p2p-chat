@@ -1017,6 +1017,18 @@ where
 /// How long a handshaken peer waits for the user to compare the SAS.
 const FINGERPRINT_CONFIRM_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
+/// Whether a read failed because the other end went away (closed, reset,
+/// aborted) rather than because something is wrong.
+fn is_peer_hangup(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::UnexpectedEof
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::BrokenPipe
+    )
+}
+
 /// Send an event the session cannot continue without the app hearing.
 fn emit(to_app_tx: &mpsc::UnboundedSender<SessionEvent>, event: SessionEvent) -> Result<()> {
     to_app_tx
@@ -1618,6 +1630,13 @@ where
                     Received::Continue => continue,
                     Received::Stop => break,
                 }
+            }
+            LoopEvent::Frame(Err(e)) if is_peer_hangup(&e) => {
+                // The peer closed the app or the conversation: an ordinary end,
+                // reported as `Disconnected` below and not as an error ("early
+                // eof" on screen for someone quitting normally).
+                tracing::info!("Peer closed the connection: {}", e);
+                break;
             }
             LoopEvent::Frame(Err(e)) => {
                 let err_msg = format!("Network receive error: {}", e);

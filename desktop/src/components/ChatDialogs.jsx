@@ -51,6 +51,22 @@ export function ConfirmDelete({ target, onClose, onConfirm }) {
   );
 }
 
+export function ConfirmBlock({ target, onClose, onConfirm }) {
+  const { t, tj } = useT();
+  if (!target) return null;
+  return (
+    <Modal open onClose={onClose} width={400} title={t("Block this person")} icon="ban">
+      <div className="creator-pane">
+        <p className="creator-lead">{tj("Block {name}? Their connection is closed now and every later attempt is refused without asking you. The conversation and its history stay. You can unblock them from Contacts.", { name: <strong>{target.name}</strong> })}</p>
+        <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+          <Button variant="ghost" onClick={onClose}>{t("Cancel")}</Button>
+          <Button variant="danger" icon="ban" onClick={() => onConfirm(target)}>{t("Block")}</Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 const STATE_WORDS = { connected: N_("Connected"), hosting: N_("Listening for a peer"), offline: N_("Offline"), connecting: N_("Connecting…") };
 
 const TRANSPORT_LABEL = {
