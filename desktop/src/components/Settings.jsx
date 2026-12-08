@@ -437,7 +437,7 @@ export function Settings({ identity, theme, setTheme, onIdentityChanged, textSiz
           <div className="set-themes">
             {THEMES.map((th) => (
               <button key={th.id} className={cx("set-theme", theme === th.id && "is-active")} onClick={() => setTheme(th.id)}>
-                <span className="set-theme-dot" style={{ background: th.swatch }} />
+                <span className="set-theme-dot" style={{ background: `linear-gradient(135deg, ${th.bg} 50%, ${th.swatch} 50%)` }} />
                 {t(th.label)}
                 {theme === th.id && <Icon name="check" size={15} />}
               </button>

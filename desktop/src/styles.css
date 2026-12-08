@@ -3,6 +3,6 @@
 /* Ported P2PEM design system (tokens, theming, components). */
 @import "./fonts.css";
 @import "./app-system.css";
-/* Extra themes (midnight / forest / rose) + local polish. */
+/* Extra themes + the shared finish, then local polish. */
 @import "./themes.css";
 @import "./polish.css";

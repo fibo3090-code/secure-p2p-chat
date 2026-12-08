@@ -623,7 +623,11 @@ export default {
   "Largest": "Très grand",
   "Slate": "Ardoise",
   "Midnight": "Minuit",
-  "Forest": "Forêt",
-  "Rosé": "Rosé",
+  "Fjord": "Fjord",
+  "Abyss": "Abysse",
+  "Mocha": "Moka",
   "Daylight": "Jour",
+  "Paper": "Papier",
+  "Lilac": "Lilas",
+  "Mint": "Menthe",
 };

@@ -17,7 +17,7 @@ import { Toasts } from "./components/Toasts.jsx";
 import { HistoryBanner } from "./components/HistoryBanner.jsx";
 import { RenameDialog, ConfirmDelete, InfoDialog } from "./components/ChatDialogs.jsx";
 import { toast } from "./lib/toast.js";
-import { loadTheme, saveTheme } from "./lib/themes.js";
+import { loadTheme, saveTheme, themeScheme } from "./lib/themes.js";
 import { loadTextSize, saveTextSize, applyTextSize } from "./lib/textSize.js";
 import { I18nProvider, useT } from "./i18n/I18n.jsx";
 import { t as tr } from "./i18n/index.js";
@@ -111,6 +111,7 @@ function AppShell() {
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
+    document.documentElement.setAttribute("data-scheme", themeScheme(theme));
     document.documentElement.setAttribute("data-density", "regular");
   }, [theme]);
 
