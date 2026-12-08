@@ -3,7 +3,8 @@
 // The conversation list and the chat pane — the two surfaces where a UI bug
 // costs the user a message. Three rules are load-bearing enough to be pinned
 // here: a composer with no session must refuse the keystroke rather than eat a
-// paragraph, a second concurrent file send must be impossible, and opening a
+// paragraph — unless the peer is verified, when what is written waits on this
+// device and says so, a second concurrent file send must be impossible, and opening a
 // peer's executable must become a question rather than an execution.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -125,10 +126,10 @@ describe("ChatPane composer", () => {
     onStart: () => {},
   };
 
-  it("replaces the composer with an explanation when there is no session", () => {
-    render(<ChatPane {...base} contact={contactFixture({ state: "offline", messages: [] })} />);
-    // A send that cannot be delivered must never look like it worked: the
-    // backend errors, and offline there is no message box to type into at all.
+  it("replaces the composer with an explanation when there is nobody to write to yet", () => {
+    render(<ChatPane {...base} contact={contactFixture({ state: "offline", trust: "unverified", messages: [] })} />);
+    // A send that cannot be delivered must never look like it worked: with no
+    // verified peer the backend errors, so there is no message box at all.
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.getByRole("status").textContent).toMatch(/is offline/);
     // With no saved contact behind it, there is nothing to redial — so no
@@ -154,6 +155,48 @@ describe("ChatPane composer", () => {
       reconnectContact={{ id: "k1", reachable: true, trust: "verified" }} onReconnect={onReconnect} />);
     await userEvent.click(screen.getByRole("button", { name: /Reconnect/ }));
     expect(onReconnect).toHaveBeenCalledWith(contact);
+  });
+
+  it("keeps the composer for an offline verified peer and says the message will wait", async () => {
+    const onSend = vi.fn();
+    render(<ChatPane {...base} draft="see you" onSend={onSend}
+      contact={contactFixture({ state: "offline", messages: [] })}
+      reconnectContact={{ id: "k1", reachable: true, trust: "verified" }} onReconnect={() => {}} />);
+    expect(screen.getByRole("status").textContent).toMatch(/waits here and is sent when you reconnect/);
+    // Reconnect is still offered beside it.
+    expect(screen.getByRole("button", { name: /Reconnect/ })).toBeTruthy();
+    const box = screen.getByRole("textbox", { name: /sent when they're back online/ });
+    await userEvent.click(box);
+    await userEvent.keyboard("{Enter}");
+    expect(onSend).toHaveBeenCalledTimes(1);
+    // A file streams over a live session; it is not something to hold.
+    expect(screen.getByRole("button", { name: "Not connected" }).disabled).toBe(true);
+  });
+
+  it("marks a waiting message and lets it be deleted before it leaves", async () => {
+    const onDiscardQueued = vi.fn();
+    const m = { id: "q1", from: "me", text: "later", t: "10:00", ts: "2026-01-01T10:00:00Z", queued: "waiting" };
+    render(<ChatPane {...base} onDiscardQueued={onDiscardQueued}
+      contact={contactFixture({ state: "offline", messages: [m] })} />);
+    expect(screen.getByText("Waiting to send")).toBeTruthy();
+    expect(screen.getByText(/sent when Alice is back online/)).toBeTruthy();
+    // Waiting goes out by itself: no Send button to press.
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /Delete this unsent message/ }));
+    expect(onDiscardQueued).toHaveBeenCalledWith(m);
+  });
+
+  it("holds a message written to a key that has since changed until it is sent on purpose", async () => {
+    const onSendQueued = vi.fn();
+    const m = { id: "q2", from: "me", text: "old key", t: "10:00", ts: "2026-01-01T10:00:00Z", queued: "held" };
+    const { rerender } = render(<ChatPane {...base} onSendQueued={onSendQueued}
+      contact={contactFixture({ state: "offline", messages: [m] })} />);
+    expect(screen.getByText(/safety key changed after you wrote this/)).toBeTruthy();
+    const send = () => within(screen.getByRole("log")).getByRole("button", { name: "Send" });
+    expect(send().disabled).toBe(true);
+    rerender(<ChatPane {...base} onSendQueued={onSendQueued} contact={contactFixture({ messages: [m] })} />);
+    await userEvent.click(send());
+    expect(onSendQueued).toHaveBeenCalledWith(m);
   });
 
   it("sends on Enter when connected, and not on Shift+Enter", async () => {

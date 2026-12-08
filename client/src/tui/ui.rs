@@ -553,6 +553,7 @@ mod tests {
                 },
                 timestamp: chrono::Utc::now(),
                 delivered: false,
+                queued_for: None,
             },
         );
         app.tick();

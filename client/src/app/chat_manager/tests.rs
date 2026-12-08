@@ -2497,6 +2497,7 @@ fn disconnecting_keeps_the_conversation_and_its_history() {
             },
             timestamp: chrono::Utc::now(),
             delivered: false,
+            queued_for: None,
         });
     let _rx = wire_session_for_test(&mut mgr, chat);
     assert!(mgr.is_connected(&chat));
@@ -3381,4 +3382,224 @@ async fn redial_needs_a_dialled_address_and_respects_a_block() {
     let err = mgr.redial(chat, key).await.unwrap_err();
     assert!(err.to_string().contains("blocked"), "{err}");
     assert!(!mgr.is_connected(&chat));
+}
+
+// ── Writing to an offline peer ──────────────────────────────────────────────
+
+const PEER_KEY: &str = "aa11";
+
+/// A conversation with a verified peer and no session: the peer is offline.
+fn offline_verified_chat(mgr: &mut ChatManager) -> Uuid {
+    let id = Uuid::new_v4();
+    mgr.create_local_chat_for_test(id, "Offline".into());
+    mgr.chats.get_mut(&id).unwrap().peer_fingerprint = Some(PEER_KEY.into());
+    id
+}
+
+/// The texts on a session's control lane, in wire order.
+fn wire_texts(rx: &mut mpsc::UnboundedReceiver<ProtocolMessage>) -> Vec<String> {
+    let mut out = Vec::new();
+    while let Ok(frame) = rx.try_recv() {
+        if let ProtocolMessage::Text { text, .. } = frame {
+            out.push(text);
+        }
+    }
+    out
+}
+
+fn queued_count(mgr: &ChatManager, chat: Uuid) -> usize {
+    mgr.chats[&chat]
+        .messages
+        .iter()
+        .filter(|m| m.is_queued())
+        .count()
+}
+
+#[test]
+fn a_message_to_an_offline_peer_is_queued_and_sent_in_order_once_they_are_verified() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+
+    assert_eq!(
+        mgr.send_or_queue(chat, "first".into()).unwrap(),
+        SendOutcome::Queued
+    );
+    assert_eq!(
+        mgr.send_or_queue(chat, "second".into()).unwrap(),
+        SendOutcome::Queued
+    );
+    assert_eq!(texts(&mgr, chat), ["first", "second"]);
+    assert!(mgr.chats[&chat]
+        .messages
+        .iter()
+        .all(|m| m.from_me && m.queued_for.as_deref() == Some(PEER_KEY) && !m.delivered));
+
+    // The peer is back: a session attaches, but nothing leaves before the
+    // key is accepted — a message written now joins the queue behind them.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    assert_eq!(
+        mgr.send_or_queue(chat, "third".into()).unwrap(),
+        SendOutcome::Queued
+    );
+    assert!(wire_texts(&mut rx).is_empty(), "nothing before Ready");
+
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    assert_eq!(wire_texts(&mut rx), ["first", "second", "third"]);
+    assert_eq!(queued_count(&mgr, chat), 0);
+
+    // Sent through the ordinary path, so the receipt still lands.
+    let first = mgr.chats[&chat].messages[0].id;
+    mgr.handle_session_event(chat, SessionEvent::TextSendComplete { seq: 11 });
+    frame(
+        &mut mgr,
+        chat,
+        ProtocolMessage::Ack {
+            acked_seq: 11,
+            seq: 1,
+        },
+    );
+    let m = &mgr.chats[&chat].messages[0];
+    assert_eq!(m.id, first);
+    assert!(m.delivered);
+
+    // Live now: the next one goes straight out.
+    assert_eq!(
+        mgr.send_or_queue(chat, "live".into()).unwrap(),
+        SendOutcome::Sent
+    );
+    assert_eq!(wire_texts(&mut rx), ["live"]);
+}
+
+#[test]
+fn a_conversation_that_never_had_a_verified_peer_still_refuses() {
+    let (mut mgr, chat) = manager_with_chat("Fresh");
+    let err = mgr.send_or_queue(chat, "hello".into()).unwrap_err();
+    assert!(err.to_string().contains("Not connected"), "{err}");
+    assert!(mgr.chats[&chat].messages.is_empty(), "nothing kept");
+    assert!(mgr.send_or_queue(chat, "   ".into()).is_err());
+}
+
+#[test]
+fn queued_messages_are_held_when_the_peer_comes_back_with_another_key() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    mgr.send_or_queue(chat, "for the old key".into()).unwrap();
+    let id = mgr.chats[&chat].messages[0].id;
+
+    // The user accepted a changed key for this conversation.
+    mgr.chats.get_mut(&chat).unwrap().peer_fingerprint = Some("bb22".into());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+
+    assert!(
+        wire_texts(&mut rx).is_empty(),
+        "never sent to a key it was not written to"
+    );
+    assert_eq!(queued_count(&mgr, chat), 1);
+    assert!(mgr
+        .toasts
+        .iter()
+        .any(|t| t.message.contains("safety key changed")));
+
+    // Only an explicit send releases it.
+    mgr.send_queued_message(chat, id).unwrap();
+    assert_eq!(wire_texts(&mut rx), ["for the old key"]);
+    assert_eq!(queued_count(&mgr, chat), 0);
+    assert!(mgr.send_queued_message(chat, id).is_err(), "already sent");
+}
+
+#[test]
+fn send_queued_message_needs_a_verified_session() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    mgr.send_or_queue(chat, "wait".into()).unwrap();
+    let id = mgr.chats[&chat].messages[0].id;
+    assert!(mgr.send_queued_message(chat, id).is_err());
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    assert!(
+        mgr.send_queued_message(chat, id).is_err(),
+        "a session still waiting on its safety code is not ready"
+    );
+    assert!(wire_texts(&mut rx).is_empty());
+    assert_eq!(queued_count(&mgr, chat), 1);
+}
+
+#[test]
+fn a_waiting_message_can_be_deleted_but_a_sent_one_cannot() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    frame(&mut mgr, chat, text(1, "from them"));
+    mgr.chats.get_mut(&chat).unwrap().mark_read();
+    mgr.send_or_queue(chat, "oops".into()).unwrap();
+    mgr.send_or_queue(chat, "keep".into()).unwrap();
+    let oops = mgr.chats[&chat].messages[1].id;
+    let theirs = mgr.chats[&chat].messages[0].id;
+
+    mgr.discard_queued_message(chat, oops).unwrap();
+    assert_eq!(texts(&mgr, chat), ["from them", "keep"]);
+    assert_eq!(mgr.chats[&chat].unread_count(), 0, "read mark unchanged");
+    assert!(mgr.discard_queued_message(chat, oops).is_err());
+    assert!(
+        mgr.discard_queued_message(chat, theirs).is_err(),
+        "only a message still waiting can be deleted"
+    );
+}
+
+#[test]
+fn queued_messages_are_bounded_per_conversation() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    for i in 0..MAX_QUEUED_MESSAGES_PER_CHAT {
+        mgr.send_or_queue(chat, format!("m{i}")).unwrap();
+    }
+    assert!(mgr.send_or_queue(chat, "one too many".into()).is_err());
+    assert_eq!(queued_count(&mgr, chat), MAX_QUEUED_MESSAGES_PER_CHAT);
+}
+
+#[test]
+fn queued_text_is_bounded_in_bytes_per_conversation() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    let big = "x".repeat(MAX_QUEUED_BYTES_PER_CHAT / 2);
+    mgr.send_or_queue(chat, big.clone()).unwrap();
+    mgr.send_or_queue(chat, big).unwrap();
+    let err = mgr.send_or_queue(chat, "y".into()).unwrap_err();
+    assert!(err.to_string().contains("Too much"), "{err}");
+    assert_eq!(queued_count(&mgr, chat), 2);
+}
+
+#[test]
+fn a_blocked_peer_gets_nothing_queued() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    let contact = contact_with("Blocked", PEER_KEY, TrustState::Blocked);
+    mgr.contacts.insert(contact.id, contact);
+    assert!(mgr.send_or_queue(chat, "hi".into()).is_err());
+    assert!(mgr.chats[&chat].messages.is_empty());
+}
+
+#[test]
+fn queued_state_survives_a_history_round_trip_and_old_history_loads_unqueued() {
+    let m = Message::queued(
+        Uuid::new_v4(),
+        MessageContent::Text {
+            text: "later".into(),
+        },
+        PEER_KEY.into(),
+    );
+    let json = serde_json::to_string(&m).unwrap();
+    let back: Message = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.queued_for.as_deref(), Some(PEER_KEY));
+
+    // History written before the field existed.
+    let old = r#"{"id":"00000000-0000-0000-0000-000000000001","from_me":true,
+        "content":{"type":"text","text":"hi"},"timestamp":"2025-01-01T00:00:00Z","delivered":true}"#;
+    let old: Message = serde_json::from_str(old).unwrap();
+    assert!(!old.is_queued());
+    // And a sent message does not write the field at all.
+    assert!(!serde_json::to_string(&old).unwrap().contains("queued_for"));
 }

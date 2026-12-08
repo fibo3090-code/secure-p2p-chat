@@ -144,6 +144,15 @@ pub struct Message {
     /// `false` for old peers and old history).
     #[serde(default)]
     pub delivered: bool,
+    /// Set while a message written with the peer offline waits to be sent:
+    /// the fingerprint of the peer it was written to (sent messages only).
+    /// It is part of the conversation — persisted with the history, shown as
+    /// "waiting" — and is sent, in order, once a session is ready whose
+    /// verified key is **this** one. A conversation whose key changed since
+    /// holds it until the user sends it explicitly: the words were meant for
+    /// the old key. `None` once sent, and for old history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_for: Option<String>,
 }
 
 impl Message {
@@ -155,7 +164,22 @@ impl Message {
             content,
             timestamp: Utc::now(),
             delivered: false,
+            queued_for: None,
         }
+    }
+
+    /// A message written while the peer (`fingerprint`) was offline, to be
+    /// sent when a session to that same key is ready.
+    pub fn queued(id: Uuid, content: MessageContent, fingerprint: String) -> Self {
+        Self {
+            queued_for: Some(fingerprint),
+            ..Self::sent(id, content)
+        }
+    }
+
+    /// Written offline and not sent yet.
+    pub fn is_queued(&self) -> bool {
+        self.queued_for.is_some()
     }
 
     /// A message the peer sent, stamped with when it was written.
@@ -166,6 +190,7 @@ impl Message {
             content,
             timestamp,
             delivered: false,
+            queued_for: None,
         }
     }
 }

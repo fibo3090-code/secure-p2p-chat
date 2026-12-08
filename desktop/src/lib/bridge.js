@@ -157,7 +157,13 @@ const realApi = {
   // Window focus + open conversation, so the backend can tell a background
   // message from one the user is reading. Single-word params by convention.
   setPresence: (focused, chat) => invoke("set_presence", { focused, chat: chat || null }),
+  // Resolves to { queued }: `true` when the peer is offline and the message
+  // waits in the conversation, to be sent when they are back.
   sendMessage: (id, text) => invoke("send_message", { id, text }),
+  // A waiting message: send it now (one held because the peer's key changed
+  // is never sent without this), or delete it before it leaves.
+  sendQueued: (id, message) => invoke("send_queued", { id, message }),
+  discardQueued: (id, message) => invoke("discard_queued", { id, message }),
   sendFile: (id) => invoke("send_file", { id }),
   // File cards: open with the default app (reveal=false) or show in folder.
   // Only (chat id, message id) cross the bridge — never filesystem paths.
@@ -388,7 +394,28 @@ function makeMock() {
     getConversation: async (id) => chats[id],
     markRead: async (id) => { if (chats[id]) readMarks[id] = chats[id].messages.length; },
     setPresence: async () => {},
-    sendMessage: async (id, text) => { chats[id].messages.push({ id: "x" + Math.random(), from_me: true, content: { type: "text", text }, timestamp: new Date().toISOString() }); },
+    // Mirrors `send_or_queue`: live → sent; offline with a verified peer →
+    // kept in the conversation, waiting; never verified → refused.
+    sendMessage: async (id, text) => {
+      const c = chats[id];
+      const queued = !connected[id];
+      if (queued && !c.peer_fingerprint) throw new Error("Not connected yet — wait for the connection before sending.");
+      c.messages.push({ id: "x" + Math.random(), from_me: true, content: { type: "text", text }, timestamp: new Date().toISOString(),
+        ...(queued ? { queued_for: c.peer_fingerprint } : {}) });
+      return { queued };
+    },
+    sendQueued: async (id, message) => {
+      if (!connected[id]) throw new Error("Not connected — the message will be sent when they reconnect.");
+      const m = chats[id]?.messages.find((x) => x.id === message && x.queued_for);
+      if (!m) throw new Error("That message is not waiting to be sent.");
+      delete m.queued_for;
+    },
+    discardQueued: async (id, message) => {
+      const c = chats[id];
+      const i = c ? c.messages.findIndex((x) => x.id === message && x.queued_for) : -1;
+      if (i < 0) throw new Error("That message is not waiting to be sent.");
+      c.messages.splice(i, 1);
+    },
     sendFile: async (id) => { chats[id].messages.push({ id: "x" + Math.random(), from_me: true, content: { type: "file", filename: "example.pdf", size: 248000, path: "/mock/example.pdf" }, timestamp: new Date().toISOString() }); },
     // Mirrors the real gate: a file *received from a peer* whose extension means
     // the OS would run it is refused until `confirm` is passed. Always answering
@@ -453,6 +480,8 @@ function makeMock() {
     redial: async (id) => {
       if (!chats[id]?.dial_address) throw new Error("This conversation has no address to dial — send them your invite link instead");
       connected[id] = true;
+      // What the real Ready does: send what was written to this same key.
+      for (const m of chats[id].messages) if (m.queued_for && m.queued_for === chats[id].peer_fingerprint) delete m.queued_for;
     },
     partyJoin: async (address, username, password, fingerprint = null) => {
       if (!fingerprint) return { status: "verify", fingerprint: "aa".repeat(32), sas: "123456 🎃🎈🎁" };
@@ -649,6 +678,14 @@ export function summaryToConv(s) {
   };
 }
 
+// A sent message that has not left this device: "waiting" goes out on its own
+// when the peer is back; "held" was written to a key this conversation no
+// longer trusts (the peer's key changed since), so only the user can send it.
+export function queuedState(m, chat) {
+  if (!m.from_me || !m.queued_for) return null;
+  return m.queued_for === chat.peer_fingerprint ? "waiting" : "held";
+}
+
 export function chatToContact(chat, connected) {
   if (!chat) return null;
   const transport = normalizeTransport(chat.transport);
@@ -671,7 +708,8 @@ export function chatToContact(chat, connected) {
         // never recorded (old history) renders as a plain card.
         return { kind: "file", id: m.id, ts: m.timestamp, from: m.from_me ? "me" : "them", name: c.filename, size: human(c.size), progress: 100, t: fmtTime(m.timestamp), hasPath: !!c.path, path: c.path ? String(c.path) : "", dir: folderOf(c.path), delivered: !!m.delivered };
       }
-      return { id: m.id, ts: m.timestamp, from: m.from_me ? "me" : "them", text: msgText(c), t: fmtTime(m.timestamp), delivered: !!m.delivered };
+      return { id: m.id, ts: m.timestamp, from: m.from_me ? "me" : "them", text: msgText(c), t: fmtTime(m.timestamp), delivered: !!m.delivered,
+        queued: queuedState(m, chat) };
     }),
   };
 }

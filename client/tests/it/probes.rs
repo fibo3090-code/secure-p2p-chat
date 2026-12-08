@@ -41,6 +41,7 @@ fn chat_with(messages: usize) -> Chat {
             },
             timestamp: chrono::Utc::now(),
             delivered: false,
+            queued_for: None,
         });
     }
     chat

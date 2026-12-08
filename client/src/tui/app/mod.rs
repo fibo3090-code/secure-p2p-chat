@@ -2449,6 +2449,7 @@ mod tests {
                 content: messenger_core::types::MessageContent::Text { text: "hi".into() },
                 timestamp: chrono::Utc::now(),
                 delivered: false,
+                queued_for: None,
             },
         );
 
@@ -2955,6 +2956,7 @@ mod tests {
             },
             timestamp: chrono::Utc::now(),
             delivered: true,
+            queued_for: None,
         });
         app.chat_manager
             .set_connection_password(Some("hunter2-connection-secret".into()));
@@ -3762,6 +3764,7 @@ mod tests {
                 content: crate::types::MessageContent::Text { text: "hi".into() },
                 timestamp: chrono::Utc::now(),
                 delivered: false,
+                queued_for: None,
             });
         }
         app.update_unread();

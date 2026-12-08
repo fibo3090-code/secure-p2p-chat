@@ -352,6 +352,8 @@ impl ChatManager {
         for id in &ids {
             if let Some(c) = self.get_chat(*id) {
                 let delivered = c.messages.iter().filter(|m| m.delivered).count() as u64;
+                // Sending a queued message changes no count either.
+                let queued = c.messages.iter().filter(|m| m.is_queued()).count() as u64;
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 // The title itself, not its length, so a rename is noticed.
                 c.title.hash(&mut h);
@@ -360,6 +362,7 @@ impl ChatManager {
                     .wrapping_mul(1_000_003)
                     .wrapping_add(c.messages.len() as u64)
                     .wrapping_add(delivered.wrapping_mul(65_537))
+                    .wrapping_add(queued.wrapping_mul(257))
                     .wrapping_add((c.read_count as u64).wrapping_mul(31))
                     .wrapping_add(h.finish());
             }

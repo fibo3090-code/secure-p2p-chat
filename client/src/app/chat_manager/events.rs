@@ -375,6 +375,10 @@ impl ChatManager {
             SessionEvent::Ready => {
                 tracing::info!("Session {} is ready", chat_id);
                 self.add_toast(ToastLevel::Success, "Connection established!".to_string());
+                self.ready_sessions.insert(chat_id);
+                // Only now: the peer's key has been accepted, so what was
+                // written offline goes to the person it was written to.
+                self.flush_queued_messages(chat_id);
             }
 
             SessionEvent::MessageReceived(frame) => self.handle_peer_frame(chat_id, frame),

@@ -252,22 +252,75 @@ pub(crate) async fn get_conversation(
     Ok(value)
 }
 
+/// What became of a message the composer sent.
+#[derive(Serialize)]
+pub(crate) struct SendResult {
+    /// The peer is offline (or not verified yet): the message is in the
+    /// conversation, marked waiting, and goes out when they are back.
+    queued: bool,
+}
+
+/// Send a text, or queue it while the peer is offline
+/// (`ChatManager::send_or_queue`). Still an error for a conversation that
+/// never had a verified peer — there is nobody to hold it for — so the
+/// composer keeps the text instead of clearing it.
 #[tauri::command]
 pub(crate) async fn send_message(
     id: String,
     text: String,
     state: tauri::State<'_, Bridge>,
-) -> Result<(), String> {
+) -> Result<SendResult, String> {
     ensure_ready(&state)?;
     let uuid = parse_id(&id)?;
+    let outcome = state
+        .manager
+        .lock()
+        .await
+        .send_or_queue(uuid, text)
+        .map_err(|e| e.to_string())?;
+    // No save: per-message saves are quadratic. The poll loop writes within
+    // `HISTORY_SAVE_MIN_INTERVAL` and window close flushes.
+    Ok(SendResult {
+        queued: outcome == SendOutcome::Queued,
+    })
+}
+
+/// Send one waiting message now — for a message held because the peer's key
+/// changed after it was written, which is never sent without being asked.
+#[tauri::command]
+pub(crate) async fn send_queued(
+    id: String,
+    message: String,
+    state: tauri::State<'_, Bridge>,
+) -> Result<(), String> {
+    ensure_ready(&state)?;
+    let chat_id = parse_id(&id)?;
+    let message_id = parse_id(&message)?;
     state
         .manager
         .lock()
         .await
-        .send_message(uuid, text)
+        .send_queued_message(chat_id, message_id)
+        .map_err(|e| e.to_string())
+}
+
+/// Delete a message that is still waiting to be sent.
+#[tauri::command]
+pub(crate) async fn discard_queued(
+    id: String,
+    message: String,
+    state: tauri::State<'_, Bridge>,
+) -> Result<(), String> {
+    ensure_ready(&state)?;
+    let chat_id = parse_id(&id)?;
+    let message_id = parse_id(&message)?;
+    state
+        .manager
+        .lock()
+        .await
+        .discard_queued_message(chat_id, message_id)
         .map_err(|e| e.to_string())?;
-    // No save: per-message saves are quadratic. The poll loop writes within
-    // `HISTORY_SAVE_MIN_INTERVAL` and window close flushes.
+    persist_history(&state.manager, &state.history_path, &state.saved_sig).await;
     Ok(())
 }
 
