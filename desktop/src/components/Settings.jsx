@@ -8,6 +8,7 @@ import { THEMES } from "../lib/themes.js";
 import { TEXT_SIZES } from "../lib/textSize.js";
 import { api, friendlyError } from "../lib/bridge.js";
 import { toast } from "../lib/toast.js";
+import { RelaysSection } from "./Relays.jsx";
 
 // Section index for a long settings page. The subtitle used to list the
 // sections as plain monospace text — a navigation bar pretending to be prose.
@@ -16,6 +17,7 @@ const SECTIONS = [
   ["set-privacy", "Privacy", "lock"],
   ["set-hosting", "Hosting", "radio"],
   ["set-files", "Files", "folder"],
+  ["set-relays", "Relays", "server"],
   ["set-appearance", "Appearance", "palette"],
   ["set-support", "Support", "info"],
   ["set-about", "How it works", "shieldCheck"],
@@ -210,7 +212,7 @@ function DeleteAllDialog({ open, onClose }) {
   );
 }
 
-export function Settings({ identity, theme, setTheme, onIdentityChanged, textSize = "default", setTextSize = () => {} }) {
+export function Settings({ identity, theme, setTheme, onIdentityChanged, textSize = "default", setTextSize = () => {}, onPairRelay }) {
   const [s, setS] = useState(null);
   const [portDraft, setPortDraft] = useState("");
   const [nameDraft, setNameDraft] = useState(identity?.name || "");
@@ -416,6 +418,8 @@ export function Settings({ identity, theme, setTheme, onIdentityChanged, textSiz
             </section>
           </>
         )}
+
+        <RelaysSection onPair={onPairRelay} />
 
         <section className="set-block" id="set-appearance" aria-labelledby="set-appearance-h">
           <h2 className="set-h" id="set-appearance-h">Appearance</h2>

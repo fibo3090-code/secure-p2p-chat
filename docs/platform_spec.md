@@ -155,8 +155,9 @@ survived only as the protocol and code name.
 Identity/keys/local vault fold into **settings** rather than being a headline tab.
 Advanced surfaces sit behind an "advanced" affordance.
 
-As shipped, the desktop rail reads **Chats · Communities · Relays · Contacts ·
-Settings** — "Party" survived only as the protocol/code name (`core::party`,
+As shipped, the desktop rail reads **Chats · Communities · Contacts · Settings**
+(Relays moved into Settings: an invite link carries the relay route, so most
+people never need the page) — "Party" survived only as the protocol/code name (`core::party`,
 `party_*` commands), and Contacts earned a rail slot of its own. This document
 keeps saying "Party" for the protocol and server; the user-facing word is
 "Communities".

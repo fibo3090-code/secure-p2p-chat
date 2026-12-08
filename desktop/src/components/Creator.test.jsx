@@ -44,9 +44,61 @@ afterEach(clearToasts);
 const open = (props = {}) =>
   render(<Creator open onClose={() => {}} initialMode="connect" {...props} />);
 
-// The mode tab is "Dial" and the action is "Connect", so the action can be
+// The mode tab is "Dial an address" and the action is "Connect", so the action can be
 // looked up across the whole dialog (it lives in the footer, not the pane).
 const inPane = () => within(screen.getByRole("dialog"));
+
+describe("Creator — invite links first", () => {
+  it("opens on the invite view, with nothing technical in sight", async () => {
+    installApi({ myInviteLink: "chat-p2p://invite/abc", myAddresses: { hosting: true, local: "x", external: null } });
+    render(<Creator open onClose={() => {}} />);
+    expect(await screen.findByText("chat-p2p://invite/abc")).toBeTruthy();
+    expect(screen.getByPlaceholderText(/chat-p2p:\/\/invite/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Add & connect/ })).toBeTruthy();
+    // Addresses, ports, hosting and relays wait behind Advanced.
+    expect(screen.queryByLabelText("Their address")).toBeNull();
+    expect(screen.queryByRole("radio", { name: /Via relay/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Start hosting/ })).toBeNull();
+  });
+
+  it("reaches dial, host and relay through Advanced, and comes back", async () => {
+    installApi({ listDiscoveredPeers: { enabled: false, peers: [] }, myAddresses: { hosting: true, local: "x", external: null } });
+    render(<Creator open onClose={() => {}} />);
+    await userEvent.click(screen.getByRole("button", { name: /Advanced/ }));
+    expect(screen.getByLabelText("Their address")).toBeTruthy();
+    expect(screen.getByRole("radio", { name: /Via relay/ })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /Host/ }));
+    expect(screen.getByRole("button", { name: /Start hosting/ })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /Back to invite links/ }));
+    expect(screen.getByRole("button", { name: /Add & connect/ })).toBeTruthy();
+    expect(screen.queryByLabelText("Their address")).toBeNull();
+  });
+
+  it("warns that the link is dead while nothing is listening, and starts listening", async () => {
+    // auto_host_on_startup is off by default, so a freshly shared link points
+    // at a closed port; the peer's dial would fail with no hint why.
+    let n = 0;
+    const api = installApi({
+      myInviteLink: vi.fn(async () => `chat-p2p://invite/v${++n}`),
+      myAddresses: { hosting: false, local: null, external: null },
+      getSettings: { listen_port: 4242 },
+    });
+    render(<Creator open onClose={() => {}} />);
+    expect(await screen.findByText(/only works while this device is listening/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /Start listening/ }));
+    expect(api.startHost).toHaveBeenCalledWith(4242, "");
+    expect(await screen.findByText(/Listening\. Keep P2PEM open/)).toBeTruthy();
+    // The link is fetched again: it names the port actually listening.
+    expect(await screen.findByText("chat-p2p://invite/v2")).toBeTruthy();
+  });
+
+  it("says nothing alarming when already listening", async () => {
+    installApi({ myAddresses: { hosting: true, local: "192.168.1.9:12345", external: null } });
+    render(<Creator open onClose={() => {}} />);
+    expect(await screen.findByText(/Listening\. Keep P2PEM open/)).toBeTruthy();
+    expect(screen.queryByText(/only works while/)).toBeNull();
+  });
+});
 
 describe("Creator — dialling a peer", () => {
   it("refuses an empty address", async () => {

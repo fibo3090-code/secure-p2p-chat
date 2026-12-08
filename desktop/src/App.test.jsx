@@ -187,7 +187,8 @@ describe("App — navigation", () => {
     expect(await screen.findByRole("navigation", { name: "Settings sections" })).toBeTruthy();
     expect(screen.getByRole("navigation", { name: "Primary" })).toBeTruthy();
 
-    await userEvent.click(screen.getByRole("button", { name: "Relays" }));
+    // Relays is a Settings section now, not a rail destination.
+    expect(screen.queryByRole("button", { name: "Relays" })).toBeNull();
     expect(await screen.findByText(/blind broker/)).toBeTruthy();
   });
 });

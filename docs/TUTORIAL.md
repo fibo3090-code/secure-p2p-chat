@@ -68,8 +68,8 @@ Recommended for a first test on the same Wi-Fi or home network.
 
 Desktop app:
 
-1. Host clicks **New connection** and chooses host mode.
-2. Connector clicks **New connection** and chooses connect mode.
+1. Host clicks **New connection**, then **Advanced** › **Host**.
+2. Connector clicks **New connection**, then **Advanced** › **Dial an address**.
 3. Connector enters the host address, for example `192.168.1.40:12345`.
 
 TUI path:
@@ -83,9 +83,12 @@ TUI path:
 
 Recommended when you want to avoid manually copying the fingerprint, public key, and address fields.
 
-1. Host generates an invite link from Contacts.
+This is the default in the desktop app: **New connection** opens on it.
+
+1. Host clicks **New connection** and copies their link (or gets it from Contacts).
+   If the dialog says the link only works while listening, click **Start listening**.
 2. Host sends that link through some other channel.
-3. Connector pastes it into the Invite Link flow.
+3. Connector clicks **New connection**, pastes it, and clicks **Add & connect**.
 
 Current UI flows generate signed invite links. Legacy unsigned invites may still import for compatibility, but they should not be preferred.
 
@@ -99,7 +102,8 @@ Use this when direct TCP is inconvenient across the internet or through NAT.
 cargo run --release -- --relay-server --port 23456
 ```
 
-2. Host a chat through the relay.
+2. Host a chat through the relay (desktop: **New connection** › **Advanced** ›
+   **Host** › **Via relay**, or **Settings** › **Relays**).
 3. Share the generated relay invite or token with the other peer.
 4. The other peer connects through the same relay.
 

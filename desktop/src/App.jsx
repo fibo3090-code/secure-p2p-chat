@@ -12,7 +12,6 @@ import { Verify } from "./components/Verify.jsx";
 import { Contacts } from "./components/Contacts.jsx";
 import { Settings } from "./components/Settings.jsx";
 import { Parties } from "./components/Parties.jsx";
-import { Relays } from "./components/Relays.jsx";
 import { Toasts } from "./components/Toasts.jsx";
 import { HistoryBanner } from "./components/HistoryBanner.jsx";
 import { RenameDialog, ConfirmDelete, InfoDialog } from "./components/ChatDialogs.jsx";
@@ -89,7 +88,7 @@ export default function App() {
   const [textSize, setTextSizeState] = useState(loadTextSize());
   const setTextSize = useCallback((id) => { setTextSizeState(id); saveTextSize(id); }, []);
   useEffect(() => { applyTextSize(textSize); }, [textSize]);
-  const openCreator = useCallback((mode = "connect", relay = false) => {
+  const openCreator = useCallback((mode = "invite", relay = false) => {
     setCreatorMode(mode);
     setCreatorRelay(relay);
     setCreatorOpen(true);
@@ -415,7 +414,6 @@ export default function App() {
               badge={convs.reduce((n, c) => n + (c.unread || 0), 0)} />
             <RailBtn icon="users" label="Communities" active={nav === "parties"} onClick={() => setNav("parties")}
               badge={partyUnread} />
-            <RailBtn icon="server" label="Relays" active={nav === "relays"} onClick={() => setNav("relays")} />
             <RailBtn icon="user" label="Contacts" active={nav === "contacts"} onClick={() => setNav("contacts")} />
             <RailBtn icon="settings" label="Settings" active={nav === "settings"} onClick={() => setNav("settings")} />
           </div>
@@ -508,10 +506,10 @@ export default function App() {
         )}
         {nav === "settings" && (
           <main className="col-full" id="main-content" tabIndex={-1}><Settings identity={auth} theme={theme} setTheme={setTheme} onIdentityChanged={refreshAuth}
-            textSize={textSize} setTextSize={setTextSize} /></main>
+            textSize={textSize} setTextSize={setTextSize}
+            onPairRelay={(mode) => openCreator(mode, true)} /></main>
         )}
         {nav === "parties" && <main className="col-full" id="main-content" tabIndex={-1}><Parties /></main>}
-        {nav === "relays" && <main className="col-full" id="main-content" tabIndex={-1}><Relays onPair={(mode) => openCreator(mode, true)} /></main>}
       </div>
 
       <Creator open={creatorOpen} initialMode={creatorMode} initialRelay={creatorRelay} onClose={() => setCreatorOpen(false)} />

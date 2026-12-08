@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 //
-// The relay pane. It explains relays and points pairing at New connection; it is
+// The Relays section of Settings (it used to be its own rail destination). It
+// explains relays and points pairing at New connection; it is
 // deliberately honest that saved relays and live routes are not tracked, so one
 // of these tests pins that rather than letting a future change fabricate data.
 
@@ -8,7 +9,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { Relays } from "./Relays.jsx";
+import { RelaysSection as Relays } from "./Relays.jsx";
 import { subscribe, dismiss } from "../lib/toast.js";
 
 // Read the toast store without mounting <Toasts/>.
@@ -22,7 +23,7 @@ function clearToasts() { toasts().forEach((t) => dismiss(t.id)); }
 beforeEach(() => { clearToasts(); });
 afterEach(clearToasts);
 
-describe("Relays", () => {
+describe("Settings › Relays", () => {
   it("says what a relay is and is not", () => {
     render(<Relays />);
     expect(screen.getByText(/forwards bytes only/)).toBeTruthy();

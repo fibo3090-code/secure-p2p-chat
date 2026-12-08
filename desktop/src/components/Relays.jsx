@@ -1,10 +1,9 @@
-// Relays surface. A relay is a blind byte-broker that pairs two peers when neither
+// Relays settings section. A relay is a blind byte-broker that pairs two peers when neither
 // can dial the other; a relayed conversation is still an end-to-end-encrypted,
 // fingerprint-verified DM. Only actions the backend backs are offered; saved
 // relays and live routes do not exist yet, so they show as explicit empty states.
 import { useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
-import { Button, Page } from "./ui.jsx";
 import { toast } from "../lib/toast.js";
 
 // The crate that provides `--relay-server` (client/src/main.rs); users paste this.
@@ -31,45 +30,48 @@ function Copyable({ value }) {
   );
 }
 
-// Pairing through a relay lives in New connection ("Via relay"), next to
-// every other way of starting a conversation; this page explains what a relay
-// is and how to run one, and sends you there. Two forms doing the same job in
-// two places was a choice the user should never have had to make.
-export function Relays({ onPair }) {
+// Relays are a Settings section, not a top-level destination: most people
+// never need one (an invite link carries the route), and a rail button for
+// them made the app look like it needed infrastructure before it could chat.
+// Pairing itself lives in New connection › Advanced › "Via relay"; this section
+// explains what a relay is, sends you there, and says how to run your own.
+export function RelaysSection({ onPair }) {
   return (
-    <Page title="Relays"
-      sub="Reach someone when neither of you can accept a direct connection — no port forwarding needed.">
-      <div className="callout is-ok">
-        <Icon name="lock" size={16} />
-        <p>
-          A relay is a blind broker: it forwards bytes only. Your conversation stays
-          end-to-end encrypted and fingerprint-verified, and the relay never sees
-          what you say.
-        </p>
+    <section className="set-block" id="set-relays" aria-labelledby="set-relays-h">
+      <h2 className="set-h" id="set-relays-h">Relays</h2>
+      <p className="set-note">
+        A relay lets you reach someone when neither of you can accept a direct
+        connection, with no port forwarding. It is a blind broker: it forwards bytes
+        only. Your conversation stays end-to-end encrypted and fingerprint-verified,
+        and the relay never sees what you say (it does see both IP addresses).
+      </p>
+      <div className="set-row">
+        <span className="set-row-txt">
+          <span className="set-row-label">Talk through a relay</span>
+          <span className="set-row-hint">
+            One of you opens a session on a relay and shares the token it gives; the
+            other connects with that token.
+          </span>
+        </span>
+        <span className="set-row-actions">
+          <button className="set-change" onClick={() => onPair && onPair("connect")}>
+            <Icon name="satellite" size={14} /> Connect with a token
+          </button>
+          <button className="set-change" onClick={() => onPair && onPair("host")}>
+            <Icon name="radio" size={14} /> Open a relay session
+          </button>
+        </span>
       </div>
-
-      <section className="card">
-        <h2 className="card-title">Talk through a relay</h2>
-        <p className="card-lead">
-          One of you opens a session on a relay and shares the token it gives; the other
-          connects with that token. Both happen in New connection, with “Via relay” selected.
-        </p>
-        <div className="card-actions is-start">
-          <Button icon="satellite" onClick={() => onPair && onPair("connect")}>Connect with a token</Button>
-          <Button variant="ghost" icon="radio" onClick={() => onPair && onPair("host")}>Open a relay session</Button>
-        </div>
-      </section>
-
       {/* A build command is for people running infrastructure, not for
           someone who installed the app: it waits behind a disclosure. */}
-      <details className="card card-details">
-        <summary className="card-title">Advanced: run your own relay</summary>
+      <details className="card card-details set-relay-own">
+        <summary className="card-title">Run your own relay</summary>
         <p className="card-lead">
           Host one on a machine you both can reach — a small VPS or a box on your network.
           It stores nothing. From a checkout of the source:
         </p>
         <Copyable value={LOCAL_RELAY_CMD} />
       </details>
-    </Page>
+    </section>
   );
 }
