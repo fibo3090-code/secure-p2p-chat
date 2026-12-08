@@ -152,6 +152,23 @@ describe("Creator — my invite link", () => {
       vi.useRealTimers();
     }
   });
+
+  it("is fetched again when the tab is re-entered after the external address arrived", async () => {
+    let external = null;
+    const api = installApi({
+      myAddresses: vi.fn(async () => ({ hosting: true, local: "192.168.1.9:12345", external })),
+      myInviteLink: vi.fn(async () => (external ? "chat-p2p://invite/with-external" : "chat-p2p://invite/lan-only")),
+      listDiscoveredPeers: { enabled: false, peers: [] },
+    });
+    const user = userEvent.setup();
+    render(<Creator open onClose={() => {}} initialMode="invite" />);
+    expect(await screen.findByText("chat-p2p://invite/lan-only")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Dial" }));
+    external = "203.0.113.7:12345";
+    await user.click(screen.getByRole("button", { name: "Invite link" }));
+    expect(await screen.findByText("chat-p2p://invite/with-external")).toBeTruthy();
+    expect(api.myInviteLink).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("Creator — hosting", () => {

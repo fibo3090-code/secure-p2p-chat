@@ -111,7 +111,11 @@ export function Creator({ open, onClose, initialMode, initialRelay = false }) {
       if (!live) return;
       setInviteListening(r?.hosting !== false);
       const ext = r?.external || null;
-      if (inviteExternal.current !== undefined && ext !== inviteExternal.current) {
+      // The first check after entering the tab cannot tell whether the link
+      // on screen predates the external address (it may have been fetched on
+      // an earlier visit), so an external address then fetches it again too.
+      const changed = inviteExternal.current === undefined ? ext !== null : ext !== inviteExternal.current;
+      if (changed) {
         api.myInviteLink().then((l) => { if (live) setMyLink(l); }).catch(() => {});
       }
       inviteExternal.current = ext;
