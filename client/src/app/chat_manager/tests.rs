@@ -3907,6 +3907,19 @@ fn a_peer_name_is_cleaned_and_never_beats_a_contact_name() {
     );
 }
 
+/// A new name the peer announces is saved even when a contact's name keeps
+/// the title unchanged: the autosavers only write when the signature moves.
+#[test]
+fn a_new_peer_name_changes_the_persisted_signature() {
+    let (mut mgr, chat) = manager_with_chat("Maman");
+    mgr.chats.get_mut(&chat).unwrap().peer_fingerprint = Some("ab".repeat(32));
+    mgr.add_contact("Maman".into(), None, Some("ab".repeat(32)), None);
+    let before = mgr.persisted_signature();
+    mgr.handle_session_event(chat, profile("Mallory", 1));
+    assert_eq!(mgr.get_chat(chat).unwrap().title, "Maman");
+    assert_ne!(mgr.persisted_signature(), before);
+}
+
 /// A reconnect labels the conversation with the name the peer gave last time,
 /// not with the address it came from.
 #[test]

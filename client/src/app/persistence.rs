@@ -358,6 +358,9 @@ impl ChatManager {
                 // The title itself, not its length, so a rename is noticed.
                 c.title.hash(&mut h);
                 c.peer_fingerprint.hash(&mut h);
+                // A peer's announced name can change while a contact's name
+                // keeps the title: it must still be saved.
+                c.peer_name.hash(&mut h);
                 sig = sig
                     .wrapping_mul(1_000_003)
                     .wrapping_add(c.messages.len() as u64)
