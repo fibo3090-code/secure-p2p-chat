@@ -129,10 +129,21 @@ pub(crate) async fn set_locked(
         let pk = lock_or_recover(&state.identity)
             .private_key()
             .map_err(|e| e.to_string())?;
-        let enable_mdns = {
+        // The listener closed by the lock is released by aborting its task,
+        // which happens asynchronously: an unlock that follows quickly can
+        // find the port still held for a moment. Retry briefly on that alone.
+        let mut attempt = 0;
+        let enable_mdns = loop {
             let mut mgr = state.manager.lock().await;
-            mgr.start_host(port, pk).await.map_err(|e| e.to_string())?;
-            mgr.config.enable_mdns
+            match mgr.start_host(port, pk.clone()).await {
+                Ok(_) => break mgr.config.enable_mdns,
+                Err(e) if attempt < 20 && is_port_busy(&e.to_string()) => {
+                    drop(mgr);
+                    attempt += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                Err(e) => return Err(e.to_string()),
+            }
         };
         if enable_mdns {
             let name = lock_or_recover(&state.identity).name.clone();
@@ -299,4 +310,10 @@ pub(crate) fn pending_fingerprint(state: tauri::State<'_, Bridge>) -> Option<ser
     lock_or_recover(&state.pending_fp)
         .as_ref()
         .map(fingerprint_prompt_json)
+}
+
+/// Whether a bind error means the port is still taken (Unix "in use", Windows
+/// os error 10048).
+fn is_port_busy(error: &str) -> bool {
+    error.contains("in use") || error.contains("os error 10048")
 }
