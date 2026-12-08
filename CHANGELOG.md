@@ -11,16 +11,6 @@ predate tagged releases.
 
 ## [Unreleased]
 
-### Added
-
-- **Your contacts see your name.** The name you picked travels to the person
-  you connect with once you have both accepted the safety code, and their
-  conversation shows it instead of an address or "Peer 8de3…". Renaming
-  yourself updates it on their side straight away. A name you gave the
-  conversation, or a saved contact's name, still wins. Someone on 1.18.0 or
-  older connects as before and keeps their old label (new `Profile` frame,
-  ignored by older versions; no protocol version change).
-
 ## [1.18.0] - 2026-12-08
 
 > **Hosts that use a connection password: update them first.** The client now
@@ -57,6 +47,13 @@ predate tagged releases.
 - **The desktop app is available in French.** Choose the language in Settings
   → Appearance, or on the unlock screen; the default follows the system
   language.
+- **Your contacts see your name.** The name you picked travels to the person
+  you connect with once you have both accepted the safety code, and their
+  conversation shows it instead of an address or "Peer 8de3…". Renaming
+  yourself updates it on their side straight away. A name you gave the
+  conversation, or a saved contact's name, still wins. Someone on 1.17.0 or
+  older connects as before and keeps their old label (new `Profile` frame,
+  ignored by older versions; no protocol version change).
 
 ### Changed
 
@@ -188,6 +185,9 @@ predate tagged releases.
 
 ### Fixed
 
+- The invite link in New connection now includes your public address once
+  the router has reported it (up to about 15 seconds after you start
+  listening). A link copied before then carried only your local address.
 - A message written to someone who then refused the safety code no longer
   reads "sent" forever. On first contact no receipt had been seen from that
   peer yet, so the earlier fix did not apply; a session that ends without a
