@@ -220,11 +220,18 @@ pub(crate) async fn set_display_name(
 ) -> Result<AuthStatus, String> {
     ensure_ready(&state)?;
     let _auth = AUTH_OP.lock().await;
-    {
+    let announced = {
         let mut id = lock_or_recover(&state.identity);
         id.set_name(&name).map_err(|e| e.to_string())?;
         id.save(&state.identity_path).map_err(|e| e.to_string())?;
-    }
+        id.announced_name().map(str::to_string)
+    };
+    // Connected peers see the new name now, not at the next connection.
+    state
+        .manager
+        .lock()
+        .await
+        .set_my_display_name(announced.as_deref());
     Ok(auth_status(state))
 }
 

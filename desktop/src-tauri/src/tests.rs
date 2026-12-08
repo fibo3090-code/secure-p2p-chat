@@ -2719,6 +2719,31 @@ fn two_desktop_apps_connect_verify_and_exchange_a_message() {
     });
 }
 
+/// The name each user picked is what the other side's conversation list shows,
+/// and a rename through `set_display_name` reaches a peer already connected.
+#[test]
+fn each_desktop_app_shows_the_name_the_other_picked() {
+    let (host, client, host_chat, client_chat) = connected_pair();
+    let title = |h: &Harness, id: &str| -> String {
+        h.ipc("list_conversations", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == id)
+            .map(|c| c["title"].as_str().unwrap_or_default().to_string())
+            .unwrap_or_default()
+    };
+    host.ipc_binds("set_display_name", json!({ "name": "Alice" }))
+        .expect("host names itself");
+    client
+        .ipc_binds("set_display_name", json!({ "name": "Bob" }))
+        .expect("client names itself");
+    tick_both(&host, &client, "names shown", |h, c| {
+        title(h, &host_chat) == "Bob" && title(c, &client_chat) == "Alice"
+    });
+}
+
 /// The whole offline path through the commands the webview calls: the peer
 /// drops, the user keeps writing (`send_message` answers `queued`, the message
 /// is in the conversation marked waiting), Reconnect dials them back, and the
