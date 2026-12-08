@@ -358,7 +358,9 @@ describe("Parties — managing a community", () => {
       partySaved: [], partyHistory: [],
     });
     render(<Parties />);
-    expect((await screen.findAllByText(/incorrect server password/))).toHaveLength(1);
+    // Once, and in words: the raw server reason is not shown.
+    expect((await screen.findAllByText(/Join rejected: the server password is wrong\.$/))).toHaveLength(1);
+    expect(screen.queryByText(/incorrect server password/)).toBeNull();
     expect(screen.queryByText("join required")).toBeNull();
     expect(screen.queryByLabelText("New channel name")).toBeNull();
     expect(screen.queryByText("Key pinned")).toBeNull();

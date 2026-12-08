@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
 import { cx, Avatar, Button, Input, PasswordInput, Page } from "./ui.jsx";
 import { api, onBridge, fmtTime, friendlyError } from "../lib/bridge.js";
-import { localizeBackend } from "../lib/backendText.js";
+import { localizeBackend, humanizeOsError } from "../lib/backendText.js";
 import { toast } from "../lib/toast.js";
 import { SafetyGrid } from "./SafetyGrid.jsx";
 import { markRead, computeUnread, pruneTo } from "../lib/partyUnread.js";
@@ -782,7 +782,7 @@ export function Parties() {
             <span>
               {server.status === "rejected"
                 ? (server.status_detail
-                  ? t("Join rejected: {reason}.", { reason: server.status_detail })
+                  ? t("Join rejected: {reason}.", { reason: humanizeOsError(server.status_detail).replace(/\.$/, "") })
                   : t("Join rejected."))
                 : server.reconnecting
                   ? t("Connection to this community was lost. Reconnecting…")

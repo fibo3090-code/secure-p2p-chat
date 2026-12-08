@@ -152,6 +152,10 @@ pub struct PartyServerConn {
     /// Without it a server restart left every member "Disconnected" until each
     /// one typed the password again.
     rejoin_password: Option<String>,
+    /// Whether `rejoin_password` can be sent again. Not after a refusal, and
+    /// not when it was the one-time owner claim token: the server consumed it,
+    /// so the owner has to type the community password next time.
+    rejoin_known: bool,
     /// Automatic reconnection after a drop (see [`PartyManager::due_reconnects`]).
     reconnect: ReconnectState,
 }
@@ -165,6 +169,15 @@ struct ReconnectState {
     next_at: Option<std::time::Instant>,
     /// A dial is running; do not start another.
     in_flight: bool,
+}
+
+/// The server's one-time owner claim token is 32 lowercase hex characters
+/// (`new_owner_claim_token`). Joining with it works once.
+fn looks_like_claim_token(password: &str) -> bool {
+    password.len() == 32
+        && password
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Reconnect delays: quick at first (a server restart takes seconds), then
@@ -213,6 +226,7 @@ impl PartyServerConn {
             pending_downloads: HashMap::new(),
             chunked_downloads: HashMap::new(),
             rejoin_password: None,
+            rejoin_known: false,
             reconnect: ReconnectState::default(),
         }
     }
@@ -235,6 +249,7 @@ impl PartyServerConn {
         fail_pending_downloads(self, "connection closed");
         if was_live
             && self.member_id.is_some()
+            && self.rejoin_known
             && self.reconnect.next_at.is_none()
             && !self.reconnect.in_flight
         {
@@ -531,6 +546,7 @@ impl PartyManager {
             incoming_rx,
         );
         conn.rejoin_password = password.clone();
+        conn.rejoin_known = true;
         conn.send(PartyRequest::Join {
             username: username.to_string(),
             password,
@@ -586,7 +602,10 @@ impl PartyManager {
         let Some(conn) = self.servers.get_mut(&server_id) else {
             return false;
         };
-        if conn.status != PartyStatus::Disconnected || conn.member_id.is_none() {
+        if conn.status != PartyStatus::Disconnected
+            || conn.member_id.is_none()
+            || !conn.rejoin_known
+        {
             return false;
         }
         if !conn.reconnect.in_flight {
@@ -641,6 +660,7 @@ impl PartyManager {
             thread.retain(|e| e.seq != 0);
         }
         conn.rejoin_password = old.rejoin_password.clone();
+        conn.rejoin_known = old.rejoin_known;
         conn.send(PartyRequest::Join {
             username: old.username,
             password: old.rejoin_password,
@@ -1068,6 +1088,7 @@ impl PartyManager {
             pending_downloads: HashMap::new(),
             chunked_downloads: HashMap::new(),
             rejoin_password: None,
+            rejoin_known: false,
             reconnect: ReconnectState::default(),
         };
         let id = Uuid::new_v4();
@@ -1179,12 +1200,21 @@ fn apply(conn: &mut PartyServerConn, resp: PartyResponse) {
             conn.server_name = server_name;
             conn.status = PartyStatus::Joined;
             conn.reconnect = ReconnectState::default();
+            if conn
+                .rejoin_password
+                .as_deref()
+                .is_some_and(looks_like_claim_token)
+            {
+                conn.rejoin_password = None;
+                conn.rejoin_known = false;
+            }
             seed_history(conn);
         }
         PartyResponse::JoinRejected { reason } => {
             conn.status = PartyStatus::Rejected(reason);
             conn.reconnect = ReconnectState::default();
             conn.rejoin_password = None;
+            conn.rejoin_known = false;
         }
         PartyResponse::Members(members) => {
             conn.members = members;
@@ -2025,6 +2055,7 @@ mod tests {
     fn a_joined_connection_that_drops_schedules_a_rejoin() {
         let (mut fx, _) = Fx::joined();
         fx.conn_mut().status = PartyStatus::Joined;
+        fx.conn_mut().rejoin_known = true;
         fx.tx.send(Incoming::Disconnected).unwrap();
         fx.mgr.poll_events();
         assert!(fx.conn().reconnect_pending());
@@ -2045,6 +2076,26 @@ mod tests {
         assert!(fx.mgr.due_reconnects(std::time::Instant::now()).is_empty());
         let much_later = std::time::Instant::now() + std::time::Duration::from_secs(120);
         assert_eq!(fx.mgr.due_reconnects(much_later).len(), 1);
+    }
+
+    #[test]
+    fn an_owner_who_joined_with_the_claim_token_is_not_rejoined_with_it() {
+        let (mut fx, me) = Fx::joined();
+        fx.conn_mut().rejoin_password = Some("4c935a80f69c40959f371946984c38c4".into());
+        fx.conn_mut().rejoin_known = true;
+        fx.respond(PartyResponse::Joined {
+            member_id: me,
+            server_name: "Club".into(),
+            tier: TrustTier::Administered,
+        });
+        assert!(fx.conn().rejoin_password.is_none(), "the token is spent");
+        fx.tx.send(Incoming::Disconnected).unwrap();
+        fx.mgr.poll_events();
+        assert!(!fx.conn().reconnect_pending(), "it would only be refused");
+        assert!(
+            !fx.mgr.reconnect_now(fx.id),
+            "the UI asks for the password instead"
+        );
     }
 
     #[test]
@@ -2072,6 +2123,7 @@ mod tests {
     fn a_changed_server_key_stops_the_retries() {
         let (mut fx, _) = Fx::joined();
         fx.conn_mut().status = PartyStatus::Joined;
+        fx.conn_mut().rejoin_known = true;
         fx.tx.send(Incoming::Disconnected).unwrap();
         fx.mgr.poll_events();
         assert!(fx.mgr.reconnect_now(fx.id));

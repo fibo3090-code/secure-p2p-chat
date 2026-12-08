@@ -216,11 +216,20 @@ function keepInPlace(el, change) {
   change();
   const fix = () => {
     if (!el.isConnected) return;
-    const delta = el.getBoundingClientRect().top - before;
-    if (!delta) return;
     let p = el.parentElement;
     while (p && !(p.scrollHeight > p.clientHeight && /(auto|scroll)/.test(getComputedStyle(p).overflowY))) p = p.parentElement;
-    (p || document.scrollingElement || document.documentElement).scrollTop += delta;
+    const box = p || document.scrollingElement || document.documentElement;
+    // The text size is a CSS zoom on the document, and engines disagree on
+    // whether a rect and scrollTop are measured before or after it. Correct,
+    // measure again, and stop once it holds.
+    const zoom = parseFloat(document.documentElement.style.zoom) || 1;
+    for (let i = 0; i < 4; i++) {
+      const delta = el.getBoundingClientRect().top - before;
+      if (Math.abs(delta) < 2) break;
+      const prev = box.scrollTop;
+      box.scrollTop += delta / zoom;
+      if (box.scrollTop === prev) break;
+    }
   };
   // After React commits and the browser lays out the new size.
   requestAnimationFrame(() => requestAnimationFrame(fix));
