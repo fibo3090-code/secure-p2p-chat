@@ -44,6 +44,11 @@ pub struct Chat {
     /// a route, never trust: a redial still checks the peer's key.
     #[serde(default)]
     pub dial_address: Option<String>,
+    /// The display name the peer announced (`ProtocolMessage::Profile`),
+    /// already reduced by `util::clean_display_name`. Self-asserted: it names
+    /// the conversation when nothing better does, never decides trust.
+    #[serde(default)]
+    pub peer_name: Option<String>,
 }
 
 impl Chat {
@@ -68,6 +73,7 @@ impl Chat {
             read_count: 0,
             title_is_custom: false,
             dial_address: None,
+            peer_name: None,
         }
     }
 

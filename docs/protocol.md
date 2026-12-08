@@ -195,6 +195,8 @@ Runtime messages include:
 - `TypingStop`
 - `Rekey`
 - `Ack`
+- `Profile` (binary tag 14) — the sender's display name; see
+  [Display names](#display-names).
 
 ## Replay Protection
 
@@ -251,6 +253,27 @@ is replay-protected like every other frame. Peers that predate the variant
 drop the unknown tag; since replay validation only requires strictly
 increasing sequences (gaps are fine), interoperability is unaffected — the
 sender's messages simply never show as delivered.
+
+## Display names
+
+`Profile { name, seq }` (binary tag 14: `u64 seq`, then a `u32`-length-prefixed
+UTF-8 name of at most `MAX_PROFILE_NAME_BYTES` = 256 bytes, decoded strictly)
+carries the name the user picked for themselves. Each side sends it once its
+own user has accepted the peer's key (on `SessionEvent::Ready`), and again
+whenever the user renames themselves; a placeholder name a shell assigned
+before the user chose one (`User`, `TUI_User`) is never sent.
+
+The receiver reduces the name with `util::clean_display_name` (invisible and
+text-direction characters dropped, whitespace collapsed, at most 48
+characters) and stores it on the conversation as `peer_name`. It names the
+conversation unless the user renamed it or a saved contact holding that key
+has a name. It is **self-asserted and display only**: it never feeds a trust
+decision — the SAS and fingerprint do that.
+
+Like `Ack`, it shares the session sequence namespace, and a peer that
+predates it (1.18.0 and earlier) drops the unknown tag without ending the
+session, so no protocol version bump is needed: that peer simply keeps
+showing an address or a key prefix.
 
 ## Rekeying
 

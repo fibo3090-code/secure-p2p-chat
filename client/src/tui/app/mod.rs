@@ -213,6 +213,7 @@ impl TuiApp {
         // So the manager can recognise this device's own invite link and refuse
         // to add the user to their own contacts.
         chat_manager.set_my_fingerprint(identity.fingerprint.clone());
+        chat_manager.set_my_display_name(identity.announced_name());
 
         // A new identity exists only in memory until the first-run password
         // is set and `finish_password_update` writes it, which is also where

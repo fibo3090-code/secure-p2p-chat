@@ -4007,3 +4007,113 @@ fn a_signed_invite_for_a_verified_conversation_names_it_and_is_verified() {
     assert_eq!(mgr.chats[&chat].title, "127.0.0.1:12345");
     assert_eq!(mgr.contacts[&id].trust_state, TrustState::Unverified);
 }
+
+// ── Display names (`ProtocolMessage::Profile`) ─────────────────────────────
+
+fn profile(name: &str, seq: u64) -> SessionEvent {
+    SessionEvent::MessageReceived(ProtocolMessage::Profile {
+        name: name.to_string(),
+        seq,
+    })
+}
+
+/// Only a verified session hears our name, a rename reaches every one of
+/// them, and nothing goes out when there is no name to give.
+#[test]
+fn our_name_goes_out_on_ready_and_again_on_rename() {
+    let mut mgr = ChatManager::default();
+    let (chat, mut rx) = chat_with_session(&mut mgr, "Peer");
+    let sent = |rx: &mut mpsc::UnboundedReceiver<ProtocolMessage>| {
+        let mut names = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            if let ProtocolMessage::Profile { name, .. } = frame {
+                names.push(name);
+            }
+        }
+        names
+    };
+
+    // Not verified yet: a rename must not leak the name to a key nobody
+    // accepted.
+    mgr.set_my_display_name(Some("Zoë"));
+    assert!(sent(&mut rx).is_empty());
+
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    assert_eq!(sent(&mut rx), ["Zoë"]);
+
+    mgr.set_my_display_name(Some("  Zoë  "));
+    assert!(sent(&mut rx).is_empty(), "the same name is not re-sent");
+    mgr.set_my_display_name(Some("Zoé"));
+    assert_eq!(sent(&mut rx), ["Zoé"]);
+
+    // No name: the next session hears nothing.
+    mgr.set_my_display_name(None);
+    let (other, mut other_rx) = chat_with_session(&mut mgr, "Peer 2");
+    mgr.handle_session_event(other, SessionEvent::Ready);
+    assert!(sent(&mut other_rx).is_empty());
+}
+
+/// The peer's name is shown as the bytes spell it, and a saved contact's
+/// name — one the user chose or accepted — beats the one the peer chose.
+#[test]
+fn a_peer_name_is_cleaned_and_never_beats_a_contact_name() {
+    let (mut mgr, chat) = manager_with_chat("Peer ab12");
+    mgr.handle_session_event(chat, profile("ad\u{200B}min\u{202E}", 1));
+    assert_eq!(mgr.get_chat(chat).unwrap().title, "admin");
+    assert_eq!(
+        mgr.get_chat(chat).unwrap().peer_name.as_deref(),
+        Some("admin")
+    );
+
+    // Nothing printable: ignored, the last good name stays.
+    mgr.handle_session_event(chat, profile("\u{200B} \u{3164}", 2));
+    assert_eq!(mgr.get_chat(chat).unwrap().title, "admin");
+
+    let (mut mgr, chat) = manager_with_chat("Maman");
+    mgr.chats.get_mut(&chat).unwrap().peer_fingerprint = Some("ab".repeat(32));
+    mgr.add_contact("Maman".into(), None, Some("ab".repeat(32)), None);
+    mgr.handle_session_event(chat, profile("Mallory", 1));
+    assert_eq!(mgr.get_chat(chat).unwrap().title, "Maman");
+    assert_eq!(
+        mgr.get_chat(chat).unwrap().peer_name.as_deref(),
+        Some("Mallory")
+    );
+}
+
+/// A new name the peer announces is saved even when a contact's name keeps
+/// the title unchanged: the autosavers only write when the signature moves.
+#[test]
+fn a_new_peer_name_changes_the_persisted_signature() {
+    let (mut mgr, chat) = manager_with_chat("Maman");
+    mgr.chats.get_mut(&chat).unwrap().peer_fingerprint = Some("ab".repeat(32));
+    mgr.add_contact("Maman".into(), None, Some("ab".repeat(32)), None);
+    let before = mgr.persisted_signature();
+    mgr.handle_session_event(chat, profile("Mallory", 1));
+    assert_eq!(mgr.get_chat(chat).unwrap().title, "Maman");
+    assert_ne!(mgr.persisted_signature(), before);
+}
+
+/// A reconnect labels the conversation with the name the peer gave last time,
+/// not with the address it came from.
+#[test]
+fn a_reconnect_keeps_the_name_the_peer_gave() {
+    let (mut mgr, chat) = manager_with_chat("10.0.0.5:9000");
+    mgr.handle_session_event(chat, profile("Alice", 1));
+    connected(&mut mgr, chat, "10.0.0.5:9000");
+    assert_eq!(mgr.get_chat(chat).unwrap().title, "Alice");
+}
+
+/// History saved before names travelled loads, with no name.
+#[test]
+fn a_chat_saved_without_peer_name_loads() {
+    let old = serde_json::json!({
+        "id": Uuid::nil(),
+        "title": "Peer ab12",
+        "peer_fingerprint": null,
+        "participants": [],
+        "messages": [],
+        "created_at": "2026-01-01T00:00:00Z",
+    });
+    let chat: Chat = serde_json::from_value(old).expect("old chat loads");
+    assert_eq!(chat.peer_name, None);
+}

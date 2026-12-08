@@ -60,6 +60,10 @@ fn valid_frames() -> Vec<ProtocolMessage> {
             timestamp: 1,
             seq: 12,
         },
+        ProtocolMessage::Profile {
+            name: "Zoë".to_string(),
+            seq: 13,
+        },
     ]
 }
 
