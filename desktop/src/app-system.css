@@ -414,6 +414,21 @@ input,textarea{font-family:inherit;color:inherit}
 .is-mine .msg-meta{color:var(--mine-ink)}
 .msg-receipt{display:inline-flex}
 .msg-receipt.is-delivered{color:inherit}
+/* Written offline, not sent yet: the bubble is drawn as a draft of itself. */
+.msg-row.is-queued{flex-direction:column;align-items:flex-end}
+.msg-row.is-queued .msg-bubble{opacity:.72;background:transparent;color:var(--text);
+  border:1px dashed color-mix(in oklab,var(--accent) 55%,var(--border-2))}
+.msg-row.is-queued .msg-meta{color:var(--faint)}
+.msg-receipt.is-held{color:var(--warning)}
+.msg-queued{display:flex;align-items:center;gap:8px;margin-top:3px;max-width:min(560px,78%);
+  font-size:11.5px;color:var(--faint);text-align:right}
+.msg-queued.is-held{color:var(--warning)}
+.msg-queued-txt{min-width:0}
+.msg-queued-btn{flex:none;padding:1px 6px;border:none;border-radius:6px;background:transparent;
+  color:var(--accent-text);font:inherit;font-weight:600;cursor:pointer}
+.msg-queued-btn:hover:not(:disabled){background:var(--s3)}
+.msg-queued-btn:disabled{color:var(--faint);cursor:default}
+.composer.has-composer{padding-bottom:0}
 /* Community chat file chips (Parties). */
 .msg-file{display:inline-flex;align-items:center;gap:8px;padding:8px 11px;border-radius:var(--r-sm);
   background:var(--s3);border:1px solid var(--border);color:var(--text);cursor:pointer;

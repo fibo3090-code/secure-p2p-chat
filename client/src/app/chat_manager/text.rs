@@ -22,6 +22,20 @@ pub(super) const MAX_PARTIAL_TEXT_BYTES_PER_CHAT: usize = 32 * 1024 * 1024;
 /// The same, across every conversation.
 pub(super) const MAX_PARTIAL_TEXT_BYTES_TOTAL: usize = 64 * 1024 * 1024;
 
+/// Messages a conversation may hold for an offline peer. Generous for a person
+/// typing; a bound so a script driving the UI cannot grow the history without
+/// limit.
+pub const MAX_QUEUED_MESSAGES_PER_CHAT: usize = 500;
+
+/// What [`ChatManager::send_or_queue`] did with a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendOutcome {
+    /// Handed to the live session.
+    Sent,
+    /// Kept in the conversation, to be sent when the peer is back.
+    Queued,
+}
+
 /// Longest a large message may take to arrive, however steadily it trickles.
 pub(super) const INCOMING_TEXT_MAX_AGE: Duration = Duration::from_secs(600);
 
@@ -265,19 +279,42 @@ impl ChatManager {
             bail!("Not connected yet — wait for the connection before sending.");
         }
 
+        let message_id = Uuid::new_v4();
+        self.transmit_text(
+            actual_session_chat_id,
+            chat_id,
+            message_id,
+            &text,
+            crate::util::current_timestamp_millis(),
+        )?;
+        if let Some(chat) = self.chats.get_mut(&chat_id) {
+            chat.messages
+                .push(Message::sent(message_id, MessageContent::Text { text }));
+        }
+        Ok(())
+    }
+
+    /// Hand one text to `session_id`'s control lane and register it for its
+    /// delivery receipt. The message row itself is the caller's.
+    fn transmit_text(
+        &mut self,
+        session_id: Uuid,
+        chat_id: Uuid,
+        message_id: Uuid,
+        text: &str,
+        timestamp_millis: u64,
+    ) -> Result<()> {
         let session = self
             .sessions
-            .get(&actual_session_chat_id)
+            .get(&session_id)
             .ok_or_else(|| anyhow::anyhow!("Session should exist but was not found"))?;
-
         let chat = self
             .chats
             .get_mut(&chat_id)
             .ok_or_else(|| anyhow::anyhow!("Chat not found for sending message"))?;
 
-        let timestamp = crate::util::current_timestamp_millis();
-        let messages = Self::build_text_protocol_messages(&mut chat.send_seq, &text, timestamp)?;
-
+        let messages =
+            Self::build_text_protocol_messages(&mut chat.send_seq, text, timestamp_millis)?;
         for msg in messages {
             if let Err(e) = session.from_app_tx.send(msg) {
                 tracing::error!("Failed to send message to chat {}: {}", chat_id, e);
@@ -285,18 +322,186 @@ impl ChatManager {
             }
         }
 
-        let message_id = Uuid::new_v4();
-        chat.messages
-            .push(Message::sent(message_id, MessageContent::Text { text }));
-
         // Delivery receipt: TextSendComplete reports this message's wire seq
         // (frames drain FIFO per session); the peer's Ack for it marks delivery.
         self.pending_text_sends
-            .entry(actual_session_chat_id)
+            .entry(session_id)
             .or_default()
             .push_back((chat_id, message_id));
-
         Ok(())
+    }
+
+    /// Send now if the conversation's session is verified and running,
+    /// otherwise keep the message in the conversation as *queued* and send it
+    /// when the same peer is back ([`Self::flush_queued_messages`]).
+    ///
+    /// Queuing is only for a conversation with a verified peer: the message is
+    /// bound to that key, and a conversation that never had one has nobody to
+    /// hold it for (that is still an error, as [`Self::send_message`] says).
+    /// What the desktop composer calls — a peer going offline no longer takes
+    /// the user's ability to write with it.
+    pub fn send_or_queue(&mut self, chat_id: Uuid, text: String) -> Result<SendOutcome> {
+        if text.trim().is_empty() {
+            bail!("Nothing to send — the message is empty.");
+        }
+        let session = self.session_for_chat(chat_id);
+        if self.sessions.contains_key(&session) && self.ready_sessions.contains(&session) {
+            self.send_message(chat_id, text)?;
+            return Ok(SendOutcome::Sent);
+        }
+
+        let Some(chat) = self.chats.get(&chat_id) else {
+            bail!("Not connected: no such conversation.");
+        };
+        let Some(fingerprint) = chat.peer_fingerprint.clone() else {
+            bail!("Not connected yet — wait for the connection before sending.");
+        };
+        if self.is_fingerprint_blocked(&fingerprint) {
+            bail!("You blocked this contact. Unblock them to write to them.");
+        }
+        let waiting = chat.messages.iter().filter(|m| m.is_queued()).count();
+        if waiting >= MAX_QUEUED_MESSAGES_PER_CHAT {
+            bail!(
+                "{} messages are already waiting for this peer. Wait until they reconnect.",
+                waiting
+            );
+        }
+        // Refuse now what could never be sent later (the chunk ceiling), rather
+        // than keep a message that fails on every reconnect.
+        Self::build_text_protocol_messages(&mut 0, &text, 0)?;
+
+        let chat = self
+            .chats
+            .get_mut(&chat_id)
+            .ok_or_else(|| anyhow!("Chat not found for sending message"))?;
+        chat.messages.push(Message::queued(
+            Uuid::new_v4(),
+            MessageContent::Text { text },
+            fingerprint,
+        ));
+        Ok(SendOutcome::Queued)
+    }
+
+    /// Send, in the order they were written, the queued messages of the
+    /// conversation `session_id` serves — those written to the key this
+    /// session was verified with. Any written to a *different* key (the peer's
+    /// key changed and the user accepted the new one) stay queued until the
+    /// user sends them on purpose ([`Self::send_queued_message`]). Returns how
+    /// many were sent.
+    pub(super) fn flush_queued_messages(&mut self, session_id: Uuid) -> usize {
+        let chat_id = self.chat_for_session(session_id);
+        let Some(chat) = self.chats.get(&chat_id) else {
+            return 0;
+        };
+        let Some(key) = chat.peer_fingerprint.clone() else {
+            return 0;
+        };
+        let mut matching = Vec::new();
+        let mut held = 0usize;
+        for m in &chat.messages {
+            match (&m.queued_for, &m.content) {
+                (Some(fp), MessageContent::Text { text }) if *fp == key => {
+                    matching.push((m.id, text.clone(), m.timestamp));
+                }
+                (Some(_), _) => held += 1,
+                _ => {}
+            }
+        }
+
+        let mut sent = 0usize;
+        for (message_id, text, written_at) in matching {
+            let millis = u64::try_from(written_at.timestamp_millis()).unwrap_or(0);
+            if let Err(e) = self.transmit_text(session_id, chat_id, message_id, &text, millis) {
+                // The rest stay queued for the next session, in order.
+                tracing::warn!(%chat_id, "Stopped sending queued messages: {e}");
+                break;
+            }
+            self.mark_sent(chat_id, message_id);
+            sent += 1;
+        }
+
+        if sent > 0 {
+            self.add_toast(
+                ToastLevel::Success,
+                if sent == 1 {
+                    "Sent 1 message written while offline".to_string()
+                } else {
+                    format!("Sent {} messages written while offline", sent)
+                },
+            );
+        }
+        if held > 0 {
+            self.add_toast(
+                ToastLevel::Warning,
+                format!(
+                    "{} message{} written before this peer's safety key changed {} not sent. Open the conversation to send or delete {}.",
+                    held,
+                    if held == 1 { "" } else { "s" },
+                    if held == 1 { "was" } else { "were" },
+                    if held == 1 { "it" } else { "them" },
+                ),
+            );
+        }
+        sent
+    }
+
+    /// Send one queued message now — the explicit choice for a message held
+    /// because the peer's key changed since it was written. Needs a verified,
+    /// running session.
+    pub fn send_queued_message(&mut self, chat_id: Uuid, message_id: Uuid) -> Result<()> {
+        let session = self.session_for_chat(chat_id);
+        if !(self.sessions.contains_key(&session) && self.ready_sessions.contains(&session)) {
+            bail!("Not connected — the message will be sent when they reconnect.");
+        }
+        let text = self
+            .chats
+            .get(&chat_id)
+            .and_then(|c| c.messages.iter().find(|m| m.id == message_id))
+            .and_then(|m| match (&m.queued_for, &m.content) {
+                (Some(_), MessageContent::Text { text }) => Some(text.clone()),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow!("That message is not waiting to be sent."))?;
+        // Stamped now: it is being sent now, on purpose.
+        self.transmit_text(
+            session,
+            chat_id,
+            message_id,
+            &text,
+            crate::util::current_timestamp_millis(),
+        )?;
+        self.mark_sent(chat_id, message_id);
+        Ok(())
+    }
+
+    /// Delete a message that is still waiting to be sent. A message that has
+    /// left this device cannot be taken back, so only a queued one qualifies.
+    pub fn discard_queued_message(&mut self, chat_id: Uuid, message_id: Uuid) -> Result<()> {
+        let chat = self
+            .chats
+            .get_mut(&chat_id)
+            .ok_or_else(|| anyhow!("No such conversation"))?;
+        let at = chat
+            .messages
+            .iter()
+            .position(|m| m.id == message_id && m.is_queued())
+            .ok_or_else(|| anyhow!("That message is not waiting to be sent."))?;
+        chat.messages.remove(at);
+        // `read_count` counts from the front; keep it on the same messages.
+        if chat.read_count > at {
+            chat.read_count -= 1;
+        }
+        Ok(())
+    }
+
+    fn mark_sent(&mut self, chat_id: Uuid, message_id: Uuid) {
+        if let Some(m) = self
+            .chats
+            .get_mut(&chat_id)
+            .and_then(|c| c.messages.iter_mut().find(|m| m.id == message_id))
+        {
+            m.queued_for = None;
+        }
     }
 
     /// Send a typing-start indicator.

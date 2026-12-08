@@ -22,7 +22,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use p2pem_classic::app::party_manager::{PartyJoinOutcome, PartyManager, PartyStatus};
-use p2pem_classic::app::{ChatManager, FingerprintWarning, PendingFingerprint};
+use p2pem_classic::app::{ChatManager, FingerprintWarning, PendingFingerprint, SendOutcome};
 
 /// The TOFU prompt currently published to the frontend, held for it to poll.
 type PendingFp = Arc<StdMutex<Option<PendingFingerprint>>>;
@@ -282,6 +282,8 @@ fn invoke_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool
         commands::auth::update_settings,
         commands::auth::pick_download_dir,
         commands::chats::send_message,
+        commands::chats::send_queued,
+        commands::chats::discard_queued,
         commands::chats::send_file,
         commands::connect::start_host,
         commands::connect::connect_peer,

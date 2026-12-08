@@ -198,6 +198,12 @@ pub struct ChatManager {
     /// answering takes the warning path in `handle_tofu_verification`; a
     /// matching one still gets the ordinary SAS prompt.
     pub(super) expected_fingerprints: HashMap<Uuid, ExpectedPeer>,
+    /// Sessions past verification (`SessionEvent::Ready`): their message loop
+    /// is running against a key the user accepted. A session that exists but
+    /// is not here is still mid-handshake or waiting on a safety-code prompt,
+    /// so a message written then is queued like an offline one, not handed to
+    /// a lane a rejected prompt would discard. Dropped by `teardown_session`.
+    pub(super) ready_sessions: std::collections::HashSet<Uuid>,
     pub history_key: Option<[u8; 32]>,
     /// Why the history file could not be loaded. While set, nothing may be
     /// written over it (the empty state is only the failed load's). Cleared by
@@ -636,6 +642,7 @@ impl ChatManager {
         self.fingerprint_confirm_senders.remove(&session_id);
         self.drop_fingerprint_requests_for_session(session_id);
         self.expected_fingerprints.remove(&session_id);
+        self.ready_sessions.remove(&session_id);
         self.pending_text_sends.remove(&session_id);
         self.pending_file_sends.remove(&session_id);
         self.awaiting_ack.retain(|(sid, _), _| *sid != session_id);
@@ -882,6 +889,7 @@ mod events;
 mod files;
 mod invites;
 mod text;
+pub use text::{SendOutcome, MAX_QUEUED_MESSAGES_PER_CHAT};
 
 #[cfg(test)]
 mod adversarial_tests;

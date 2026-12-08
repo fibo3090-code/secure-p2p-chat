@@ -232,6 +232,23 @@ export default function App() {
     return () => { [u1, u2, u3, u4, u5].forEach((u) => u.then((f) => f())); };
   }, [ready, refresh]);
 
+  // A message still waiting on this device: send it now (a held one — the
+  // peer's key changed after it was written — goes only this way), or delete
+  // it. Stable identities, because they are props `MessageItem` memoises on.
+  const activeConvId = active ? active.id : null;
+  const sendQueued = useCallback(async (m) => {
+    if (!activeConvId) return;
+    try { await api.sendQueued(activeConvId, m.id); }
+    catch (e) { toast(friendlyError(e), "error"); return; }
+    refresh();
+  }, [activeConvId, refresh]);
+  const discardQueued = useCallback(async (m) => {
+    if (!activeConvId) return;
+    try { await api.discardQueued(activeConvId, m.id); }
+    catch (e) { toast(friendlyError(e), "error"); return; }
+    refresh();
+  }, [activeConvId, refresh]);
+
   // Clear the read mark for the conversation the user is actually looking at.
   // Keyed on that conversation's message count so an arrival in the open chat
   // is marked read too, without firing on every idle poll.
@@ -454,6 +471,7 @@ export default function App() {
             </aside>
             <main className="col-main" id="main-content" tabIndex={-1}>
               <ChatPane contact={active} draft={draft} setDraft={setDraft} onSend={send}
+                onSendQueued={sendQueued} onDiscardQueued={discardQueued}
                 onSendFile={sendFile}
                 reconnectContact={contactFor(active)}
                 onReconnect={reconnect}

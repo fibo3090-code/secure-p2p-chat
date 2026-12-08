@@ -326,3 +326,18 @@ describe("fmtDay", () => {
     expect(fmtDay("not a date")).toBe("");
   });
 });
+
+describe("queued messages", () => {
+  const chat = (messages) => ({ id: "c", title: "Alice", peer_fingerprint: "aa", messages });
+  const text = (over) => ({ id: "m", from_me: true, timestamp: 0, content: { type: "text", text: "hi" }, ...over });
+
+  it("is waiting for the key it was written to, held for any other, and nothing once sent", () => {
+    const c = chatToContact(chat([
+      text({ id: "w", queued_for: "aa" }),
+      text({ id: "h", queued_for: "bb" }),
+      text({ id: "s" }),
+      text({ id: "p", from_me: false, queued_for: "aa" }),
+    ]), false);
+    expect(c.messages.map((m) => m.queued)).toEqual(["waiting", "held", null, null]);
+  });
+});

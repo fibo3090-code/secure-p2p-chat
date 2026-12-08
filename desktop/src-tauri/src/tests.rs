@@ -565,6 +565,8 @@ fn frontend_payload_keys_bind_to_command_args() {
         ("set_locked", json!({ "locked": false })),
         ("get_conversation", json!({ "id": uuid })),
         ("send_message", json!({ "id": uuid, "text": "hello" })),
+        ("send_queued", json!({ "id": uuid, "message": uuid })),
+        ("discard_queued", json!({ "id": uuid, "message": uuid })),
         ("send_file", json!({ "id": "not-a-uuid" })), // fails at Uuid::parse, before the dialog
         ("accept_transfer", json!({ "id": uuid })),
         ("decline_transfer", json!({ "id": uuid })),
@@ -1282,6 +1284,7 @@ impl Harness {
                 },
                 timestamp: chrono::Utc::now(),
                 delivered: true,
+                queued_for: None,
             });
         });
         (chat, msg)
@@ -2339,6 +2342,7 @@ fn the_desktop_diagnostics_bundle_carries_no_secrets() {
             },
             timestamp: chrono::Utc::now(),
             delivered: true,
+            queued_for: None,
         });
     });
     let bundle = h.ipc("export_diagnostics", json!({})).expect("export");
@@ -2525,6 +2529,98 @@ fn two_desktop_apps_connect_verify_and_exchange_a_message() {
                 .iter()
                 .any(|m| m["from_me"] == true && m["delivered"] == true)
     });
+}
+
+/// The whole offline path through the commands the webview calls: the peer
+/// drops, the user keeps writing (`send_message` answers `queued`, the message
+/// is in the conversation marked waiting), Reconnect dials them back, and the
+/// waiting message reaches them once the session is verified.
+#[test]
+fn a_message_written_while_the_peer_is_offline_is_delivered_on_reconnect() {
+    let (host, client, host_chat, client_chat) = connected_pair();
+    let chat_uuid = uuid::Uuid::parse_str(&client_chat).unwrap();
+    let manager = client.bridge().manager.clone();
+    tauri::async_runtime::block_on(async move { manager.lock().await.disconnect_chat(chat_uuid) });
+    let is_connected = |h: &Harness, id: &str| {
+        h.ipc("list_conversations", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == id && c["connected"] == true)
+    };
+    tick_both(&host, &client, "both see the drop", |h, c| {
+        !is_connected(h, &host_chat) && !is_connected(c, &client_chat)
+    });
+
+    let sent = client
+        .ipc_binds(
+            "send_message",
+            json!({ "id": client_chat, "text": "written offline" }),
+        )
+        .expect("an offline verified peer queues, it does not refuse");
+    assert_eq!(sent, json!({ "queued": true }));
+    let waiting = |c: &Harness| -> usize {
+        c.ipc("get_conversation", json!({ "id": client_chat }))
+            .unwrap()["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["queued_for"].is_string())
+            .count()
+    };
+    assert_eq!(
+        waiting(&client),
+        1,
+        "the message is in the conversation, waiting"
+    );
+
+    // A second one, then taken back: only a waiting message can be.
+    client
+        .ipc_binds(
+            "send_message",
+            json!({ "id": client_chat, "text": "never mind" }),
+        )
+        .unwrap();
+    let conv = client
+        .ipc("get_conversation", json!({ "id": client_chat }))
+        .unwrap();
+    let last = conv["messages"].as_array().unwrap().last().unwrap()["id"].clone();
+    client
+        .ipc_binds(
+            "discard_queued",
+            json!({ "id": client_chat, "message": last }),
+        )
+        .expect("discard");
+    assert_eq!(waiting(&client), 1);
+
+    // They open the app again (this harness does not auto-rehost), and
+    // Reconnect dials the address this conversation was started with.
+    let port: u16 = client
+        .ipc("get_conversation", json!({ "id": client_chat }))
+        .unwrap()["dial_address"]
+        .as_str()
+        .and_then(|a| a.rsplit(':').next())
+        .and_then(|p| p.parse().ok())
+        .expect("dialled address");
+    host.ipc_binds("start_host", json!({ "port": port, "password": null }))
+        .expect("host again");
+    client
+        .ipc_binds("redial", json!({ "id": client_chat }))
+        .expect("redial");
+    // A returning, already-verified peer connects without a prompt.
+    tick_both(&host, &client, "queued message delivered", |h, c| {
+        texts_from_peer(h, &host_chat)
+            .iter()
+            .any(|t| t == "written offline")
+            && waiting(c) == 0
+    });
+    assert!(
+        !texts_from_peer(&host, &host_chat)
+            .iter()
+            .any(|t| t == "never mind"),
+        "a discarded message was sent"
+    );
 }
 
 /// The conversation a dial started carries the address the user dialled, so

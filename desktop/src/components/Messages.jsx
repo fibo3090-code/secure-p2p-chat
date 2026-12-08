@@ -140,9 +140,10 @@ function HostingCard({ onStop, paused }) {
   );
 }
 
-// Shown above a disabled composer. Messages only exist once a session carries
-// them, so say which situation this is and what would fix it — the alternative
-// (accept the text and drop it) is how a typed paragraph disappears.
+// Shown in place of the composer when there is nobody to write to yet. A
+// conversation with a verified peer keeps its composer offline (messages wait
+// and go out on reconnect); one that never had a peer cannot, so say which
+// situation this is and what would fix it.
 const OFFLINE_NOTICE = {
   offline: "Not connected — messages can't be sent yet. Reconnect to this peer, or ask them to connect to you.",
   hosting: "Waiting for a peer to connect. Share your address, then you can start the conversation.",
@@ -295,15 +296,45 @@ export function ConvList({ contacts, activeId, onSelect, onAdd, query, setQuery,
   );
 }
 
-// A sent message's delivery state, as an icon with its word attached. One
-// tick: sent from this device. Two: the peer's app confirmed receipt.
-function Receipt({ delivered }) {
+// A sent message's delivery state, as an icon with its word attached. A clock:
+// written while the peer was offline, still on this device. One tick: sent
+// from this device. Two: the peer's app confirmed receipt.
+function Receipt({ delivered, queued }) {
+  if (queued === "waiting") {
+    return <span className="msg-receipt is-queued" title="Waiting — sent when they're back online"><Icon name="clock" size={13} /><span className="sr-only">Waiting to send</span></span>;
+  }
+  if (queued === "held") {
+    return <span className="msg-receipt is-held" title="Not sent"><Icon name="alert" size={13} /><span className="sr-only">Not sent</span></span>;
+  }
   return delivered
     ? <span className="msg-receipt is-delivered" title="Delivered"><Icon name="checkCheck" size={14} /><span className="sr-only">Delivered</span></span>
     : <span className="msg-receipt" title="Sent"><Icon name="check" size={14} /><span className="sr-only">Sent</span></span>;
 }
 
-function MessageItemInner({ m, preview, onOpen, onReveal, pos = "single", peerName }) {
+// Under a message that has not left this device: what will happen to it, and
+// the way to take it back. A held one (the peer's key changed after it was
+// written) is never sent on its own, so it also carries the explicit Send.
+function QueuedActions({ m, peerName, online, onSendQueued, onDiscardQueued }) {
+  const held = m.queued === "held";
+  return (
+    <div className={cx("msg-queued", held && "is-held")}>
+      <span className="msg-queued-txt">
+        {held
+          ? `Not sent — ${peerName || "their"}'s safety key changed after you wrote this.`
+          : `Waiting — sent when ${peerName || "they"} ${peerName ? "is" : "are"} back online`}
+      </span>
+      {held && (
+        <button className="msg-queued-btn" disabled={!online}
+          title={online ? "Send it now, to the key this conversation trusts now" : "Not connected"}
+          onClick={() => onSendQueued && onSendQueued(m)}>Send</button>
+      )}
+      <button className="msg-queued-btn" onClick={() => onDiscardQueued && onDiscardQueued(m)}
+        aria-label={`Delete this unsent message`}>Delete</button>
+    </div>
+  );
+}
+
+function MessageItemInner({ m, preview, onOpen, onReveal, pos = "single", peerName, online, onSendQueued, onDiscardQueued }) {
   if (m.kind === "system") {
     return (
       <div className={cx("sys-msg", m.warn && "is-warn", m.ok && "is-ok")}>
@@ -376,8 +407,9 @@ function MessageItemInner({ m, preview, onOpen, onReveal, pos = "single", peerNa
       </div>
     );
   }
+  const queued = mine && m.queued;
   return (
-    <div className={cx("msg-row", mine ? "is-mine" : "is-them", "pos-" + pos)}>
+    <div className={cx("msg-row", mine ? "is-mine" : "is-them", "pos-" + pos, queued && "is-queued")}>
       <div className="msg-bubble">
         {m.author && !mine && <span className="msg-author">{m.author}</span>}
         {/* Left/right is a visual cue only; say who wrote it. */}
@@ -388,9 +420,11 @@ function MessageItemInner({ m, preview, onOpen, onReveal, pos = "single", peerNa
         <span className="msg-meta-spacer" aria-hidden="true" />
         <span className="msg-meta">
           <time dateTime={m.ts || undefined}>{m.t}</time>
-          {mine && <Receipt delivered={m.delivered} />}
+          {mine && <Receipt delivered={m.delivered} queued={m.queued} />}
         </span>
       </div>
+      {queued && <QueuedActions m={m} peerName={peerName} online={online}
+        onSendQueued={onSendQueued} onDiscardQueued={onDiscardQueued} />}
     </div>
   );
 }
@@ -402,12 +436,13 @@ function MessageItemInner({ m, preview, onOpen, onReveal, pos = "single", peerNa
 // the fields a row actually renders makes an idle tick cost nothing.
 function messagesEqual(a, b) {
   if (a.preview !== b.preview || a.onOpen !== b.onOpen || a.onReveal !== b.onReveal || a.pos !== b.pos ||
-      a.peerName !== b.peerName) return false;
+      a.peerName !== b.peerName || a.online !== b.online || a.onSendQueued !== b.onSendQueued ||
+      a.onDiscardQueued !== b.onDiscardQueued) return false;
   const x = a.m;
   const y = b.m;
   return (
     x.id === y.id && x.kind === y.kind && x.text === y.text && x.t === y.t &&
-    x.from === y.from && x.author === y.author && x.delivered === y.delivered &&
+    x.from === y.from && x.author === y.author && x.delivered === y.delivered && x.queued === y.queued &&
     x.name === y.name && x.size === y.size && x.progress === y.progress &&
     x.hasPath === y.hasPath && x.path === y.path && x.dir === y.dir &&
     x.warn === y.warn && x.ok === y.ok && x.ts === y.ts
@@ -562,7 +597,7 @@ function trimPreviews(map) {
   return Object.fromEntries(keep.map((k) => [k, map[k]]));
 }
 
-export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSendFile, draft, setDraft, onSend, transfers, onAcceptTransfer, onDeclineTransfer, onCancelTransfer, isFirstRun, onStart, reconnectContact, onReconnect, gateClosed, waiting, onJump }) {
+export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSendFile, draft, setDraft, onSend, onSendQueued, onDiscardQueued, transfers, onAcceptTransfer, onDeclineTransfer, onCancelTransfer, isFirstRun, onStart, reconnectContact, onReconnect, gateClosed, waiting, onJump }) {
   const scrollRef = useRef(null);
   const [shown, setShown] = useState(MSG_WINDOW);
   // Inline previews for image files, fetched once per message id (null =
@@ -669,10 +704,15 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSend
       .catch((e) => toast(`Could not show the file: ${friendlyError(e)}`, "error")),
   [contactId]);
 
-  // Sending needs a live session. Without this the composer accepted a whole
-  // paragraph, the bridge reported success, and the text vanished.
   const online = contact ? contact.state === "connected" : false;
   const hosting = contact ? contact.state === "hosting" : false;
+  // A peer you have verified can be written to while they are away: the
+  // bridge keeps the message in the conversation, marked waiting, and sends
+  // it on reconnect. A conversation that never had a verified peer has
+  // nobody to hold it for, so it keeps the notice alone — accepting text
+  // there is how a typed paragraph used to disappear.
+  const canQueue = !!contact && !online && !hosting && contact.state !== "connecting" && contact.trust === "verified";
+  const writable = online || canQueue;
   const canRedial = !!(reconnectContact && reconnectContact.reachable && reconnectContact.trust !== "blocked");
   const [redial, setRedial] = useState({ busy: false, failed: "" });
   useEffect(() => { setRedial({ busy: false, failed: "" }); }, [contactId]);
@@ -838,7 +878,8 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSend
                 </div>
               )}
               <MessageItem m={m} preview={m.id ? previews[m.id] : null} pos={pos} peerName={contact.name}
-                onOpen={openFile} onReveal={revealFile} />
+                onOpen={openFile} onReveal={revealFile} online={online}
+                onSendQueued={onSendQueued} onDiscardQueued={onDiscardQueued} />
             </div>
           ))}
         </div>
@@ -853,19 +894,22 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSend
       <TransferBar transfers={transfers} onAccept={onAcceptTransfer} onDecline={onDeclineTransfer} onCancel={onCancelTransfer} />
 
       {!online && !hosting && (
-        // Offline, the notice takes the composer's place — one strip, said once,
-        // ending in the one thing that helps: dial them back, or (with no saved
-        // address) hand them a way to dial you.
-        <div className="composer">
+        // Offline, one strip says so once and ends in the one thing that
+        // helps: dial them back, or (with no saved address) hand them a way to
+        // dial you. Above the composer for a verified peer, in its place for
+        // a conversation with nobody to write to yet.
+        <div className={cx("composer", canQueue && "has-composer")}>
           <div className={cx("composer-notice", redial.failed && "is-failed")} role="status">
             <span className="composer-notice-txt">
               {contact.state === "connecting"
                 ? OFFLINE_NOTICE.connecting
                 : redial.failed
                   ? <>Couldn't reach {contact.name}{reconnectContact?.address ? ` at ${reconnectContact.address}` : ""}. They need P2PEM open and accepting new peers — or send them your invite link. <span className="composer-notice-why">({redial.failed})</span></>
-                  : canRedial
-                    ? `${contact.name} is offline. You can write again once you're connected.`
-                    : `${contact.name} is offline and there's no saved address to reach them. Send them your invite link so they can connect to you.`}
+                  : canQueue
+                    ? `${contact.name} is offline. What you write now waits here and is sent when you reconnect.`
+                    : canRedial
+                      ? `${contact.name} is offline. You can write again once you're connected.`
+                      : `${contact.name} is offline and there's no saved address to reach them. Send them your invite link so they can connect to you.`}
             </span>
             {contact.state !== "connecting" && (
               <span className="composer-notice-actions">
@@ -883,26 +927,25 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onSend
         </div>
       )}
 
-      {online && <div className="composer">
+      {writable && <div className={cx("composer", !online && "is-offline")}>
         <div className={cx("composer-box", !online && "is-off")}>
+          {/* Files still need a live session: a transfer streams, it is not
+              something to keep on disk for later. */}
           <button className="composer-clip"
             title={clipTitle} aria-label={clipTitle}
             disabled={!online || sending}
             onClick={() => onSendFile && onSendFile(contact)}><Icon name="paperclip" size={19} /></button>
           <textarea className="composer-input" id="composer-input" rows={1}
-            aria-label={online ? `Message ${contact.name}` : "Message box — not connected"}
-            placeholder={online ? `Message ${contact.name.split(" ")[0]}` : "Offline — you can write once you're connected"}
-            // Typing into a conversation with no session used to look like it
-            // worked: the send reported success, the box cleared, and the message
-            // simply never existed. Better to refuse the keystroke than to eat a
-            // paragraph.
-            disabled={!online}
+            aria-label={online ? `Message ${contact.name}` : `Message ${contact.name} — sent when they're back online`}
+            placeholder={online
+              ? `Message ${contact.name.split(" ")[0]}`
+              : `Message ${contact.name.split(" ")[0]} — sent when they're back online`}
             value={draft} onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); onSend(); } }} />
-          <button className={cx("composer-send", online && draft.trim() && "is-ready")}
-            onClick={onSend} disabled={!online} title={online ? "Send (Enter)" : "Not connected"}
-            aria-label="Send">
-            <Icon name="send" size={17} />
+          <button className={cx("composer-send", draft.trim() && "is-ready")}
+            onClick={onSend} title={online ? "Send (Enter)" : "Send when they're back online (Enter)"}
+            aria-label={online ? "Send" : "Send when they're back online"}>
+            <Icon name={online ? "send" : "clock"} size={17} />
           </button>
         </div>
       </div>}
