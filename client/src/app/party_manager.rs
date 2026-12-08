@@ -180,6 +180,27 @@ fn looks_like_claim_token(password: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Joined as the Owner with something shaped like the claim token: the
+/// server spent it, so it must not be sent on a reconnect (it would only be
+/// refused). The shape alone is not enough — a community password can be 32
+/// hex characters too — so this waits for the member list to say Owner.
+fn forget_spent_claim_token(conn: &mut PartyServerConn) {
+    let Some(me) = conn.member_id else { return };
+    let owner = conn
+        .members
+        .iter()
+        .any(|m| m.id == me && m.role == Role::Owner);
+    if owner
+        && conn
+            .rejoin_password
+            .as_deref()
+            .is_some_and(looks_like_claim_token)
+    {
+        conn.rejoin_password = None;
+        conn.rejoin_known = false;
+    }
+}
+
 /// Reconnect delays: quick at first (a server restart takes seconds), then
 /// once a minute, and never give up while the app is open.
 fn reconnect_delay(attempts: u32) -> std::time::Duration {
@@ -1200,14 +1221,6 @@ fn apply(conn: &mut PartyServerConn, resp: PartyResponse) {
             conn.server_name = server_name;
             conn.status = PartyStatus::Joined;
             conn.reconnect = ReconnectState::default();
-            if conn
-                .rejoin_password
-                .as_deref()
-                .is_some_and(looks_like_claim_token)
-            {
-                conn.rejoin_password = None;
-                conn.rejoin_known = false;
-            }
             seed_history(conn);
         }
         PartyResponse::JoinRejected { reason } => {
@@ -1218,6 +1231,7 @@ fn apply(conn: &mut PartyServerConn, resp: PartyResponse) {
         }
         PartyResponse::Members(members) => {
             conn.members = members;
+            forget_spent_claim_token(conn);
             seed_history(conn);
         }
         PartyResponse::Channels(channels) => {
@@ -2088,6 +2102,16 @@ mod tests {
             server_name: "Club".into(),
             tier: TrustTier::Administered,
         });
+        assert!(
+            fx.conn().rejoin_password.is_some(),
+            "a password may be 32 hex characters too: the shape alone proves nothing"
+        );
+        fx.respond(PartyResponse::Members(vec![MemberInfo {
+            id: me,
+            username: "alice".into(),
+            online: true,
+            role: Role::Owner,
+        }]));
         assert!(fx.conn().rejoin_password.is_none(), "the token is spent");
         fx.tx.send(Incoming::Disconnected).unwrap();
         fx.mgr.poll_events();
@@ -2096,6 +2120,23 @@ mod tests {
             !fx.mgr.reconnect_now(fx.id),
             "the UI asks for the password instead"
         );
+    }
+
+    #[test]
+    fn a_member_whose_password_is_hex_still_rejoins_on_its_own() {
+        let (mut fx, me) = Fx::joined();
+        fx.conn_mut().rejoin_password = Some("0123456789abcdef0123456789abcdef".into());
+        fx.conn_mut().rejoin_known = true;
+        fx.respond(PartyResponse::Members(vec![MemberInfo {
+            id: me,
+            username: "bob".into(),
+            online: true,
+            role: Role::Member,
+        }]));
+        fx.conn_mut().status = PartyStatus::Joined;
+        fx.tx.send(Incoming::Disconnected).unwrap();
+        fx.mgr.poll_events();
+        assert!(fx.conn().reconnect_pending());
     }
 
     #[test]
