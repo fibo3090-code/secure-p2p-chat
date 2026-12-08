@@ -455,12 +455,12 @@ impl ChatManager {
     /// Close the door to new peers: lock and stop listening, remembering the
     /// port so [`Self::resume_listening_port`] can reopen it.
     pub fn pause_listening(&mut self) {
-        if self.hosting_port.is_some() {
-            self.relisten_port = self.hosting_port;
-        }
+        let saved = self.hosting_port.or(self.relisten_port);
         self.set_conversation_locked(true);
         self.stop_hosting();
-        // `stop_hosting` forgets the port it closed; the pause keeps it.
+        // `stop_hosting` forgets the port (an explicit stop is permanent); the
+        // pause keeps it.
+        self.relisten_port = saved;
     }
 
     /// Open the door again. Returns the port to listen on when listening was
@@ -479,6 +479,8 @@ impl ChatManager {
     /// shell that deletes it sees listening come back within a second.
     pub fn stop_hosting(&mut self) {
         self.is_hosting = false;
+        // Stopped on purpose: unlocking later must not bring it back.
+        self.relisten_port = None;
         self.rehost_failures = 0;
         self.hosting_port = None;
         self.upnp_cancel = None;

@@ -3727,6 +3727,20 @@ fn pausing_listening_remembers_the_port_for_resuming() {
         None,
         "resumed a listener that was not running"
     );
+
+    // Closed, then listening started and stopped on purpose while closed:
+    // opening the door must not bring back the listener that was stopped.
+    mgr.is_hosting = true;
+    mgr.hosting_port = Some(23456);
+    mgr.pause_listening();
+    mgr.is_hosting = true;
+    mgr.hosting_port = Some(23457);
+    mgr.stop_hosting();
+    assert_eq!(
+        mgr.resume_listening_port(),
+        None,
+        "an explicit stop is permanent"
+    );
 }
 
 /// A verified conversation can be saved as a contact, which starts Verified
@@ -3796,6 +3810,22 @@ fn a_signed_invite_for_a_verified_conversation_names_it_and_is_verified() {
     let id = mgr.import_contact_from_link(contact.clone(), true).unwrap();
     assert_eq!(mgr.chats[&chat].title, "Alice");
     assert_eq!(mgr.contacts[&id].trust_state, TrustState::Verified);
+
+    // A contact that already existed before the conversation was verified
+    // (an incoming call) gets linked when its signed link is pasted again.
+    let (mut mgr2, chat2) = manager_with_chat("127.0.0.1:12345");
+    let earlier = mgr2
+        .import_contact_from_link(contact.clone(), true)
+        .unwrap();
+    assert!(mgr2.contact_for_chat(chat2).is_none());
+    mgr2.get_chat_mut(chat2).unwrap().peer_fingerprint = Some(PEER_KEY.into());
+    assert_eq!(
+        mgr2.import_contact_from_link(contact.clone(), true)
+            .unwrap(),
+        earlier
+    );
+    assert_eq!(mgr2.contact_to_chat.get(&earlier), Some(&chat2));
+    assert_eq!(mgr2.chats[&chat2].title, "Alice");
 
     // Unsigned: anyone could write it, so it may not rename or vouch.
     let (mut mgr, chat) = manager_with_chat("127.0.0.1:12345");
