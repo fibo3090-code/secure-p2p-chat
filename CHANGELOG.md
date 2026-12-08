@@ -74,6 +74,24 @@ predate tagged releases.
 
 ### Fixed
 
+- **Stop listening** now stops listening. It deleted the "listening" row and the
+  app opened the port again a second later; it now really stops, and turning
+  **Accept new connections** back on resumes on the same port.
+- A conversation menu now has **Disconnect**, **Save to contacts** and
+  **Block**, and the safety-code prompt has **Reject and block** and an
+  optional name for the person, so an unknown caller no longer stays
+  "Peer 1a2b3c4d" forever.
+- The safety code reads `31 85 18` again instead of `31 │ -85-18`.
+- Messages that arrived while another tab (Contacts, Settings…) was open are no
+  longer marked read behind your back.
+- Dialling a wrong address no longer leaves an empty conversation behind, and
+  the other person quitting no longer shows a red "early eof" error, just
+  "… disconnected".
+- Messages still unconfirmed when a connection drops are put back in the queue
+  and sent again on reconnect, instead of looking delivered.
+- Importing the signed invite of someone you already verified links the
+  contact to that conversation and gives it their name.
+
 - A desktop host with one peer connected said "2 connected": the listener
   waiting for the next peer was counted as a person. Starting to host also
   showed the same "Listening on port …" notice twice.

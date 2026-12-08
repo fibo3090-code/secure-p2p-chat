@@ -114,11 +114,33 @@ pub(crate) async fn set_locked(
     state: tauri::State<'_, Bridge>,
 ) -> Result<(), String> {
     ensure_ready(&state)?;
-    {
+    let resume = {
         let mut mgr = state.manager.lock().await;
-        mgr.set_conversation_locked(locked);
         if locked {
-            mgr.stop_hosting();
+            mgr.pause_listening();
+            None
+        } else {
+            mgr.resume_listening_port()
+        }
+    };
+    // Opening the door again resumes the listening that closing it stopped;
+    // it used to say "accepting new peers" while nothing listened.
+    if let Some(port) = resume {
+        let pk = lock_or_recover(&state.identity)
+            .private_key()
+            .map_err(|e| e.to_string())?;
+        let enable_mdns = {
+            let mut mgr = state.manager.lock().await;
+            mgr.start_host(port, pk).await.map_err(|e| e.to_string())?;
+            mgr.config.enable_mdns
+        };
+        if enable_mdns {
+            let name = lock_or_recover(&state.identity).name.clone();
+            if let Some(d) = discovery(&state).as_mut() {
+                if let Err(e) = d.register(&name, port) {
+                    tracing::warn!("mDNS registration failed: {e}");
+                }
+            }
         }
     }
     // A locked user must also stop advertising on the LAN.
@@ -129,6 +151,54 @@ pub(crate) async fn set_locked(
             }
         }
     }
+    Ok(())
+}
+
+/// Stop listening for new peers. Conversations already running keep going.
+///
+/// Its own command because the old way — deleting the listener's placeholder
+/// conversation — left the app "intending to host", and auto-rehost reopened
+/// the port within a second.
+#[tauri::command]
+pub(crate) async fn stop_host(state: tauri::State<'_, Bridge>) -> Result<(), String> {
+    ensure_ready(&state)?;
+    state.manager.lock().await.stop_hosting();
+    if let Some(d) = lock_or_recover(&state.discovery).as_mut() {
+        if let Err(e) = d.unregister() {
+            tracing::warn!("mDNS unregister on stop failed: {e}");
+        }
+    }
+    Ok(())
+}
+
+/// Hang up a conversation and keep it — history, name and trust. The peer
+/// sees it go offline; either side can reconnect later.
+#[tauri::command]
+pub(crate) async fn disconnect(
+    id: String,
+    state: tauri::State<'_, Bridge>,
+) -> Result<bool, String> {
+    ensure_ready(&state)?;
+    let uuid = parse_id(&id)?;
+    Ok(state.manager.lock().await.disconnect_chat(uuid))
+}
+
+/// Refuse a caller at the safety-code prompt and block their key.
+#[tauri::command]
+pub(crate) async fn reject_and_block(
+    id: String,
+    state: tauri::State<'_, Bridge>,
+) -> Result<(), String> {
+    ensure_ready(&state)?;
+    let uuid = parse_id(&id)?;
+    state
+        .manager
+        .lock()
+        .await
+        .reject_and_block_fingerprint(uuid)
+        .map_err(|e| e.to_string())?;
+    *lock_or_recover(&state.pending_fp) = None;
+    persist_history(&state.manager, &state.history_path, &state.saved_sig).await;
     Ok(())
 }
 

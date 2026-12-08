@@ -204,3 +204,19 @@ describe("Verify", () => {
     expect(screen.getByRole("button", { name: /Codes match/ }).disabled).toBe(false);
   });
 });
+
+describe("safety code layout", () => {
+  it("keeps the backend's hyphenated digits together", async () => {
+    const { splitSas } = await import("./Verify.jsx");
+    expect(splitSas("31-85-18 🐼 🍎 🐻")).toEqual(["31-85-18", "🐼 🍎 🐻"]);
+    expect(splitSas("482 913 🦊🎈🌵")).toEqual(["482 913", "🦊🎈🌵"]);
+  });
+  it("tells an address from a name", async () => {
+    const { looksLikeAddress } = await import("./Verify.jsx");
+    expect(looksLikeAddress("127.0.0.1:48164")).toBe(true);
+    expect(looksLikeAddress("[::1]:5000")).toBe(true);
+    expect(looksLikeAddress("relay:203.0.113.4:23456")).toBe(true);
+    expect(looksLikeAddress("Alice")).toBe(false);
+    expect(looksLikeAddress("Peer 8de3201d...d3e9aa52")).toBe(false);
+  });
+});

@@ -5,7 +5,7 @@ use super::*;
 
 /// Case-insensitive fingerprint equality for trust decisions: storage is
 /// canonical, but a block that misses on case is the failure that matters.
-fn same_fingerprint(stored: Option<&str>, fingerprint: &str) -> bool {
+pub(super) fn same_fingerprint(stored: Option<&str>, fingerprint: &str) -> bool {
     stored.is_some_and(|fp| fp.eq_ignore_ascii_case(fingerprint))
 }
 
@@ -125,7 +125,30 @@ impl ChatManager {
                 TrustState::Unverified
             }
         };
+        let fingerprint = contact.fingerprint.clone();
+        let name = contact.name.clone();
         self.contacts.insert(id, contact);
+        // Someone the user already verified in a conversation: that
+        // conversation's accepted key is the verification, so the new contact
+        // is linked to it, takes the Verified state from it, and names it.
+        // Signed links only — an unsigned one anyone could write would get to
+        // rename a verified conversation.
+        if let (true, Some(fp)) = (signed, fingerprint) {
+            let verified_chat = self
+                .chats
+                .values()
+                .find(|c| same_fingerprint(c.peer_fingerprint.as_deref(), &fp))
+                .map(|c| c.id);
+            if let Some(chat_id) = verified_chat {
+                self.associate_contact_with_chat(id, chat_id);
+                self.promote_contact_verified(chat_id, &fp);
+                if let Some(chat) = self.chats.get_mut(&chat_id) {
+                    if !chat.title_is_custom {
+                        chat.title = name;
+                    }
+                }
+            }
+        }
         Ok(id)
     }
 
@@ -234,6 +257,98 @@ impl ChatManager {
         tracing::info!(%contact_id, name = %name, state = ?contact.trust_state, "Contact unblocked");
         self.add_toast(ToastLevel::Info, format!("Unblocked {}", name));
         Ok(())
+    }
+
+    /// The saved contact for a conversation: the one linked to it, else the
+    /// one holding the key it verified.
+    pub fn contact_for_chat(&self, chat_id: Uuid) -> Option<&Contact> {
+        if let Some(c) = self
+            .contact_to_chat
+            .iter()
+            .find(|(_, chat)| **chat == chat_id)
+            .and_then(|(id, _)| self.contacts.get(id))
+        {
+            return Some(c);
+        }
+        let fp = self.chats.get(&chat_id)?.peer_fingerprint.as_deref()?;
+        self.contacts
+            .values()
+            .find(|c| same_fingerprint(c.fingerprint.as_deref(), fp))
+    }
+
+    /// The name of the (unblocked) contact holding `fingerprint`, if any.
+    pub(super) fn contact_name_for_fingerprint(&self, fingerprint: &str) -> Option<String> {
+        self.contacts
+            .values()
+            .find(|c| {
+                c.trust_state != TrustState::Blocked
+                    && same_fingerprint(c.fingerprint.as_deref(), fingerprint)
+            })
+            .map(|c| c.name.clone())
+    }
+
+    /// Save the person behind a conversation as a contact (or return the
+    /// contact that already holds their key), linked to that conversation.
+    ///
+    /// Only for a conversation whose key the user accepted: that acceptance is
+    /// the verification, so the contact starts `Verified` — unlike an invite
+    /// link, which proves nothing. The address is the one the conversation was
+    /// dialled at, if any; a peer who called in leaves none.
+    pub fn save_chat_as_contact(&mut self, chat_id: Uuid) -> Result<Uuid> {
+        let chat = self
+            .chats
+            .get(&chat_id)
+            .ok_or_else(|| anyhow::anyhow!("No such conversation"))?;
+        let fingerprint = chat.peer_fingerprint.clone().ok_or_else(|| {
+            anyhow::anyhow!("Verify this person first: their key has not been accepted yet.")
+        })?;
+        let (title, address) = (chat.title.clone(), chat.dial_address.clone());
+        if let Some(existing) = self
+            .contacts
+            .values()
+            .find(|c| same_fingerprint(c.fingerprint.as_deref(), &fingerprint))
+            .map(|c| c.id)
+        {
+            self.associate_contact_with_chat(existing, chat_id);
+            return Ok(existing);
+        }
+        let id = self.add_contact(title, address, Some(fingerprint.clone()), None);
+        self.associate_contact_with_chat(id, chat_id);
+        self.promote_contact_verified(chat_id, &fingerprint);
+        Ok(id)
+    }
+
+    /// Block whoever holds `fingerprint`, saving them as a contact first when
+    /// they are not one (the block lives on a contact). For a caller refused at
+    /// the safety-code prompt, who would otherwise ring again as often as they
+    /// like.
+    pub fn block_fingerprint(&mut self, fingerprint: &str, name: &str) -> Result<Uuid> {
+        let fingerprint = crate::util::canonical_fingerprint(fingerprint);
+        let id = match self
+            .contacts
+            .values()
+            .find(|c| same_fingerprint(c.fingerprint.as_deref(), &fingerprint))
+            .map(|c| c.id)
+        {
+            Some(id) => id,
+            None => self.add_contact(name.to_string(), None, Some(fingerprint), None),
+        };
+        self.block_contact(id)?;
+        Ok(id)
+    }
+
+    /// Block the person behind a conversation (see [`Self::block_fingerprint`]).
+    pub fn block_chat_peer(&mut self, chat_id: Uuid) -> Result<Uuid> {
+        let chat = self
+            .chats
+            .get(&self.resolve_display_chat_id(chat_id))
+            .ok_or_else(|| anyhow::anyhow!("No such conversation"))?;
+        let fingerprint = chat
+            .peer_fingerprint
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("This conversation has no verified key to block."))?;
+        let name = chat.title.clone();
+        self.block_fingerprint(&fingerprint, &name)
     }
 
     /// Whether a peer fingerprint belongs to a blocked contact.

@@ -26,6 +26,10 @@ pub(crate) struct ConvSummary {
     dial_address: Option<String>,
     /// RFC 3339 timestamp of the newest message.
     last_at: Option<String>,
+    /// The peer is a saved contact (linked, or holding this key).
+    contact: bool,
+    /// That contact is blocked.
+    blocked: bool,
 }
 
 fn kind_str(k: messenger_core::types::ChatKind) -> &'static str {
@@ -74,6 +78,10 @@ pub(crate) async fn list_conversations(
                 unread: chat.unread_count(),
                 dial_address: chat.dial_address.clone(),
                 last_at: chat.messages.last().map(|m| m.timestamp.to_rfc3339()),
+                contact: mgr.contact_for_chat(id).is_some(),
+                blocked: mgr
+                    .contact_for_chat(id)
+                    .is_some_and(|c| c.trust_state == messenger_core::types::TrustState::Blocked),
             });
         }
     }
