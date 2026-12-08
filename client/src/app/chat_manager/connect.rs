@@ -69,6 +69,11 @@ impl ChatManager {
             self.promote_contact_verified(target_chat_id, &fp);
         }
 
+        if !accept {
+            // The user just said no: "you refused their safety code" and
+            // "X disconnected" after it only repeat that.
+            self.quiet_sessions.insert(chat_id);
+        }
         tx.send(accept)
             .map_err(|e| anyhow!("Failed to send confirmation: {}", e))
     }
@@ -86,6 +91,21 @@ impl ChatManager {
         if created_by_this_connection {
             self.delete_chat(session_id);
         }
+        answered
+    }
+
+    /// Refuse a caller at the safety-code prompt *and* block their key, so the
+    /// same person cannot ring again (each "Reconnect" on their side otherwise
+    /// put a new prompt in front of the user, as often as they liked).
+    pub fn reject_and_block_fingerprint(&mut self, session_id: Uuid) -> Result<()> {
+        let prompt = self
+            .fingerprint_verification_requests
+            .iter()
+            .find(|p| p.session_id == session_id)
+            .map(|p| (p.fingerprint.clone(), p.peer_name.clone()))
+            .ok_or_else(|| anyhow!("No connection is waiting for that answer"))?;
+        let answered = self.reject_fingerprint(session_id);
+        self.block_fingerprint(&prompt.0, &prompt.1)?;
         answered
     }
 
@@ -118,6 +138,8 @@ impl ChatManager {
             }
         });
 
+        self.session_epoch = self.session_epoch.wrapping_add(1);
+        self.quiet_sessions.remove(&chat_id);
         self.sessions.insert(
             chat_id,
             SessionHandle {
@@ -133,8 +155,12 @@ impl ChatManager {
 
     /// Before starting a listener: drop a placeholder whose session is gone
     /// (with its task, or it keeps the port bound), and report a live one.
-    fn live_host_placeholder(&mut self) -> Option<Uuid> {
-        let id = self.host_placeholder_id()?;
+    fn live_host_placeholder(&mut self, relay: bool) -> Option<Uuid> {
+        let id = self
+            .chats
+            .values()
+            .find(|c| c.is_host_placeholder && (c.transport == Transport::Relay) == relay)
+            .map(|c| c.id)?;
         if self.sessions.contains_key(&id) {
             return Some(id);
         }
@@ -145,7 +171,7 @@ impl ChatManager {
 
     /// Start hosting on specified port
     pub async fn start_host(&mut self, port: u16, privkey: RsaPrivateKey) -> Result<Uuid> {
-        if self.live_host_placeholder().is_some() {
+        if self.live_host_placeholder(false).is_some() {
             self.add_toast(
                 ToastLevel::Info,
                 format!("Already listening on port {}", port),
@@ -252,7 +278,9 @@ impl ChatManager {
         token: Option<String>,
         privkey: RsaPrivateKey,
     ) -> Result<(Uuid, String)> {
-        if self.live_host_placeholder().is_some() {
+        // Only another *relay* rendezvous is in the way: a direct listener
+        // can keep running beside it.
+        if self.live_host_placeholder(true).is_some() {
             self.add_toast(
                 ToastLevel::Info,
                 "Already hosting a session. Disconnect it before starting relay hosting."

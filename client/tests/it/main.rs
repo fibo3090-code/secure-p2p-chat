@@ -18,6 +18,7 @@ mod docs;
 mod file_transfer;
 mod manager;
 mod party;
+mod peer_names;
 mod persistence;
 mod probes;
 mod reconnect;

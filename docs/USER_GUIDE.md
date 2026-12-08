@@ -224,14 +224,14 @@ community password, and a username.
 Start a server:
 
 ```bash
-cargo run --release -p messenger-server -- --name "Game Night" --port 12345 --password "<choose one>"
+cargo run --release -p messenger-server -- --name "Game Night" --port 12346 --password "<choose one>"
 ```
 
 Options (also settable via `PARTY_NAME`, `PARTY_PORT`, `PARTY_PASSWORD`,
 `PARTY_OPEN`, `PARTY_OWNER`, `PARTY_DATA_DIR` environment variables):
 
 - `--name <NAME>` — the community name everyone sees (default: "Encrypted Messenger Party")
-- `--port <PORT>` — TCP port to listen on (default: 12345)
+- `--port <PORT>` — TCP port to listen on (default: 12346, one above the app's own 12345 so both can run on one machine)
 - `--password <PASSWORD>` — the password members join with. **Required**, unless
   you pass `--open`
 - `--open` — run without a password, so anyone who can reach the port can join.

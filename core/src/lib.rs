@@ -14,9 +14,20 @@ pub use types::*;
 pub use util::*;
 
 pub const PORT_DEFAULT: u16 = 12345;
+/// A community server's default port. Not `PORT_DEFAULT`: running a community
+/// server on the machine that also listens for direct conversations made the
+/// two fight over 12345, and whichever started second could not bind.
+pub const PARTY_PORT_DEFAULT: u16 = 12346;
 pub const MAX_PACKET_SIZE: usize = 8 * 1024 * 1024; // 8 MiB
 pub const FILE_CHUNK_SIZE: usize = 64 * 1024; // 64 KiB
 pub const MAX_TEXT_MESSAGE_BYTES: usize = 64 * 1024; // 64 KiB
+/// Cap on a peer's announced display name on the wire (`ProtocolMessage::Profile`).
+/// Names are at most 48 characters (`Identity::set_name`), so 48 × 4 bytes of
+/// UTF-8 plus headroom; the receiver reduces what it keeps with
+/// [`util::clean_display_name`].
+pub const MAX_PROFILE_NAME_BYTES: usize = 256;
+/// Most characters of a display name kept or shown (matches `Identity::set_name`).
+pub const MAX_DISPLAY_NAME_CHARS: usize = 48;
 pub const TEXT_CHUNK_BYTES: usize = 48 * 1024; // 48 KiB to leave headroom for metadata
 /// Cap on chunks per text message (~24 MiB total), enforced on send and
 /// receive; also stops a huge `total_chunks` pre-allocating gigabytes.

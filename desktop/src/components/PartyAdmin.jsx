@@ -6,14 +6,19 @@
 import { useMemo, useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
 import { cx, Button, Input, Modal } from "./ui.jsx";
+import { useT } from "../i18n/I18n.jsx";
+import { N_, locale } from "../i18n/index.js";
 
 export const ROLES = ["guest", "member", "admin"];
 
+/// Display names for roles; the ids are the wire values and stay English.
+export const ROLE_LABEL = { guest: N_("guest"), member: N_("member"), admin: N_("admin"), owner: N_("owner") };
+
 export const KINDS = [
-  { id: "public", label: "Public", hint: "Everyone who joined can read and post." },
-  { id: "private", label: "Private", hint: "Only the members you pick can see it at all." },
-  { id: "locked", label: "Locked", hint: "Frozen: everyone can read the history, nobody but an admin can add to it." },
-  { id: "announce", label: "Announce", hint: "An announcement feed: everyone can read, only admins can post." },
+  { id: "public", label: N_("Public"), hint: N_("Everyone who joined can read and post.") },
+  { id: "private", label: N_("Private"), hint: N_("Only the members you pick can see it at all.") },
+  { id: "locked", label: N_("Locked"), hint: N_("Frozen: everyone can read the history, nobody but an admin can add to it.") },
+  { id: "announce", label: N_("Announce"), hint: N_("An announcement feed: everyone can read, only admins can post.") },
 ];
 
 const KIND_ICON = { public: "hash", private: "lock", locked: "lock", announce: "megaphone" };
@@ -34,11 +39,12 @@ export function fmtBytes(n) {
 function fmtDate(ms) {
   if (!ms) return "";
   const d = new Date(Number(ms));
-  return d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return d.toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" });
 }
 
 /// The Drive: every file the member may see, with who shared it and where.
 export function DrivePanel({ server, onDownload, onDelete, onShare, onPermissions, downloading }) {
+  const { t, tn } = useT();
   const [confirm, setConfirm] = useState(null); // `${hash}|${location}` armed for delete
   const files = server?.files || [];
   const quota = server?.quota;
@@ -51,28 +57,30 @@ export function DrivePanel({ server, onDownload, onDelete, onShare, onPermission
     <div className="drive-pane">
       <div className="drive-head">
         <div>
-          <div className="drive-title">Shared files</div>
+          <div className="drive-title">{t("Shared files")}</div>
           <div className="drive-sub">
             {files.length === 0
-              ? "Nothing has been shared here yet."
-              : `${files.length} file${files.length === 1 ? "" : "s"} you can see.`}
+              ? t("Nothing has been shared here yet.")
+              : tn(files.length, "{n} file you can see.", "{n} files you can see.")}
           </div>
         </div>
         {quota && (
           <div className="drive-quota" title={
-            `You are using ${fmtBytes(quota.used)}${quota.limit ? ` of ${fmtBytes(quota.limit)}` : " (no personal limit)"}. `
-            + `This server holds ${fmtBytes(quota.server_used)} of ${fmtBytes(quota.server_limit)}.`
+            (quota.limit
+              ? t("You are using {used} of {limit}.", { used: fmtBytes(quota.used), limit: fmtBytes(quota.limit) })
+              : t("You are using {used} (no personal limit).", { used: fmtBytes(quota.used) }))
+            + " " + t("This server holds {used} of {limit}.", { used: fmtBytes(quota.server_used), limit: fmtBytes(quota.server_limit) })
           }>
             <div className="drive-quota-l">
               {quota.limit
-                ? <>{fmtBytes(quota.used)} of {fmtBytes(quota.limit)} used</>
-                : <>{fmtBytes(quota.used)} used · no personal limit</>}
+                ? t("{used} of {limit} used", { used: fmtBytes(quota.used), limit: fmtBytes(quota.limit) })
+                : t("{used} used · no personal limit", { used: fmtBytes(quota.used) })}
             </div>
             {pct != null && (
               <div className="drive-bar"><span style={{ width: `${pct}%` }} /></div>
             )}
             <div className="drive-quota-s">
-              Server: {fmtBytes(quota.server_used)} / {fmtBytes(quota.server_limit)}
+              {t("Server: {used} / {limit}", { used: fmtBytes(quota.server_used), limit: fmtBytes(quota.server_limit) })}
             </div>
           </div>
         )}
@@ -99,7 +107,7 @@ export function DrivePanel({ server, onDownload, onDelete, onShare, onPermission
                   </div>
                 </div>
                 {f.can_download && (
-                  <button className="drive-act" title={`Download ${f.name}`}
+                  <button className="drive-act" title={t("Download {name}", { name: f.name })}
                     disabled={!!downloading?.[f.hash]}
                     onClick={() => onDownload(f)}>
                     <Icon name={downloading?.[f.hash] ? "clock" : "download"} size={15} />
@@ -107,14 +115,14 @@ export function DrivePanel({ server, onDownload, onDelete, onShare, onPermission
                 )}
                 {f.can_share && (
                   <button className="drive-act"
-                    title={`Share ${f.name} somewhere else — the file is stored once, so this costs nothing`}
+                    title={t("Share {name} somewhere else — the file is stored once, so this costs nothing", { name: f.name })}
                     onClick={() => onShare(f)}>
                     <Icon name="swap" size={15} />
                   </button>
                 )}
                 {f.can_delete && (
                   <button className="drive-act"
-                    title={`Choose who can use ${f.name}`}
+                    title={t("Choose who can use {name}", { name: f.name })}
                     onClick={() => onPermissions(f)}>
                     <Icon name="key" size={15} />
                   </button>
@@ -122,8 +130,8 @@ export function DrivePanel({ server, onDownload, onDelete, onShare, onPermission
                 {f.can_delete && (
                   <button className={cx("drive-act", "drive-del", armed && "is-confirm")}
                     title={armed
-                      ? "Click again to delete. The file stays listed in the conversation but can no longer be downloaded."
-                      : "Delete this file"}
+                      ? t("Click again to delete. The file stays listed in the conversation but can no longer be downloaded.")
+                      : t("Delete this file")}
                     onBlur={() => setConfirm(null)}
                     onClick={() => {
                       if (!armed) { setConfirm(key); return; }
@@ -145,16 +153,17 @@ export function DrivePanel({ server, onDownload, onDelete, onShare, onPermission
 /// The audit log: who did what, newest first. Admins only — the server refuses
 /// the request for anyone else, so this pane is not offered to them.
 export function AuditPanel({ server }) {
+  const { t } = useT();
   const entries = server?.audit || [];
   return (
     <div className="drive-pane">
       <div className="drive-head">
         <div>
-          <div className="drive-title">Activity log</div>
+          <div className="drive-title">{t("Activity log")}</div>
           <div className="drive-sub">
             {entries.length === 0
-              ? "No administrative actions have been recorded yet."
-              : "Role changes, channel changes and file deletions on this server."}
+              ? t("No administrative actions have been recorded yet.")
+              : t("Role changes, channel changes and file deletions on this server.")}
           </div>
         </div>
       </div>
@@ -177,6 +186,7 @@ export function AuditPanel({ server }) {
 /// Create a channel, or change an existing one's access. `channel` is null when
 /// creating. Private membership is only asked for when it is what decides access.
 export function ChannelAccessDialog({ server, channel, onClose, onSubmit }) {
+  const { t } = useT();
   const editing = !!channel;
   const [name, setName] = useState(channel?.name || "");
   const [kind, setKind] = useState(channel?.kind || "public");
@@ -187,7 +197,7 @@ export function ChannelAccessDialog({ server, channel, onClose, onSubmit }) {
     () => (server?.members || []).filter((m) => !m.is_me),
     [server],
   );
-  const hint = KINDS.find((k) => k.id === kind)?.hint || "";
+  const hint = t(KINDS.find((k) => k.id === kind)?.hint || "");
 
   function toggle(id) {
     setPicked((prev) => {
@@ -209,22 +219,22 @@ export function ChannelAccessDialog({ server, channel, onClose, onSubmit }) {
   return (
     <Modal open onClose={onClose} width={480}
       icon={kindIcon(kind)}
-      title={editing ? `Access for #${channel.name}` : "New channel"}
+      title={editing ? t("Access for #{name}", { name: channel.name }) : t("New channel")}
       sub={editing
-        ? "Changing this takes effect immediately for everyone."
-        : "Channels keep their history on the server."}>
+        ? t("Changing this takes effect immediately for everyone.")
+        : t("Channels keep their history on the server.")}>
       <div className="creator-pane">
       {!editing && (
         <label className="fld">
-          <span className="fld-l">Name</span>
-          <Input value={name} maxLength={64} autoFocus placeholder="announcements"
+          <span className="fld-l">{t("Name")}</span>
+          <Input value={name} maxLength={64} autoFocus placeholder={t("announcements")}
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && submit()} />
         </label>
       )}
 
       <div className="fld">
-        <span className="fld-l">Who can use it</span>
+        <span className="fld-l">{t("Who can use it")}</span>
         <div className="kind-grid">
           {KINDS.map((k) => (
             <button key={k.id} type="button"
@@ -232,7 +242,7 @@ export function ChannelAccessDialog({ server, channel, onClose, onSubmit }) {
               aria-pressed={kind === k.id}
               onClick={() => setKind(k.id)}>
               <Icon name={kindIcon(k.id)} size={14} />
-              <span>{k.label}</span>
+              <span>{t(k.label)}</span>
             </button>
           ))}
         </div>
@@ -241,9 +251,9 @@ export function ChannelAccessDialog({ server, channel, onClose, onSubmit }) {
 
       {kind === "private" && (
         <div className="fld">
-          <span className="fld-l">Members</span>
+          <span className="fld-l">{t("Members")}</span>
           <div className="member-pick">
-            {others.length === 0 && <div className="fld-hint">Nobody else has joined yet.</div>}
+            {others.length === 0 && <div className="fld-hint">{t("Nobody else has joined yet.")}</div>}
             {others.map((m) => (
               <button key={m.id} type="button"
                 className={cx("pick-opt", picked.has(m.id) && "is-active")}
@@ -254,16 +264,15 @@ export function ChannelAccessDialog({ server, channel, onClose, onSubmit }) {
             ))}
           </div>
           <div className="fld-hint">
-            You are always included, so you cannot lock yourself out of a channel you made.
-            Admins can see private channels in order to moderate them.
+            {t("You are always included, so you cannot lock yourself out of a channel you made. Admins can see private channels in order to moderate them.")}
           </div>
         </div>
       )}
 
       <div className="modal-actions">
-        <Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
+        <Button variant="ghost" onClick={onClose} disabled={busy}>{t("Cancel")}</Button>
         <Button icon="check" onClick={submit} disabled={busy || (!editing && !name.trim())}>
-          {editing ? "Save" : "Create channel"}
+          {editing ? t("Save") : t("Create channel")}
         </Button>
       </div>
       </div>
@@ -274,6 +283,7 @@ export function ChannelAccessDialog({ server, channel, onClose, onSubmit }) {
 /// one member. The server refuses anything the caller does not hold themselves,
 /// so this is about not offering a switch that will be rejected.
 export function FilePermissionsDialog({ server, file, onClose, onSubmit }) {
+  const { t } = useT();
   const [scope, setScope] = useState("default"); // "default" | member id
   const [perms, setPerms] = useState({
     view: file.can_view !== false,
@@ -316,25 +326,25 @@ export function FilePermissionsDialog({ server, file, onClose, onSubmit }) {
   }
 
   const RIGHTS = [
-    ["view", "See it", "It appears in their file list and in the conversation."],
-    ["download", "Download it", "They can save a copy of the actual file."],
-    ["delete", "Remove it", "They can take this share down."],
-    ["share", "Share it on", "They can post it in other channels or DMs."],
+    ["view", t("See it"), t("It appears in their file list and in the conversation.")],
+    ["download", t("Download it"), t("They can save a copy of the actual file.")],
+    ["delete", t("Remove it"), t("They can take this share down.")],
+    ["share", t("Share it on"), t("They can post it in other channels or DMs.")],
   ];
 
   return (
     <Modal open onClose={onClose} width={470} icon="key"
-      title={`Who can use ${file.name}`}
-      sub="Applies to this share only — the same file elsewhere keeps its own settings.">
+      title={t("Who can use {name}", { name: file.name })}
+      sub={t("Applies to this share only — the same file elsewhere keeps its own settings.")}>
       <div className="creator-pane">
         <div className="fld">
-          <span className="fld-l">Applies to</span>
+          <span className="fld-l">{t("Applies to")}</span>
           <div className="member-pick">
             <button type="button"
               className={cx("pick-opt", scope === "default" && "is-active")}
               aria-pressed={scope === "default"}
               onClick={() => setScope("default")}>
-              <Icon name="users" size={13} /> Everyone here
+              <Icon name="users" size={13} /> {t("Everyone here")}
             </button>
             {others.map((m) => (
               <button key={m.id} type="button"
@@ -348,7 +358,7 @@ export function FilePermissionsDialog({ server, file, onClose, onSubmit }) {
         </div>
 
         <div className="fld">
-          <span className="fld-l">They can</span>
+          <span className="fld-l">{t("They can")}</span>
           <div className="perm-list">
             {RIGHTS.map(([key, label, hint]) => (
               <button key={key} type="button"
@@ -364,14 +374,13 @@ export function FilePermissionsDialog({ server, file, onClose, onSubmit }) {
             ))}
           </div>
           <div className="fld-hint">
-            You can only pass on what you hold yourself, and you always keep full
-            control of a file you shared.
+            {t("You can only pass on what you hold yourself, and you always keep full control of a file you shared.")}
           </div>
         </div>
 
         <div className="modal-actions">
-          <Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button icon="check" onClick={submit} disabled={busy}>Save</Button>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>{t("Cancel")}</Button>
+          <Button icon="check" onClick={submit} disabled={busy}>{t("Save")}</Button>
         </div>
       </div>
     </Modal>
@@ -380,6 +389,7 @@ export function FilePermissionsDialog({ server, file, onClose, onSubmit }) {
 
 /// Pick a channel or member to re-share a file into.
 export function ShareFileDialog({ server, file, onClose, onSubmit }) {
+  const { t } = useT();
   const [busy, setBusy] = useState(false);
   // Somewhere it already is, is not a destination.
   const channels = (server?.channels || []).filter(
@@ -394,13 +404,13 @@ export function ShareFileDialog({ server, file, onClose, onSubmit }) {
 
   return (
     <Modal open onClose={onClose} width={430} icon="swap"
-      title={`Share ${file.name}`}
-      sub="It is stored once, so this does not upload it again.">
+      title={t("Share {name}", { name: file.name })}
+      sub={t("It is stored once, so this does not upload it again.")}>
       <div className="creator-pane">
         <div className="fld">
-          <span className="fld-l">Channels</span>
+          <span className="fld-l">{t("Channels")}</span>
           <div className="member-pick">
-            {channels.length === 0 && <div className="fld-hint">Nowhere else to post it.</div>}
+            {channels.length === 0 && <div className="fld-hint">{t("Nowhere else to post it.")}</div>}
             {channels.map((c) => (
               <button key={c.id} type="button" className="pick-opt" disabled={busy}
                 onClick={() => pick({ channel: c.id })}>
@@ -410,9 +420,9 @@ export function ShareFileDialog({ server, file, onClose, onSubmit }) {
           </div>
         </div>
         <div className="fld">
-          <span className="fld-l">Direct message</span>
+          <span className="fld-l">{t("Direct message")}</span>
           <div className="member-pick">
-            {members.length === 0 && <div className="fld-hint">Nobody else has joined yet.</div>}
+            {members.length === 0 && <div className="fld-hint">{t("Nobody else has joined yet.")}</div>}
             {members.map((m) => (
               <button key={m.id} type="button" className="pick-opt" disabled={busy}
                 onClick={() => pick({ peer: m.id })}>
@@ -422,7 +432,7 @@ export function ShareFileDialog({ server, file, onClose, onSubmit }) {
           </div>
         </div>
         <div className="modal-actions">
-          <Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>{t("Cancel")}</Button>
         </div>
       </div>
     </Modal>

@@ -2497,6 +2497,7 @@ fn disconnecting_keeps_the_conversation_and_its_history() {
             },
             timestamp: chrono::Utc::now(),
             delivered: false,
+            queued_for: None,
         });
     let _rx = wire_session_for_test(&mut mgr, chat);
     assert!(mgr.is_connected(&chat));
@@ -2651,10 +2652,10 @@ fn an_unsigned_invite_cannot_change_an_existing_contact() {
     assert_eq!(mgr.contacts[&id].trust_state, TrustState::Verified);
 }
 
-/// One listener at a time: a second `start_host` is refused while the first
-/// is live (and so is relay hosting), but a placeholder whose session has
-/// died — its task gone, nothing listening — is cleared and replaced rather
-/// than blocking hosting for the rest of the process.
+/// One direct listener at a time: a second `start_host` is refused while the
+/// first is live, but a placeholder whose session has died — its task gone,
+/// nothing listening — is cleared and replaced rather than blocking hosting
+/// for the rest of the process.
 #[tokio::test]
 async fn hosting_twice_is_refused_but_a_dead_listener_is_replaced() {
     let mut mgr = ChatManager::default();
@@ -2665,10 +2666,6 @@ async fn hosting_twice_is_refused_but_a_dead_listener_is_replaced() {
         again.unwrap_err().to_string().contains("Already listening"),
         "a second listener was started"
     );
-    let relay = mgr
-        .start_host_via_relay("127.0.0.1:1", None, throwaway_key())
-        .await;
-    assert!(relay.unwrap_err().to_string().contains("Already hosting"));
     assert_eq!(
         mgr.chats.values().filter(|c| c.is_host_placeholder).count(),
         1
@@ -3381,4 +3378,742 @@ async fn redial_needs_a_dialled_address_and_respects_a_block() {
     let err = mgr.redial(chat, key).await.unwrap_err();
     assert!(err.to_string().contains("blocked"), "{err}");
     assert!(!mgr.is_connected(&chat));
+}
+
+// ── Writing to an offline peer ──────────────────────────────────────────────
+
+const PEER_KEY: &str = "aa11";
+
+/// A conversation with a verified peer and no session: the peer is offline.
+fn offline_verified_chat(mgr: &mut ChatManager) -> Uuid {
+    let id = Uuid::new_v4();
+    mgr.create_local_chat_for_test(id, "Offline".into());
+    mgr.chats.get_mut(&id).unwrap().peer_fingerprint = Some(PEER_KEY.into());
+    id
+}
+
+/// The texts on a session's control lane, in wire order.
+fn wire_texts(rx: &mut mpsc::UnboundedReceiver<ProtocolMessage>) -> Vec<String> {
+    let mut out = Vec::new();
+    while let Ok(frame) = rx.try_recv() {
+        if let ProtocolMessage::Text { text, .. } = frame {
+            out.push(text);
+        }
+    }
+    out
+}
+
+fn queued_count(mgr: &ChatManager, chat: Uuid) -> usize {
+    mgr.chats[&chat]
+        .messages
+        .iter()
+        .filter(|m| m.is_queued())
+        .count()
+}
+
+#[test]
+fn a_message_to_an_offline_peer_is_queued_and_sent_in_order_once_they_are_verified() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+
+    assert_eq!(
+        mgr.send_or_queue(chat, "first".into()).unwrap(),
+        SendOutcome::Queued
+    );
+    assert_eq!(
+        mgr.send_or_queue(chat, "second".into()).unwrap(),
+        SendOutcome::Queued
+    );
+    assert_eq!(texts(&mgr, chat), ["first", "second"]);
+    assert!(mgr.chats[&chat]
+        .messages
+        .iter()
+        .all(|m| m.from_me && m.queued_for.as_deref() == Some(PEER_KEY) && !m.delivered));
+
+    // The peer is back: a session attaches, but nothing leaves before the
+    // key is accepted — a message written now joins the queue behind them.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    assert_eq!(
+        mgr.send_or_queue(chat, "third".into()).unwrap(),
+        SendOutcome::Queued
+    );
+    assert!(wire_texts(&mut rx).is_empty(), "nothing before Ready");
+
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    assert_eq!(wire_texts(&mut rx), ["first", "second", "third"]);
+    assert_eq!(queued_count(&mgr, chat), 0);
+
+    // Sent through the ordinary path, so the receipt still lands.
+    let first = mgr.chats[&chat].messages[0].id;
+    mgr.handle_session_event(chat, SessionEvent::TextSendComplete { seq: 11 });
+    frame(
+        &mut mgr,
+        chat,
+        ProtocolMessage::Ack {
+            acked_seq: 11,
+            seq: 1,
+        },
+    );
+    let m = &mgr.chats[&chat].messages[0];
+    assert_eq!(m.id, first);
+    assert!(m.delivered);
+
+    // Live now: the next one goes straight out.
+    assert_eq!(
+        mgr.send_or_queue(chat, "live".into()).unwrap(),
+        SendOutcome::Sent
+    );
+    assert_eq!(wire_texts(&mut rx), ["live"]);
+}
+
+#[test]
+fn a_conversation_that_never_had_a_verified_peer_still_refuses() {
+    let (mut mgr, chat) = manager_with_chat("Fresh");
+    let err = mgr.send_or_queue(chat, "hello".into()).unwrap_err();
+    assert!(err.to_string().contains("Not connected"), "{err}");
+    assert!(mgr.chats[&chat].messages.is_empty(), "nothing kept");
+    assert!(mgr.send_or_queue(chat, "   ".into()).is_err());
+}
+
+#[test]
+fn queued_messages_are_held_when_the_peer_comes_back_with_another_key() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    mgr.send_or_queue(chat, "for the old key".into()).unwrap();
+    let id = mgr.chats[&chat].messages[0].id;
+
+    // The user accepted a changed key for this conversation.
+    mgr.chats.get_mut(&chat).unwrap().peer_fingerprint = Some("bb22".into());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+
+    assert!(
+        wire_texts(&mut rx).is_empty(),
+        "never sent to a key it was not written to"
+    );
+    assert_eq!(queued_count(&mgr, chat), 1);
+    assert!(mgr
+        .toasts
+        .iter()
+        .any(|t| t.message.contains("safety key changed")));
+
+    // Only an explicit send releases it.
+    mgr.send_queued_message(chat, id).unwrap();
+    assert_eq!(wire_texts(&mut rx), ["for the old key"]);
+    assert_eq!(queued_count(&mgr, chat), 0);
+    assert!(mgr.send_queued_message(chat, id).is_err(), "already sent");
+}
+
+#[test]
+fn send_queued_message_needs_a_verified_session() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    mgr.send_or_queue(chat, "wait".into()).unwrap();
+    let id = mgr.chats[&chat].messages[0].id;
+    assert!(mgr.send_queued_message(chat, id).is_err());
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    assert!(
+        mgr.send_queued_message(chat, id).is_err(),
+        "a session still waiting on its safety code is not ready"
+    );
+    assert!(wire_texts(&mut rx).is_empty());
+    assert_eq!(queued_count(&mgr, chat), 1);
+}
+
+#[test]
+fn a_waiting_message_can_be_deleted_but_a_sent_one_cannot() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    frame(&mut mgr, chat, text(1, "from them"));
+    mgr.chats.get_mut(&chat).unwrap().mark_read();
+    mgr.send_or_queue(chat, "oops".into()).unwrap();
+    mgr.send_or_queue(chat, "keep".into()).unwrap();
+    let oops = mgr.chats[&chat].messages[1].id;
+    let theirs = mgr.chats[&chat].messages[0].id;
+
+    mgr.discard_queued_message(chat, oops).unwrap();
+    assert_eq!(texts(&mgr, chat), ["from them", "keep"]);
+    assert_eq!(mgr.chats[&chat].unread_count(), 0, "read mark unchanged");
+    assert!(mgr.discard_queued_message(chat, oops).is_err());
+    assert!(
+        mgr.discard_queued_message(chat, theirs).is_err(),
+        "only a message still waiting can be deleted"
+    );
+}
+
+#[test]
+fn queued_messages_are_bounded_per_conversation() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    for i in 0..MAX_QUEUED_MESSAGES_PER_CHAT {
+        mgr.send_or_queue(chat, format!("m{i}")).unwrap();
+    }
+    assert!(mgr.send_or_queue(chat, "one too many".into()).is_err());
+    assert_eq!(queued_count(&mgr, chat), MAX_QUEUED_MESSAGES_PER_CHAT);
+}
+
+#[test]
+fn queued_text_is_bounded_in_bytes_per_conversation() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    let big = "x".repeat(MAX_QUEUED_BYTES_PER_CHAT / 2);
+    mgr.send_or_queue(chat, big.clone()).unwrap();
+    mgr.send_or_queue(chat, big).unwrap();
+    let err = mgr.send_or_queue(chat, "y".into()).unwrap_err();
+    assert!(err.to_string().contains("Too much"), "{err}");
+    assert_eq!(queued_count(&mgr, chat), 2);
+}
+
+#[test]
+fn a_blocked_peer_gets_nothing_queued() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    let contact = contact_with("Blocked", PEER_KEY, TrustState::Blocked);
+    mgr.contacts.insert(contact.id, contact);
+    assert!(mgr.send_or_queue(chat, "hi".into()).is_err());
+    assert!(mgr.chats[&chat].messages.is_empty());
+}
+
+#[test]
+fn queued_state_survives_a_history_round_trip_and_old_history_loads_unqueued() {
+    let m = Message::queued(
+        Uuid::new_v4(),
+        MessageContent::Text {
+            text: "later".into(),
+        },
+        PEER_KEY.into(),
+    );
+    let json = serde_json::to_string(&m).unwrap();
+    let back: Message = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.queued_for.as_deref(), Some(PEER_KEY));
+
+    // History written before the field existed.
+    let old = r#"{"id":"00000000-0000-0000-0000-000000000001","from_me":true,
+        "content":{"type":"text","text":"hi"},"timestamp":"2025-01-01T00:00:00Z","delivered":true}"#;
+    let old: Message = serde_json::from_str(old).unwrap();
+    assert!(!old.is_queued());
+    // And a sent message does not write the field at all.
+    assert!(!serde_json::to_string(&old).unwrap().contains("queued_for"));
+}
+
+// ── Found by driving two real app instances (Dec 2026) ──────────────────────
+
+/// A text the peer never acknowledged — because it was still deciding whether
+/// to trust us and then refused — read "sent" forever and existed nowhere.
+/// When the session ends it goes back to waiting, and the next session with
+/// the same key sends it again.
+#[test]
+fn a_text_the_peer_never_acknowledged_waits_again_after_the_session_ends() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    // An earlier receipt: this peer is known to acknowledge.
+    mgr.chats.get_mut(&chat).unwrap().messages.push(Message {
+        id: Uuid::new_v4(),
+        from_me: true,
+        content: MessageContent::Text {
+            text: "earlier".into(),
+        },
+        timestamp: chrono::Utc::now(),
+        delivered: true,
+        queued_for: None,
+    });
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    assert_eq!(
+        mgr.send_or_queue(chat, "into the void".into()).unwrap(),
+        SendOutcome::Sent
+    );
+    mgr.handle_session_event(chat, SessionEvent::TextSendComplete { seq: 5 });
+    assert_eq!(wire_texts(&mut rx), ["into the void"]);
+
+    mgr.handle_session_event(chat, SessionEvent::Disconnected);
+    assert_eq!(
+        queued_count(&mgr, chat),
+        1,
+        "the unacknowledged text was not re-queued"
+    );
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    assert_eq!(wire_texts(&mut rx), ["into the void"]);
+    assert_eq!(queued_count(&mgr, chat), 0);
+}
+
+/// An app that predates receipts acknowledges nothing; re-queuing for it
+/// would resend everything on every reconnect. Such a peer is one that talked
+/// on the session (it read ours, it wrote its own) and still sent no receipt.
+#[test]
+fn nothing_is_requeued_for_a_peer_that_never_sent_a_receipt() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    mgr.send_or_queue(chat, "hello".into()).unwrap();
+    mgr.handle_session_event(chat, SessionEvent::TextSendComplete { seq: 5 });
+    mgr.handle_session_event(
+        chat,
+        SessionEvent::MessageReceived(ProtocolMessage::Text {
+            text: "hi back".into(),
+            timestamp: 0,
+            seq: 1,
+        }),
+    );
+    mgr.handle_session_event(chat, SessionEvent::Disconnected);
+    assert_eq!(queued_count(&mgr, chat), 0);
+
+    // Nor when a later session with it is silent: having written to us once,
+    // it is not a peer still deciding, and an old app reads without a word.
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    mgr.send_or_queue(chat, "again".into()).unwrap();
+    mgr.handle_session_event(chat, SessionEvent::TextSendComplete { seq: 6 });
+    mgr.handle_session_event(chat, SessionEvent::Disconnected);
+    assert_eq!(
+        queued_count(&mgr, chat),
+        0,
+        "a silent legacy peer gets resends"
+    );
+}
+
+/// First contact, found on two real instances: the caller accepted the
+/// safety code first and wrote at once; the other side was still deciding,
+/// then refused. No receipt had ever been seen from that peer, so the text
+/// stayed "sent" forever, delivered nowhere. A session that ends without a
+/// single frame from the peer reads nothing of ours: the text waits again,
+/// and the toast says so instead of a bare "X disconnected".
+#[test]
+fn a_text_written_before_the_peer_accepted_waits_again_after_a_refusal() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    mgr.send_or_queue(chat, "before they accepted".into())
+        .unwrap();
+    mgr.handle_session_event(chat, SessionEvent::TextSendComplete { seq: 5 });
+    assert_eq!(wire_texts(&mut rx), ["before they accepted"]);
+    mgr.toasts.clear();
+
+    mgr.handle_session_event(chat, SessionEvent::Disconnected);
+    assert_eq!(queued_count(&mgr, chat), 1, "the refused text was lost");
+    assert!(
+        mgr.toasts
+            .iter()
+            .any(|t| t.message.contains("1 message did not get through")),
+        "nothing said the message did not arrive: {:?}",
+        mgr.toasts.iter().map(|t| &t.message).collect::<Vec<_>>()
+    );
+
+    // They accept next time: it goes, once.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    assert_eq!(wire_texts(&mut rx), ["before they accepted"]);
+}
+
+/// A dial that starts and fails between two polls of the shell left
+/// `is_connected` false on both sides of it, so a shell diffing that flag saw
+/// no change and kept the "Connected" it had fetched while the dial was in
+/// flight. The session epoch moves on both edges.
+#[test]
+fn the_session_epoch_moves_when_a_session_starts_and_ends() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    let before = mgr.session_epoch();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    assert!(mgr.is_connected(&chat) && !mgr.is_ready(&chat));
+    mgr.handle_session_event(chat, SessionEvent::Disconnected);
+    assert!(!mgr.is_connected(&chat));
+    assert_ne!(mgr.session_epoch(), before, "the failed dial left no trace");
+}
+
+/// Blocking promised that their attempts are refused without asking. A
+/// blocked caller still produced "you refused their safety code", a half-
+/// translated "tried to connect — refused" and "X disconnected" — three toasts
+/// per ring, as often as they liked to ring.
+#[test]
+fn a_blocked_caller_is_refused_without_a_word() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    mgr.block_chat_peer(chat).unwrap();
+    let key = mgr.chats[&chat].peer_fingerprint.clone().unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.toasts.clear();
+
+    mgr.handle_tofu_verification(chat, &key, "127.0.0.1:45376", "12-34-56");
+    mgr.handle_session_event(chat, SessionEvent::Error("Fingerprint rejected".into()));
+    mgr.handle_session_event(chat, SessionEvent::Disconnected);
+    assert!(
+        mgr.toasts.is_empty(),
+        "a blocked caller still made noise: {:?}",
+        mgr.toasts.iter().map(|t| &t.message).collect::<Vec<_>>()
+    );
+}
+
+/// Pressing Disconnect, or refusing a safety code, is news to nobody: the
+/// shell confirms it in its own words, and "X disconnected" or "you refused
+/// their safety code" after it contradicted or repeated that.
+#[test]
+fn hanging_up_or_refusing_is_not_announced_back_to_the_user() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    mgr.toasts.clear();
+    assert!(mgr.disconnect_chat(chat));
+    assert!(
+        mgr.toasts.is_empty(),
+        "{:?}",
+        mgr.toasts.iter().map(|t| &t.message).collect::<Vec<_>>()
+    );
+
+    // And the next session is not muted by the last one.
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Disconnected);
+    assert!(mgr
+        .toasts
+        .iter()
+        .any(|t| t.message.ends_with("disconnected")));
+}
+
+/// A relay session and a direct listener run side by side: refusing the relay
+/// while listening made the user drop every direct caller to use one. Each
+/// stops on its own, and the direct one is still the one auto-rehost keeps.
+#[tokio::test]
+async fn a_relay_session_opens_beside_a_direct_listener_and_each_stops_alone() {
+    let mut mgr = ChatManager::default();
+    let direct = mgr.start_host(0, throwaway_key()).await.unwrap();
+    let (relay, _token) = mgr
+        .start_host_via_relay("127.0.0.1:1", None, throwaway_key())
+        .await
+        .expect("relay refused beside a direct listener");
+    let second_relay = mgr
+        .start_host_via_relay("127.0.0.1:1", None, throwaway_key())
+        .await;
+    assert!(second_relay
+        .unwrap_err()
+        .to_string()
+        .contains("Already hosting"));
+    assert_eq!(
+        mgr.chats.values().filter(|c| c.is_host_placeholder).count(),
+        2
+    );
+    assert!(!mgr.check_rehost_needed());
+
+    // Stopping the relay keeps the direct listener.
+    mgr.delete_chat(relay);
+    assert!(mgr.chats.contains_key(&direct) && mgr.is_connected(&direct));
+    assert!(mgr.is_hosting && mgr.hosting_port.is_some());
+
+    // And the other way round.
+    let (relay, _token) = mgr
+        .start_host_via_relay("127.0.0.1:1", None, throwaway_key())
+        .await
+        .unwrap();
+    mgr.delete_chat(direct);
+    assert!(!mgr.chats.contains_key(&direct));
+    assert!(
+        mgr.chats.contains_key(&relay),
+        "stopping the direct listener stopped the relay"
+    );
+    assert!(mgr.hosting_port.is_none());
+    assert!(
+        !mgr.check_rehost_needed(),
+        "the stopped direct listener would come back"
+    );
+    mgr.stop_hosting();
+    assert!(!mgr.chats.values().any(|c| c.is_host_placeholder));
+}
+
+/// A typo'd address left an empty "127.0.0.1:12399" conversation in the list
+/// for good, sorted above the real ones.
+#[test]
+fn a_dial_that_never_connected_leaves_no_conversation_behind() {
+    let (mut mgr, chat) = manager_with_chat("127.0.0.1:12399");
+    mgr.get_chat_mut(chat).unwrap().dial_address = Some("127.0.0.1:12399".into());
+    mgr.handle_session_event(chat, SessionEvent::Error("Connection refused".into()));
+    mgr.handle_session_event(chat, SessionEvent::Disconnected);
+    assert!(
+        mgr.get_chat(chat).is_none(),
+        "the failed dial stayed in the list"
+    );
+    assert!(
+        !mgr.toasts
+            .iter()
+            .any(|t| t.message.contains("disconnected")),
+        "a dial that never connected was reported as a disconnection"
+    );
+
+    // A conversation with history is never swept, whatever its key state.
+    let (mut mgr, chat) = manager_with_chat("Kept");
+    mgr.get_chat_mut(chat).unwrap().peer_fingerprint = Some(PEER_KEY.into());
+    mgr.handle_session_event(chat, SessionEvent::Disconnected);
+    assert!(mgr.get_chat(chat).is_some());
+    assert!(mgr.toasts.iter().any(|t| t.message == "Kept disconnected"));
+}
+
+/// Deleting the listener's placeholder means "stop listening": removing only
+/// the placeholder left `is_hosting` set and auto-rehost reopened the port.
+#[test]
+fn deleting_the_listener_placeholder_stops_hosting() {
+    let (mut mgr, chat) = manager_with_chat("Host on :12345");
+    mgr.get_chat_mut(chat).unwrap().is_host_placeholder = true;
+    mgr.is_hosting = true;
+    mgr.hosting_port = Some(12345);
+    mgr.delete_chat(chat);
+    assert!(!mgr.is_hosting);
+    assert!(
+        !mgr.check_rehost_needed(),
+        "auto-rehost would reopen the port"
+    );
+}
+
+/// Closing the door to new peers and opening it again resumes listening on
+/// the same port; opening a door that was closed while not listening starts
+/// nothing.
+#[test]
+fn pausing_listening_remembers_the_port_for_resuming() {
+    let mut mgr = ChatManager::default();
+    mgr.is_hosting = true;
+    mgr.hosting_port = Some(23456);
+    mgr.pause_listening();
+    assert!(mgr.is_conversation_locked());
+    assert!(!mgr.is_hosting);
+    assert_eq!(mgr.resume_listening_port(), Some(23456));
+    assert!(!mgr.is_conversation_locked());
+
+    mgr.pause_listening();
+    assert_eq!(
+        mgr.resume_listening_port(),
+        None,
+        "resumed a listener that was not running"
+    );
+
+    // Closed, then listening started and stopped on purpose while closed:
+    // opening the door must not bring back the listener that was stopped.
+    mgr.is_hosting = true;
+    mgr.hosting_port = Some(23456);
+    mgr.pause_listening();
+    mgr.is_hosting = true;
+    mgr.hosting_port = Some(23457);
+    mgr.stop_hosting();
+    assert_eq!(
+        mgr.resume_listening_port(),
+        None,
+        "an explicit stop is permanent"
+    );
+}
+
+/// A verified conversation can be saved as a contact, which starts Verified
+/// (the accepted key is the verification) and is linked to the conversation.
+#[test]
+fn a_verified_conversation_can_be_saved_and_blocked() {
+    let (mut mgr, chat) = manager_with_chat("Sam");
+    assert!(
+        mgr.save_chat_as_contact(chat).is_err(),
+        "saved an unverified peer"
+    );
+    mgr.get_chat_mut(chat).unwrap().peer_fingerprint = Some(PEER_KEY.into());
+    let id = mgr.save_chat_as_contact(chat).unwrap();
+    assert_eq!(mgr.contacts[&id].name, "Sam");
+    assert_eq!(mgr.contacts[&id].trust_state, TrustState::Verified);
+    assert_eq!(mgr.contact_for_chat(chat).map(|c| c.id), Some(id));
+    assert_eq!(mgr.save_chat_as_contact(chat).unwrap(), id, "saved twice");
+
+    mgr.block_chat_peer(chat).unwrap();
+    assert_eq!(mgr.contacts[&id].trust_state, TrustState::Blocked);
+    assert!(mgr.is_fingerprint_blocked(PEER_KEY));
+}
+
+/// A caller refused at the prompt could ring again at once, as often as they
+/// liked: refusing *and blocking* keeps them out, contact or not.
+#[test]
+fn refusing_and_blocking_a_caller_blocks_their_key() {
+    let mut mgr = ChatManager::default();
+    let session = Uuid::new_v4();
+    mgr.create_local_chat_for_test(session, "127.0.0.1:48164".into());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.fingerprint_confirm_senders.insert(session, tx);
+    mgr.queue_fingerprint_prompt_for_test(PendingFingerprint {
+        fingerprint: "bb".repeat(32),
+        peer_name: "127.0.0.1:48164".into(),
+        sas: "11-22-33 🐔 🍎 🌻".into(),
+        session_id: session,
+        warning: None,
+    });
+    mgr.reject_and_block_fingerprint(session).unwrap();
+    assert!(mgr.is_fingerprint_blocked(&"bb".repeat(32)));
+    assert!(mgr.pending_fingerprint().is_none());
+}
+
+/// Importing the link of someone already verified in a conversation names
+/// that conversation and shares its verification, instead of showing the same
+/// person twice: "Alice — Unverified" and a verified "127.0.0.1:12345".
+#[test]
+fn a_signed_invite_for_a_verified_conversation_names_it_and_is_verified() {
+    let (mut mgr, chat) = manager_with_chat("127.0.0.1:12345");
+    mgr.get_chat_mut(chat).unwrap().peer_fingerprint = Some(PEER_KEY.into());
+    let contact = Contact {
+        id: Uuid::new_v4(),
+        name: "Alice".into(),
+        address: Some("127.0.0.1:12345".into()),
+        addresses: Vec::new(),
+        relay_server: None,
+        relay_token: None,
+        fingerprint: Some(PEER_KEY.into()),
+        public_key: None,
+        created_at: chrono::Utc::now(),
+        trust_state: TrustState::Unverified,
+        notes: String::new(),
+        tags: Vec::new(),
+        last_seen: None,
+    };
+    let id = mgr.import_contact_from_link(contact.clone(), true).unwrap();
+    assert_eq!(mgr.chats[&chat].title, "Alice");
+    assert_eq!(mgr.contacts[&id].trust_state, TrustState::Verified);
+
+    // A contact that already existed before the conversation was verified
+    // (an incoming call) gets linked when its signed link is pasted again.
+    let (mut mgr2, chat2) = manager_with_chat("127.0.0.1:12345");
+    let earlier = mgr2
+        .import_contact_from_link(contact.clone(), true)
+        .unwrap();
+    assert!(mgr2.contact_for_chat(chat2).is_none());
+    mgr2.get_chat_mut(chat2).unwrap().peer_fingerprint = Some(PEER_KEY.into());
+    assert_eq!(
+        mgr2.import_contact_from_link(contact.clone(), true)
+            .unwrap(),
+        earlier
+    );
+    assert_eq!(mgr2.contact_to_chat.get(&earlier), Some(&chat2));
+    assert_eq!(mgr2.chats[&chat2].title, "Alice");
+
+    // Unsigned: anyone could write it, so it may not rename or vouch.
+    let (mut mgr, chat) = manager_with_chat("127.0.0.1:12345");
+    mgr.get_chat_mut(chat).unwrap().peer_fingerprint = Some(PEER_KEY.into());
+    let id = mgr.import_contact_from_link(contact, false).unwrap();
+    assert_eq!(mgr.chats[&chat].title, "127.0.0.1:12345");
+    assert_eq!(mgr.contacts[&id].trust_state, TrustState::Unverified);
+}
+
+// ── Display names (`ProtocolMessage::Profile`) ─────────────────────────────
+
+fn profile(name: &str, seq: u64) -> SessionEvent {
+    SessionEvent::MessageReceived(ProtocolMessage::Profile {
+        name: name.to_string(),
+        seq,
+    })
+}
+
+/// Only a verified session hears our name, a rename reaches every one of
+/// them, and nothing goes out when there is no name to give.
+#[test]
+fn our_name_goes_out_on_ready_and_again_on_rename() {
+    let mut mgr = ChatManager::default();
+    let (chat, mut rx) = chat_with_session(&mut mgr, "Peer");
+    let sent = |rx: &mut mpsc::UnboundedReceiver<ProtocolMessage>| {
+        let mut names = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            if let ProtocolMessage::Profile { name, .. } = frame {
+                names.push(name);
+            }
+        }
+        names
+    };
+
+    // Not verified yet: a rename must not leak the name to a key nobody
+    // accepted.
+    mgr.set_my_display_name(Some("Zoë"));
+    assert!(sent(&mut rx).is_empty());
+
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    assert_eq!(sent(&mut rx), ["Zoë"]);
+
+    mgr.set_my_display_name(Some("  Zoë  "));
+    assert!(sent(&mut rx).is_empty(), "the same name is not re-sent");
+    mgr.set_my_display_name(Some("Zoé"));
+    assert_eq!(sent(&mut rx), ["Zoé"]);
+
+    // No name: the next session hears nothing.
+    mgr.set_my_display_name(None);
+    let (other, mut other_rx) = chat_with_session(&mut mgr, "Peer 2");
+    mgr.handle_session_event(other, SessionEvent::Ready);
+    assert!(sent(&mut other_rx).is_empty());
+}
+
+/// The peer's name is shown as the bytes spell it, and a saved contact's
+/// name — one the user chose or accepted — beats the one the peer chose.
+#[test]
+fn a_peer_name_is_cleaned_and_never_beats_a_contact_name() {
+    let (mut mgr, chat) = manager_with_chat("Peer ab12");
+    mgr.handle_session_event(chat, profile("ad\u{200B}min\u{202E}", 1));
+    assert_eq!(mgr.get_chat(chat).unwrap().title, "admin");
+    assert_eq!(
+        mgr.get_chat(chat).unwrap().peer_name.as_deref(),
+        Some("admin")
+    );
+
+    // Nothing printable: ignored, the last good name stays.
+    mgr.handle_session_event(chat, profile("\u{200B} \u{3164}", 2));
+    assert_eq!(mgr.get_chat(chat).unwrap().title, "admin");
+
+    let (mut mgr, chat) = manager_with_chat("Maman");
+    mgr.chats.get_mut(&chat).unwrap().peer_fingerprint = Some("ab".repeat(32));
+    mgr.add_contact("Maman".into(), None, Some("ab".repeat(32)), None);
+    mgr.handle_session_event(chat, profile("Mallory", 1));
+    assert_eq!(mgr.get_chat(chat).unwrap().title, "Maman");
+    assert_eq!(
+        mgr.get_chat(chat).unwrap().peer_name.as_deref(),
+        Some("Mallory")
+    );
+}
+
+/// A new name the peer announces is saved even when a contact's name keeps
+/// the title unchanged: the autosavers only write when the signature moves.
+#[test]
+fn a_new_peer_name_changes_the_persisted_signature() {
+    let (mut mgr, chat) = manager_with_chat("Maman");
+    mgr.chats.get_mut(&chat).unwrap().peer_fingerprint = Some("ab".repeat(32));
+    mgr.add_contact("Maman".into(), None, Some("ab".repeat(32)), None);
+    let before = mgr.persisted_signature();
+    mgr.handle_session_event(chat, profile("Mallory", 1));
+    assert_eq!(mgr.get_chat(chat).unwrap().title, "Maman");
+    assert_ne!(mgr.persisted_signature(), before);
+}
+
+/// A reconnect labels the conversation with the name the peer gave last time,
+/// not with the address it came from.
+#[test]
+fn a_reconnect_keeps_the_name_the_peer_gave() {
+    let (mut mgr, chat) = manager_with_chat("10.0.0.5:9000");
+    mgr.handle_session_event(chat, profile("Alice", 1));
+    connected(&mut mgr, chat, "10.0.0.5:9000");
+    assert_eq!(mgr.get_chat(chat).unwrap().title, "Alice");
+}
+
+/// History saved before names travelled loads, with no name.
+#[test]
+fn a_chat_saved_without_peer_name_loads() {
+    let old = serde_json::json!({
+        "id": Uuid::nil(),
+        "title": "Peer ab12",
+        "peer_fingerprint": null,
+        "participants": [],
+        "messages": [],
+        "created_at": "2026-01-01T00:00:00Z",
+    });
+    let chat: Chat = serde_json::from_value(old).expect("old chat loads");
+    assert_eq!(chat.peer_name, None);
 }

@@ -11,6 +11,9 @@ pub(crate) struct ConvSummary {
     /// preview with "You:" — without it a row cannot say whose turn it is.
     last_from_me: bool,
     connected: bool,
+    /// Connected and past verification on this side; `connected && !ready`
+    /// is still dialling or waiting on a safety-code answer.
+    ready: bool,
     placeholder: bool,
     kind: &'static str,
     transport: &'static str,
@@ -26,6 +29,10 @@ pub(crate) struct ConvSummary {
     dial_address: Option<String>,
     /// RFC 3339 timestamp of the newest message.
     last_at: Option<String>,
+    /// The peer is a saved contact (linked, or holding this key).
+    contact: bool,
+    /// That contact is blocked.
+    blocked: bool,
 }
 
 fn kind_str(k: messenger_core::types::ChatKind) -> &'static str {
@@ -66,6 +73,7 @@ pub(crate) async fn list_conversations(
                 last,
                 last_from_me: chat.messages.last().is_some_and(|m| m.from_me),
                 connected: mgr.is_connected(&id),
+                ready: mgr.is_ready(&id),
                 placeholder: chat.is_host_placeholder,
                 kind: kind_str(chat.kind),
                 transport: transport_str(chat.transport),
@@ -74,6 +82,10 @@ pub(crate) async fn list_conversations(
                 unread: chat.unread_count(),
                 dial_address: chat.dial_address.clone(),
                 last_at: chat.messages.last().map(|m| m.timestamp.to_rfc3339()),
+                contact: mgr.contact_for_chat(id).is_some(),
+                blocked: mgr
+                    .contact_for_chat(id)
+                    .is_some_and(|c| c.trust_state == messenger_core::types::TrustState::Blocked),
             });
         }
     }
@@ -252,22 +264,75 @@ pub(crate) async fn get_conversation(
     Ok(value)
 }
 
+/// What became of a message the composer sent.
+#[derive(Serialize)]
+pub(crate) struct SendResult {
+    /// The peer is offline (or not verified yet): the message is in the
+    /// conversation, marked waiting, and goes out when they are back.
+    queued: bool,
+}
+
+/// Send a text, or queue it while the peer is offline
+/// (`ChatManager::send_or_queue`). Still an error for a conversation that
+/// never had a verified peer — there is nobody to hold it for — so the
+/// composer keeps the text instead of clearing it.
 #[tauri::command]
 pub(crate) async fn send_message(
     id: String,
     text: String,
     state: tauri::State<'_, Bridge>,
-) -> Result<(), String> {
+) -> Result<SendResult, String> {
     ensure_ready(&state)?;
     let uuid = parse_id(&id)?;
+    let outcome = state
+        .manager
+        .lock()
+        .await
+        .send_or_queue(uuid, text)
+        .map_err(|e| e.to_string())?;
+    // No save: per-message saves are quadratic. The poll loop writes within
+    // `HISTORY_SAVE_MIN_INTERVAL` and window close flushes.
+    Ok(SendResult {
+        queued: outcome == SendOutcome::Queued,
+    })
+}
+
+/// Send one waiting message now — for a message held because the peer's key
+/// changed after it was written, which is never sent without being asked.
+#[tauri::command]
+pub(crate) async fn send_queued(
+    id: String,
+    message: String,
+    state: tauri::State<'_, Bridge>,
+) -> Result<(), String> {
+    ensure_ready(&state)?;
+    let chat_id = parse_id(&id)?;
+    let message_id = parse_id(&message)?;
     state
         .manager
         .lock()
         .await
-        .send_message(uuid, text)
+        .send_queued_message(chat_id, message_id)
+        .map_err(|e| e.to_string())
+}
+
+/// Delete a message that is still waiting to be sent.
+#[tauri::command]
+pub(crate) async fn discard_queued(
+    id: String,
+    message: String,
+    state: tauri::State<'_, Bridge>,
+) -> Result<(), String> {
+    ensure_ready(&state)?;
+    let chat_id = parse_id(&id)?;
+    let message_id = parse_id(&message)?;
+    state
+        .manager
+        .lock()
+        .await
+        .discard_queued_message(chat_id, message_id)
         .map_err(|e| e.to_string())?;
-    // No save: per-message saves are quadratic. The poll loop writes within
-    // `HISTORY_SAVE_MIN_INTERVAL` and window close flushes.
+    persist_history(&state.manager, &state.history_path, &state.saved_sig).await;
     Ok(())
 }
 

@@ -4,7 +4,9 @@
 use crate::*;
 use messenger_core::party::{ChannelKind, FilePermissions, Role, UploadTarget};
 use p2pem_classic::app::party_manager::{PartyDial, PartyManager};
-use p2pem_classic::app::saved_parties::{load_saved_parties, save_saved_parties, SavedParty};
+use p2pem_classic::app::saved_parties::{
+    load_saved_parties, open_party_password, save_saved_parties,
+};
 
 #[derive(Serialize)]
 pub(crate) struct PartyMemberDto {
@@ -112,6 +114,8 @@ pub(crate) struct PartyServerDto {
     fingerprint: String,
     status: &'static str,
     status_detail: Option<String>,
+    /// Disconnected but rejoining on its own (server restart, network change).
+    reconnecting: bool,
     member_id: Option<String>,
     channels: Vec<PartyChannelDto>,
     members: Vec<PartyMemberDto>,
@@ -197,6 +201,7 @@ fn server_dto(
         fingerprint: conn.server_fingerprint.clone(),
         status,
         status_detail,
+        reconnecting: conn.reconnect_pending(),
         member_id: conn.member_id.map(|m| m.to_string()),
         channels,
         members,
@@ -306,14 +311,18 @@ pub(crate) async fn party_join(
     let pk = lock_or_recover(&state.identity)
         .private_key()
         .map_err(|e| e.to_string())?;
-    let password = Some(password).filter(|p| !p.trim().is_empty());
+    let typed = Some(password).filter(|p| !p.trim().is_empty());
 
     // A saved pin always wins over the step-one fingerprint; it is compared
     // inside `connect_and_join` before the `Join` frame is written.
-    let saved = load_saved_parties(&state.parties_path)?;
-    let pinned = saved
+    let saved = load_saved_parties(&state.parties_path)?
         .into_iter()
-        .find(|p| p.address.eq_ignore_ascii_case(&address) && !p.fingerprint.is_empty())
+        .find(|p| p.address.eq_ignore_ascii_case(&address) && !p.fingerprint.is_empty());
+    // Left empty for a saved community, the password is the one kept for it
+    // (sealed to that address and pin, so it can only go to that server).
+    let key = state.manager.lock().await.history_key;
+    let password = typed.or_else(|| open_party_password(&key?, saved.as_ref()?));
+    let pinned = saved
         .map(|p| p.fingerprint)
         .or_else(|| fingerprint.filter(|f| !f.trim().is_empty()));
 
@@ -485,13 +494,47 @@ pub(crate) async fn party_clear_error(
     Ok(())
 }
 
+/// Rejoin a dropped community now, with the password this session joined with.
+/// `false` when there is nothing to rejoin with (a refused join, or a
+/// community never joined): the UI then asks for the password.
+#[tauri::command]
+pub(crate) async fn party_reconnect(
+    server: String,
+    state: tauri::State<'_, Bridge>,
+) -> Result<bool, String> {
+    ensure_ready(&state)?;
+    let sid = parse_id(&server)?;
+    Ok(state.party.lock().await.reconnect_now(sid))
+}
+
 /// The saved communities, for the join screen's one-click rejoin list.
 #[tauri::command]
 pub(crate) async fn party_saved(
     state: tauri::State<'_, Bridge>,
-) -> Result<Vec<SavedParty>, String> {
+) -> Result<Vec<SavedPartyDto>, String> {
     ensure_ready(&state)?;
-    load_saved_parties(&state.parties_path)
+    Ok(load_saved_parties(&state.parties_path)?
+        .into_iter()
+        .map(|p| SavedPartyDto {
+            has_password: p.password.is_some(),
+            address: p.address,
+            username: p.username,
+            name: p.name,
+            fingerprint: p.fingerprint,
+        })
+        .collect())
+}
+
+/// A saved community as the join screen sees it: whether a password is kept
+/// for it, never the sealed password itself.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SavedPartyDto {
+    address: String,
+    username: String,
+    name: String,
+    fingerprint: String,
+    has_password: bool,
 }
 
 /// Leave a community and forget it locally. The server keeps the membership,

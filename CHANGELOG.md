@@ -11,14 +11,57 @@ predate tagged releases.
 
 ## [Unreleased]
 
+## [1.18.0] - 2026-12-08
+
+> **Hosts that use a connection password: update them first.** The client now
+> proves it knows the password instead of sending it (protocol v5). An updated
+> client refuses to answer a host on 1.17 or older that asks for a password,
+> and says to update it. Older clients can still connect to an updated host,
+> and connections without a password are unaffected.
+>
+> **Community server operators: the default port is now 12346** (it was
+> 12345, the app's own port). A server started without `--port` moves when
+> upgraded; pass `--port 12345` to keep members' saved addresses working.
+>
+> The **Forest** and **Rosé** themes are gone; anyone using one is moved to
+> **Midnight**. Building from source now needs Rust 1.92.
+
 ### Added
 
+- Six new themes in Settings → Appearance: **Fjord**, **Abyss** and **Mocha**
+  (dark), **Paper**, **Lilac** and **Mint** (light). Every theme now shares one
+  finish (same type, same depth and glow recipe) and only changes colours, and
+  the logo takes each theme's own colours. The **Forest** and **Rosé** themes
+  are withdrawn; anyone using one is moved to **Midnight**.
 - A conversation you started by typing someone's address now offers
   **Reconnect** once they go offline: the app remembers the address you dialled
   and calls it again into the same conversation. Before, it could only offer to
   copy your invite link. The peer's key is still checked on every reconnect.
+- **Write to a contact who is offline.** The desktop app keeps the message box
+  for a verified contact who has gone offline. What you write is saved in the
+  conversation as **waiting** and sent, in order, as soon as they reconnect and
+  present the key you verified. If their key has changed in the meantime, the
+  waiting messages are held until you choose to send or delete them. Files are
+  not queued, and a conversation that was never verified still cannot be
+  written to offline.
+- **The desktop app is available in French.** Choose the language in Settings
+  → Appearance, or on the unlock screen; the default follows the system
+  language.
+- **Your contacts see your name.** The name you picked travels to the person
+  you connect with once you have both accepted the safety code, and their
+  conversation shows it instead of an address or "Peer 8de3…". Renaming
+  yourself updates it on their side straight away. A name you gave the
+  conversation, or a saved contact's name, still wins. Someone on 1.17.0 or
+  older connects as before and keeps their old label (new `Profile` frame,
+  ignored by older versions; no protocol version change).
 
 ### Changed
+
+- The community server (`messenger-server`) now listens on **12346** by
+  default, and the app dials 12346 when a community address has no port. It
+  used 12345, the app's own port, so the two could not run on one machine. A
+  server that relied on the default moves to 12346 when upgraded: start it
+  with `--port 12345` to keep members' saved addresses working.
 
 - `curve25519-dalek` 5.0.0 → 5.1.0 for RUSTSEC-2026-0620 (wrong results from
   the AVX-512 backend on attacker-chosen points). This app never enabled that
@@ -28,6 +71,79 @@ predate tagged releases.
 - The Linux `.deb` and `.rpm` packages recommend `xdg-desktop-portal-gtk` or
   `zenity`. Without either, "Send file" and other file pickers did nothing at
   all on a minimal desktop.
+
+- The community server and the relay server shut down cleanly on Ctrl+C or
+  SIGTERM (what `docker stop` and systemd send), logging that a stop was
+  requested, instead of being killed mid-write.
+
+- **Desktop app redesign.** The shell, conversation list and thread, every
+  full-width page and the main dialogs were reworked against today's best chat
+  apps:
+  - The app carries its real logo (the bubble from the app icon), and its accent
+    is taken from it: a blue-indigo with white ink.
+  - The design-system typefaces (IBM Plex Sans, Space Grotesk, IBM Plex Mono)
+    are bundled locally. Nothing is fetched from a third party.
+  - Sent messages are filled bubbles, grouped by turn, with the time and
+    delivery ticks inside.
+  - File cards are one line, and a received program (`.exe`, `.lnk`, …) is
+    labelled as one before anyone clicks it.
+  - The app-wide title bar is gone. Accepting new peers is a labelled switch in
+    the sidebar, and the theme lives in Settings.
+  - Trust is said in words ("Verified" / "Not verified"), with an encryption note
+    at the top of every direct conversation and a verdict in Conversation info.
+  - The verification dialog shows the safety code laid out for reading aloud and
+    the route (direct or relay). It warns, with trusting made deliberate, when a
+    contact you verified presents a different key.
+  - Offline conversations end in one action: Reconnect, or Copy invite link when
+    there is no saved address. A listening conversation shows the addresses to
+    share, an invite link and Stop listening.
+  - Contacts, Relays, Communities and Settings share one page template (Settings
+    has a section index). New connection keeps its Direct / Via relay choice
+    under Dial and Host, with the action in a footer.
+  - Daylight was redesigned, and every text colour holds at least 4.5:1 in all
+    five themes.
+- **Desktop app, second pass after an independent review.**
+  - **Reachability:** listening is no longer shown as a conversation. A single
+    status under the Chats title shows whether you are listening and whether new
+    peers are accepted. It opens a panel with the addresses to share, your invite
+    link, an "Accept new peers" switch and Start/Stop listening.
+  - **Trust:**
+    - Conversation info puts your fingerprint beside theirs, so a later check is
+      a real comparison.
+    - Accepting a changed key reads "trust new key".
+    - Relay copy now says what a relay *can* see (both IP addresses and when you
+      talk), as well as what it can't.
+    - A community's server key has a colour grid, a Copy button and a "pinned"
+      marker.
+  - **Accessibility:**
+    - The conversation is announced as it arrives, with who wrote each message.
+      Reading history is no longer interrupted: a "New messages" pill appears
+      instead.
+    - Arrow keys work in the conversation list and in menus.
+    - Ctrl +/− zoom works, and there is a Text size setting.
+    - Focus is visible inside sent bubbles, and controls in Daylight have
+      clearer edges.
+    - Password fields have real labels.
+  - **Look:**
+    - Sent bubbles carry a hint of the logo's teal.
+    - The list rows and the header show fewer badges.
+    - The date separator is quieter.
+    - Settings is centred like the other pages.
+  - **Offline:** a failed Reconnect says why and what the other person needs to
+    do.
+
+
+- The test suite was audited and restructured: the client's 21 integration
+  test binaries are one, with one shared harness; tests that could not fail
+  (Mutex and `HashMap` round-trips, assertion-free checks, negative checks
+  that only waited) were removed or rewritten against a barrier; the key
+  schedule is pinned by known answers; TUI tests no longer touch the real
+  data directory; a flaky test now fails CI. The Rust suite runs in about 30 s
+  instead of 44 s with the desktop bridge included.
+
+- Desktop: the dropdowns (notification content, community roles) follow the
+  theme instead of opening as a white system list, and the "What
+  notifications show" row in Settings lines up like the others.
 
 ### Security
 
@@ -68,6 +184,82 @@ predate tagged releases.
   toast.
 
 ### Fixed
+
+- The invite link in New connection now includes your public address once
+  the router has reported it (up to about 15 seconds after you start
+  listening). A link copied before then carried only your local address.
+- A message written to someone who then refused the safety code no longer
+  reads "sent" forever. On first contact no receipt had been seen from that
+  peer yet, so the earlier fix did not apply; a session that ends without a
+  word from the peer now puts what it carried back in the queue, and the
+  toast says it did not get through.
+- A Reconnect that fails no longer leaves the conversation showing
+  "Connected": a dial that started and failed between two refreshes was
+  invisible to the window. A session still dialling or waiting on a safety
+  code now reads "Connecting…".
+- Blocking is silent, as promised: a blocked caller is refused with no toast
+  (it used to raise "you refused their safety code" and a half-English
+  "tried to connect" every time they rang). A blocked conversation says so,
+  offers Unblock, and no longer offers to queue messages. Pressing
+  Disconnect or refusing a code is no longer echoed back as "X disconnected".
+- Listening survives a restart: starting it turns on "Listen automatically
+  at startup" with the port actually used (a port picked because 12345 was
+  taken used to fall back to 12345), and stopping it turns that off.
+- A relay session can be opened while listening directly; each stops on its
+  own. After it opens, the dialog offers Done, and it closes itself when the
+  other person connects.
+- The conversation opens by itself once both safety codes are accepted (or a
+  relay session connects), instead of leaving "Select a conversation".
+- A sent file reads "Sent — not saved yet" until the receiver
+  saves it (they may still have to accept it), instead of a "File sent" toast before they had even accepted it.
+- A community owner asked for the password after a server restart is told
+  why: the one-time owner token was used up.
+- French: "Connexion avec X terminée" and "Vous avez bloqué X" instead of
+  "déconnecté(e)" / "bloqué(e)"; a blocked contact no longer reads "Bloqué"
+  twice.
+- Messages from the app's core (toasts and errors) are translated, and say
+  why in plain words: "nobody is listening at that address" instead of
+  "Connection refused (os error 111)". Errors now go away after 20 seconds,
+  the same message is shown once, and toasts that only repeated what the
+  screen already said ("Listening on port…", "Chat deleted") are gone.
+- Setting a password now also asks for your name (optional), so contacts no
+  longer all see "User".
+- The invite tab warns when you are not listening, since the link cannot reach
+  you until you are; long links are shown on three lines.
+- The safety-code prompt closes the New connection dialog instead of opening
+  underneath it. The Host pane shows **Done** once you are listening, and shows
+  your address straight away if you already were.
+- Communities rejoin on their own after a server restart or a network drop
+  (same pinned key), and every saved community is rejoined when the app is
+  unlocked, so a password is typed once, not at every launch. It is kept in
+  `parties.json` sealed under your identity's history key and bound to that
+  community's address and pinned key, and forgotten when the server refuses
+  it. **Rejoin** no longer asks for the password again. After a wrong password the screen says
+  so once, hides member-only controls, and does not ask to verify the server
+  again. The username starts as your own name, and the join form says where
+  the owner claim token goes.
+- A sent file's card says **Delivered** once it is, not "Sent" beside a double
+  tick.
+- A port already in use says so and fills in the next one.
+- Changing the text size keeps the clicked button on screen.
+
+- **Stop listening** now stops listening. It deleted the "listening" row and the
+  app opened the port again a second later; it now really stops, and turning
+  **Accept new connections** back on resumes on the same port.
+- A conversation menu now has **Disconnect**, **Save to contacts** and
+  **Block**, and the safety-code prompt has **Reject and block** and an
+  optional name for the person, so an unknown caller no longer stays
+  "Peer 1a2b3c4d" forever.
+- The safety code reads `31 85 18` again instead of `31 │ -85-18`.
+- Messages that arrived while another tab (Contacts, Settings…) was open are no
+  longer marked read behind your back.
+- Dialling a wrong address no longer leaves an empty conversation behind, and
+  the other person quitting no longer shows a red "early eof" error, just
+  "… disconnected".
+- Messages still unconfirmed when a connection drops are put back in the queue
+  and sent again on reconnect, instead of looking delivered.
+- Importing the signed invite of someone you already verified links the
+  contact to that conversation and gives it their name.
 
 - A desktop host with one peer connected said "2 connected": the listener
   waiting for the next peer was counted as a person. Starting to host also
@@ -189,78 +381,6 @@ predate tagged releases.
   formatting character, and names and message text are bidi-isolated. Text
   dialogs open with the field focused again, and return focus to what opened
   them.
-
-### Changed
-
-- The community server and the relay server shut down cleanly on Ctrl+C or
-  SIGTERM (what `docker stop` and systemd send), logging that a stop was
-  requested, instead of being killed mid-write.
-
-- **Desktop app redesign.** The shell, conversation list and thread, every
-  full-width page and the main dialogs were reworked against today's best chat
-  apps:
-  - The app carries its real logo (the bubble from the app icon), and its accent
-    is taken from it: a blue-indigo with white ink.
-  - The design-system typefaces (IBM Plex Sans, Space Grotesk, IBM Plex Mono)
-    are bundled locally. Nothing is fetched from a third party.
-  - Sent messages are filled bubbles, grouped by turn, with the time and
-    delivery ticks inside.
-  - File cards are one line, and a received program (`.exe`, `.lnk`, …) is
-    labelled as one before anyone clicks it.
-  - The app-wide title bar is gone. Accepting new peers is a labelled switch in
-    the sidebar, and the theme lives in Settings.
-  - Trust is said in words ("Verified" / "Not verified"), with an encryption note
-    at the top of every direct conversation and a verdict in Conversation info.
-  - The verification dialog shows the safety code laid out for reading aloud and
-    the route (direct or relay). It warns, with trusting made deliberate, when a
-    contact you verified presents a different key.
-  - Offline conversations end in one action: Reconnect, or Copy invite link when
-    there is no saved address. A listening conversation shows the addresses to
-    share, an invite link and Stop listening.
-  - Contacts, Relays, Communities and Settings share one page template (Settings
-    has a section index). New connection keeps its Direct / Via relay choice
-    under Dial and Host, with the action in a footer.
-  - Daylight was redesigned, and every text colour holds at least 4.5:1 in all
-    five themes.
-- **Desktop app, second pass after an independent review.**
-  - **Reachability:** listening is no longer shown as a conversation. A single
-    status under the Chats title shows whether you are listening and whether new
-    peers are accepted. It opens a panel with the addresses to share, your invite
-    link, an "Accept new peers" switch and Start/Stop listening.
-  - **Trust:**
-    - Conversation info puts your fingerprint beside theirs, so a later check is
-      a real comparison.
-    - Accepting a changed key reads "trust new key".
-    - Relay copy now says what a relay *can* see (both IP addresses and when you
-      talk), as well as what it can't.
-    - A community's server key has a colour grid, a Copy button and a "pinned"
-      marker.
-  - **Accessibility:**
-    - The conversation is announced as it arrives, with who wrote each message.
-      Reading history is no longer interrupted: a "New messages" pill appears
-      instead.
-    - Arrow keys work in the conversation list and in menus.
-    - Ctrl +/− zoom works, and there is a Text size setting.
-    - Focus is visible inside sent bubbles, and controls in Daylight have
-      clearer edges.
-    - Password fields have real labels.
-  - **Look:**
-    - Sent bubbles carry a hint of the logo's teal.
-    - The list rows and the header show fewer badges.
-    - The date separator is quieter.
-    - Settings is centred like the other pages.
-  - **Offline:** a failed Reconnect says why and what the other person needs to
-    do.
-
-
-- The test suite was audited and restructured: the client's 21 integration
-  test binaries are one, with one shared harness; tests that could not fail
-  (Mutex and `HashMap` round-trips, assertion-free checks, negative checks
-  that only waited) were removed or rewritten against a barrier; the key
-  schedule is pinned by known answers; TUI tests no longer touch the real
-  data directory; a flaky test now fails CI. The Rust suite runs in about 30 s
-  instead of 44 s with the desktop bridge included.
-
 
 ### Dependencies
 
@@ -1887,7 +2007,8 @@ predate tagged releases.
 - Basic chat functionality, end-to-end encryption (RSA + AES-GCM), file
   transfer, a simple GUI, and message history persistence.
 
-[Unreleased]: https://github.com/fibo3090-code/secure-p2p-chat/compare/v1.17.0...HEAD
+[Unreleased]: https://github.com/fibo3090-code/secure-p2p-chat/compare/v1.18.0...HEAD
+[1.18.0]: https://github.com/fibo3090-code/secure-p2p-chat/compare/v1.17.0...v1.18.0
 [1.17.0]: https://github.com/fibo3090-code/secure-p2p-chat/compare/v1.16.2...v1.17.0
 [1.16.2]: https://github.com/fibo3090-code/secure-p2p-chat/compare/v1.16.1...v1.16.2
 [1.16.1]: https://github.com/fibo3090-code/secure-p2p-chat/compare/v1.16.0...v1.16.1

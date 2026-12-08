@@ -147,6 +147,75 @@ pub struct PartyServerConn {
     /// Single-frame downloads awaiting `FileData`, keyed by content hash.
     /// `UNKNOWN_FILE_ERROR` (not hash-correlated) or a disconnect fails them all.
     pending_downloads: HashMap<String, oneshot::Sender<Result<Vec<u8>, String>>>,
+    /// The password this connection joined with, so a dropped connection can
+    /// rejoin on its own (a shell may also keep it, sealed, for the next
+    /// launch: see [`PartyServerConn::password_to_remember`]).
+    /// Without it a server restart left every member "Disconnected" until each
+    /// one typed the password again.
+    rejoin_password: Option<String>,
+    /// Whether `rejoin_password` can be sent again. Not after a refusal, and
+    /// not when it was the one-time owner claim token: the server consumed it,
+    /// so the owner has to type the community password next time.
+    rejoin_known: bool,
+    /// Automatic reconnection after a drop (see [`PartyManager::due_reconnects`]).
+    reconnect: ReconnectState,
+}
+
+/// Backoff bookkeeping for one dropped connection.
+#[derive(Debug, Default, Clone)]
+struct ReconnectState {
+    /// Failed attempts since the connection was last joined.
+    attempts: u32,
+    /// When the next attempt may start; `None` = not scheduled.
+    next_at: Option<std::time::Instant>,
+    /// A dial is running; do not start another.
+    in_flight: bool,
+}
+
+/// The server's one-time owner claim token is 32 lowercase hex characters
+/// (`new_owner_claim_token`). Joining with it works once.
+fn looks_like_claim_token(password: &str) -> bool {
+    password.len() == 32
+        && password
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Joined as the Owner with something shaped like the claim token: the
+/// server spent it, so it must not be sent on a reconnect (it would only be
+/// refused). The shape alone is not enough — a community password can be 32
+/// hex characters too — so this waits for the member list to say Owner.
+fn forget_spent_claim_token(conn: &mut PartyServerConn) {
+    let Some(me) = conn.member_id else { return };
+    let owner = conn
+        .members
+        .iter()
+        .any(|m| m.id == me && m.role == Role::Owner);
+    if owner
+        && conn
+            .rejoin_password
+            .as_deref()
+            .is_some_and(looks_like_claim_token)
+    {
+        conn.rejoin_password = None;
+        conn.rejoin_known = false;
+    }
+}
+
+/// Reconnect delays: quick at first (a server restart takes seconds), then
+/// once a minute, and never give up while the app is open.
+fn reconnect_delay(attempts: u32) -> std::time::Duration {
+    const STEPS: [u64; 6] = [2, 4, 8, 15, 30, 60];
+    std::time::Duration::from_secs(STEPS[(attempts as usize).min(STEPS.len() - 1)])
+}
+
+/// A dropped community connection that is due for another try.
+#[derive(Debug, Clone)]
+pub struct ReconnectPlan {
+    pub server_id: Uuid,
+    pub address: String,
+    /// The pinned fingerprint: a reconnect never trusts a new key.
+    pub fingerprint: String,
 }
 
 impl PartyServerConn {
@@ -178,6 +247,47 @@ impl PartyServerConn {
             incoming_rx,
             pending_downloads: HashMap::new(),
             chunked_downloads: HashMap::new(),
+            rejoin_password: None,
+            rejoin_known: false,
+            reconnect: ReconnectState::default(),
+        }
+    }
+
+    /// The password a later launch may rejoin with: the one this connection
+    /// joined with, while it is still good. `None` after a refusal, for a spent
+    /// owner claim token, and for an open community.
+    pub fn password_to_remember(&self) -> Option<&str> {
+        if self.rejoin_known {
+            self.rejoin_password.as_deref()
+        } else {
+            None
+        }
+    }
+
+    /// Dropped, and a rejoin is scheduled or running.
+    pub fn reconnect_pending(&self) -> bool {
+        self.status == PartyStatus::Disconnected
+            && (self.reconnect.in_flight || self.reconnect.next_at.is_some())
+    }
+
+    /// The connection dropped: if it had been joined, schedule a rejoin.
+    fn mark_disconnected(&mut self) {
+        // A refused join stays refused: retrying a wrong password is a guessing
+        // loop, and the server counts those.
+        if matches!(self.status, PartyStatus::Rejected(_)) {
+            return;
+        }
+        let was_live = self.status != PartyStatus::Disconnected;
+        self.status = PartyStatus::Disconnected;
+        fail_pending_downloads(self, "connection closed");
+        if was_live
+            && self.member_id.is_some()
+            && self.rejoin_known
+            && self.reconnect.next_at.is_none()
+            && !self.reconnect.in_flight
+        {
+            self.reconnect.next_at =
+                Some(std::time::Instant::now() + reconnect_delay(self.reconnect.attempts));
         }
     }
 
@@ -402,7 +512,7 @@ impl PartyManager {
     ) -> Result<PartyDial> {
         use messenger_core::party::PartyClient;
 
-        let (host, port) = parse_host_port(address, Some(messenger_core::PORT_DEFAULT))?;
+        let (host, port) = parse_host_port(address, Some(messenger_core::PARTY_PORT_DEFAULT))?;
         // Bounded: callers hold their UI loop or the party lock (TUI-08, APP-10).
         let client = tokio::time::timeout(PARTY_CONNECT_TIMEOUT, async {
             let stream = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
@@ -459,43 +569,17 @@ impl PartyManager {
             client,
             fingerprint,
         } = verified;
-        let (mut reader, mut writer) = client.split();
+        let (outgoing_tx, incoming_rx) = spawn_pumps(client);
 
-        let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<PartyRequest>();
-        let (incoming_tx, incoming_rx) = mpsc::unbounded_channel::<Incoming>();
-
-        // Two independent pumps, one per direction: `recv_framed` is not
-        // cancel-safe, so a read must never lose a `select!` race mid-frame.
-        tokio::spawn(async move {
-            let send_requests = async {
-                while let Some(req) = outgoing_rx.recv().await {
-                    if writer.send(&req).await.is_err() {
-                        break;
-                    }
-                }
-            };
-            let forward_responses = async {
-                while let Ok(resp) = reader.recv().await {
-                    if incoming_tx.send(Incoming::Response(resp)).is_err() {
-                        break;
-                    }
-                }
-            };
-            // Either ending ends the connection; nothing reads after it.
-            tokio::select! {
-                _ = send_requests => {}
-                _ = forward_responses => {}
-            }
-            let _ = incoming_tx.send(Incoming::Disconnected);
-        });
-
-        let conn = PartyServerConn::new(
+        let mut conn = PartyServerConn::new(
             address,
             username,
             fingerprint.clone(),
             outgoing_tx,
             incoming_rx,
         );
+        conn.rejoin_password = password.clone();
+        conn.rejoin_known = true;
         conn.send(PartyRequest::Join {
             username: username.to_string(),
             password,
@@ -511,6 +595,158 @@ impl PartyManager {
         })
     }
 
+    /// Dropped connections whose next reconnect attempt is due, marked as in
+    /// flight. The shell dials each (with no lock held — see [`Self::dial`])
+    /// against the pinned fingerprint, then calls [`Self::reattach`] or
+    /// [`Self::reconnect_failed`].
+    pub fn due_reconnects(&mut self, now: std::time::Instant) -> Vec<ReconnectPlan> {
+        let mut plans = Vec::new();
+        for (id, conn) in self.servers.iter_mut() {
+            let due = conn.status == PartyStatus::Disconnected
+                && !conn.reconnect.in_flight
+                && conn.reconnect.next_at.is_some_and(|t| t <= now)
+                && !conn.server_fingerprint.is_empty();
+            if due {
+                conn.reconnect.in_flight = true;
+                conn.reconnect.next_at = None;
+                plans.push(ReconnectPlan {
+                    server_id: *id,
+                    address: conn.address.clone(),
+                    fingerprint: conn.server_fingerprint.clone(),
+                });
+            }
+        }
+        plans
+    }
+
+    /// Cut a live connection from this side, as a network drop or a server
+    /// restart would: the pumps end and the manager sees `Disconnected`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn drop_connection_for_test(&mut self, server_id: Uuid) {
+        if let Some(conn) = self.servers.get_mut(&server_id) {
+            conn.outgoing_tx = mpsc::unbounded_channel().0;
+        }
+    }
+
+    /// Ask for an immediate reconnect of a dropped community (the Rejoin button
+    /// when the password is still known). Returns false when there is nothing
+    /// to retry with, and the shell should ask for the password instead.
+    pub fn reconnect_now(&mut self, server_id: Uuid) -> bool {
+        let Some(conn) = self.servers.get_mut(&server_id) else {
+            return false;
+        };
+        if conn.status != PartyStatus::Disconnected
+            || conn.member_id.is_none()
+            || !conn.rejoin_known
+        {
+            return false;
+        }
+        if !conn.reconnect.in_flight {
+            conn.reconnect.next_at = Some(std::time::Instant::now());
+        }
+        true
+    }
+
+    /// A reconnect attempt failed: back off and try again later.
+    pub fn reconnect_failed(&mut self, server_id: Uuid, error: &str) {
+        if let Some(conn) = self.servers.get_mut(&server_id) {
+            conn.reconnect.in_flight = false;
+            conn.reconnect.attempts = conn.reconnect.attempts.saturating_add(1);
+            // A changed key is not a network blip: stop and say so.
+            if error.starts_with("SECURITY") {
+                conn.last_error = Some(error.to_string());
+                conn.reconnect.next_at = None;
+                return;
+            }
+            conn.reconnect.next_at =
+                Some(std::time::Instant::now() + reconnect_delay(conn.reconnect.attempts));
+        }
+    }
+
+    /// Rejoin a dropped community on a freshly verified connection, keeping its
+    /// id (the UI's selection) and the history already on screen.
+    pub fn reattach(&mut self, server_id: Uuid, verified: VerifiedParty) -> Result<()> {
+        let Some(old) = self.servers.remove(&server_id) else {
+            bail!("unknown community");
+        };
+        if verified.fingerprint != old.server_fingerprint {
+            let fp = old.server_fingerprint.clone();
+            self.servers.insert(server_id, old);
+            bail!(
+                "SECURITY: the server's key changed (expected {}…)",
+                &fp[..16.min(fp.len())]
+            );
+        }
+        let (outgoing_tx, incoming_rx) = spawn_pumps(verified.client);
+        let mut conn = PartyServerConn::new(
+            &old.address,
+            &old.username,
+            old.server_fingerprint.clone(),
+            outgoing_tx,
+            incoming_rx,
+        );
+        conn.server_name = old.server_name;
+        conn.messages = old.messages;
+        // Sends that never got an answer are gone with the old connection; the
+        // history refetch shows what the server actually stored.
+        for thread in conn.messages.values_mut() {
+            thread.retain(|e| e.seq != 0);
+        }
+        conn.rejoin_password = old.rejoin_password.clone();
+        conn.rejoin_known = old.rejoin_known;
+        conn.send(PartyRequest::Join {
+            username: old.username,
+            password: old.rejoin_password,
+        })?;
+        conn.send(PartyRequest::ListChannels)?;
+        conn.send(PartyRequest::ListMembers)?;
+        self.servers.insert(server_id, conn);
+        Ok(())
+    }
+}
+
+/// Start the two pumps of a verified connection: one per direction, because
+/// `recv_framed` is not cancel-safe, so a read must never lose a `select!`
+/// race mid-frame.
+fn spawn_pumps(
+    client: messenger_core::party::PartyClient<tokio::net::TcpStream>,
+) -> (
+    mpsc::UnboundedSender<PartyRequest>,
+    mpsc::UnboundedReceiver<Incoming>,
+) {
+    let (mut reader, mut writer) = client.split();
+
+    let (outgoing_tx, mut outgoing_rx) = mpsc::unbounded_channel::<PartyRequest>();
+    let (incoming_tx, incoming_rx) = mpsc::unbounded_channel::<Incoming>();
+
+    // Two independent pumps, one per direction: `recv_framed` is not
+    // cancel-safe, so a read must never lose a `select!` race mid-frame.
+    tokio::spawn(async move {
+        let send_requests = async {
+            while let Some(req) = outgoing_rx.recv().await {
+                if writer.send(&req).await.is_err() {
+                    break;
+                }
+            }
+        };
+        let forward_responses = async {
+            while let Ok(resp) = reader.recv().await {
+                if incoming_tx.send(Incoming::Response(resp)).is_err() {
+                    break;
+                }
+            }
+        };
+        // Either ending ends the connection; nothing reads after it.
+        tokio::select! {
+            _ = send_requests => {}
+            _ = forward_responses => {}
+        }
+        let _ = incoming_tx.send(Incoming::Disconnected);
+    });
+    (outgoing_tx, incoming_rx)
+}
+
+impl PartyManager {
     /// Post a message to a channel (shown locally right away).
     pub fn post(&mut self, server_id: Uuid, channel: Uuid, text: String) -> Result<()> {
         let conn = self.conn_mut(server_id)?;
@@ -812,14 +1048,10 @@ impl PartyManager {
             loop {
                 match conn.incoming_rx.try_recv() {
                     Ok(Incoming::Response(resp)) => apply(conn, resp),
-                    Ok(Incoming::Disconnected) => {
-                        conn.status = PartyStatus::Disconnected;
-                        fail_pending_downloads(conn, "connection closed");
-                    }
+                    Ok(Incoming::Disconnected) => conn.mark_disconnected(),
                     Err(mpsc::error::TryRecvError::Empty) => break,
                     Err(mpsc::error::TryRecvError::Disconnected) => {
-                        conn.status = PartyStatus::Disconnected;
-                        fail_pending_downloads(conn, "connection closed");
+                        conn.mark_disconnected();
                         break;
                     }
                 }
@@ -888,6 +1120,9 @@ impl PartyManager {
             incoming_rx,
             pending_downloads: HashMap::new(),
             chunked_downloads: HashMap::new(),
+            rejoin_password: None,
+            rejoin_known: false,
+            reconnect: ReconnectState::default(),
         };
         let id = Uuid::new_v4();
         self.servers.insert(id, conn);
@@ -997,11 +1232,18 @@ fn apply(conn: &mut PartyServerConn, resp: PartyResponse) {
             conn.member_id = Some(member_id);
             conn.server_name = server_name;
             conn.status = PartyStatus::Joined;
+            conn.reconnect = ReconnectState::default();
             seed_history(conn);
         }
-        PartyResponse::JoinRejected { reason } => conn.status = PartyStatus::Rejected(reason),
+        PartyResponse::JoinRejected { reason } => {
+            conn.status = PartyStatus::Rejected(reason);
+            conn.reconnect = ReconnectState::default();
+            conn.rejoin_password = None;
+            conn.rejoin_known = false;
+        }
         PartyResponse::Members(members) => {
             conn.members = members;
+            forget_spent_claim_token(conn);
             seed_history(conn);
         }
         PartyResponse::Channels(channels) => {
@@ -1833,6 +2075,123 @@ mod tests {
             fx.out.try_recv().is_err(),
             "the last page asks for nothing more"
         );
+    }
+
+    #[test]
+    fn a_joined_connection_that_drops_schedules_a_rejoin() {
+        let (mut fx, _) = Fx::joined();
+        fx.conn_mut().status = PartyStatus::Joined;
+        fx.conn_mut().rejoin_known = true;
+        fx.tx.send(Incoming::Disconnected).unwrap();
+        fx.mgr.poll_events();
+        assert!(fx.conn().reconnect_pending());
+        // Not before its delay...
+        assert!(fx.mgr.due_reconnects(std::time::Instant::now()).is_empty());
+        // ...then once, against the pinned key.
+        let later = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let plans = fx.mgr.due_reconnects(later);
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].fingerprint, "FP");
+        assert!(
+            fx.mgr.due_reconnects(later).is_empty(),
+            "one dial at a time"
+        );
+        // A failed dial backs off and stays pending.
+        fx.mgr.reconnect_failed(fx.id, "connection refused");
+        assert!(fx.conn().reconnect_pending());
+        assert!(fx.mgr.due_reconnects(std::time::Instant::now()).is_empty());
+        let much_later = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        assert_eq!(fx.mgr.due_reconnects(much_later).len(), 1);
+    }
+
+    #[test]
+    fn an_owner_who_joined_with_the_claim_token_is_not_rejoined_with_it() {
+        let (mut fx, me) = Fx::joined();
+        fx.conn_mut().rejoin_password = Some("4c935a80f69c40959f371946984c38c4".into());
+        fx.conn_mut().rejoin_known = true;
+        fx.respond(PartyResponse::Joined {
+            member_id: me,
+            server_name: "Club".into(),
+            tier: TrustTier::Administered,
+        });
+        assert!(
+            fx.conn().rejoin_password.is_some(),
+            "a password may be 32 hex characters too: the shape alone proves nothing"
+        );
+        fx.respond(PartyResponse::Members(vec![MemberInfo {
+            id: me,
+            username: "alice".into(),
+            online: true,
+            role: Role::Owner,
+        }]));
+        assert!(fx.conn().rejoin_password.is_none(), "the token is spent");
+        fx.tx.send(Incoming::Disconnected).unwrap();
+        fx.mgr.poll_events();
+        assert!(!fx.conn().reconnect_pending(), "it would only be refused");
+        assert!(
+            !fx.mgr.reconnect_now(fx.id),
+            "the UI asks for the password instead"
+        );
+    }
+
+    #[test]
+    fn a_member_whose_password_is_hex_still_rejoins_on_its_own() {
+        let (mut fx, me) = Fx::joined();
+        fx.conn_mut().rejoin_password = Some("0123456789abcdef0123456789abcdef".into());
+        fx.conn_mut().rejoin_known = true;
+        fx.respond(PartyResponse::Members(vec![MemberInfo {
+            id: me,
+            username: "bob".into(),
+            online: true,
+            role: Role::Member,
+        }]));
+        fx.conn_mut().status = PartyStatus::Joined;
+        fx.tx.send(Incoming::Disconnected).unwrap();
+        fx.mgr.poll_events();
+        assert!(fx.conn().reconnect_pending());
+    }
+
+    #[test]
+    fn a_refused_join_is_never_retried_on_its_own() {
+        let (mut fx, _) = Fx::joined();
+        fx.conn_mut().rejoin_password = Some("guess".into());
+        fx.respond(PartyResponse::JoinRejected {
+            reason: "incorrect server password".into(),
+        });
+        fx.tx.send(Incoming::Disconnected).unwrap();
+        fx.mgr.poll_events();
+        assert!(
+            matches!(fx.conn().status, PartyStatus::Rejected(_)),
+            "the reason stays on screen"
+        );
+        assert!(!fx.conn().reconnect_pending());
+        assert!(
+            fx.conn().rejoin_password.is_none(),
+            "a refused password is not kept"
+        );
+        assert!(!fx.mgr.reconnect_now(fx.id));
+    }
+
+    #[test]
+    fn a_changed_server_key_stops_the_retries() {
+        let (mut fx, _) = Fx::joined();
+        fx.conn_mut().status = PartyStatus::Joined;
+        fx.conn_mut().rejoin_known = true;
+        fx.tx.send(Incoming::Disconnected).unwrap();
+        fx.mgr.poll_events();
+        assert!(fx.mgr.reconnect_now(fx.id));
+        assert_eq!(fx.mgr.due_reconnects(std::time::Instant::now()).len(), 1);
+        fx.mgr.reconnect_failed(
+            fx.id,
+            "SECURITY: this server's identity is not the one you verified",
+        );
+        assert!(!fx.conn().reconnect_pending());
+        assert!(fx
+            .conn()
+            .last_error
+            .as_deref()
+            .unwrap()
+            .starts_with("SECURITY"));
     }
 
     #[test]

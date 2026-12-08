@@ -21,8 +21,8 @@ use tauri::{Emitter, Manager};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use p2pem_classic::app::party_manager::{PartyJoinOutcome, PartyManager, PartyStatus};
-use p2pem_classic::app::{ChatManager, FingerprintWarning, PendingFingerprint};
+use p2pem_classic::app::party_manager::{PartyDial, PartyJoinOutcome, PartyManager, PartyStatus};
+use p2pem_classic::app::{ChatManager, FingerprintWarning, PendingFingerprint, SendOutcome};
 
 /// The TOFU prompt currently published to the frontend, held for it to poll.
 type PendingFp = Arc<StdMutex<Option<PendingFingerprint>>>;
@@ -233,7 +233,10 @@ pub(crate) enum Dialog {
 }
 
 mod commands;
-use p2pem_classic::app::saved_parties::{upsert_saved_party, SavedParty};
+use p2pem_classic::app::saved_parties::{
+    load_saved_parties, open_party_password, seal_party_password, set_saved_party_password,
+    upsert_saved_party, SavedParty,
+};
 
 // Not on Windows — see the dev-dependencies note in Cargo.toml.
 #[cfg(all(test, not(windows)))]
@@ -270,6 +273,9 @@ fn invoke_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool
         commands::auth::delete_all_data,
         commands::connect::lock_state,
         commands::connect::set_locked,
+        commands::connect::stop_host,
+        commands::connect::disconnect,
+        commands::connect::reject_and_block,
         commands::chats::list_conversations,
         commands::chats::get_conversation,
         commands::chats::mark_read,
@@ -282,6 +288,8 @@ fn invoke_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool
         commands::auth::update_settings,
         commands::auth::pick_download_dir,
         commands::chats::send_message,
+        commands::chats::send_queued,
+        commands::chats::discard_queued,
         commands::chats::send_file,
         commands::connect::start_host,
         commands::connect::connect_peer,
@@ -301,6 +309,8 @@ fn invoke_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool
         commands::contacts::import_invite,
         commands::contacts::connect_contact,
         commands::contacts::redial,
+        commands::contacts::save_contact,
+        commands::contacts::block_chat,
         commands::connect::pending_fingerprint,
         commands::connect::list_discovered_peers,
         commands::connect::my_addresses,
@@ -312,6 +322,7 @@ fn invoke_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool
         commands::party::party_send_dm,
         commands::party::party_dm_history,
         commands::party::party_clear_error,
+        commands::party::party_reconnect,
         commands::party::party_send_file,
         commands::party::party_send_file_dm,
         commands::party::party_download_file,
@@ -510,6 +521,8 @@ impl Bridge {
         let mut chat_manager = ChatManager::new(Config::default());
         // Lets the manager refuse the user's own invite link.
         chat_manager.set_my_fingerprint(identity.fingerprint.clone());
+        // Announced to each peer once it is verified, so they see a name.
+        chat_manager.set_my_display_name(identity.announced_name());
         Bridge {
             manager: Arc::new(Mutex::new(chat_manager)),
             party: Arc::new(Mutex::new(PartyManager::new())),
@@ -551,7 +564,12 @@ fn ui_signature_from(mgr: &ChatManager, state_sig: u64) -> u64 {
     // pins that it moves.
     for id in mgr.chat_ids() {
         mgr.is_connected(&id).hash(&mut h);
+        mgr.is_ready(&id).hash(&mut h);
     }
+    // A dial that starts and fails between two polls leaves `is_connected`
+    // false on both sides of it, but the webview fetched the conversation
+    // while it was in flight and kept showing "Connected".
+    mgr.session_epoch().hash(&mut h);
     // A transfer starting, finishing or failing changes what the chat pane
     // shows; its byte count ticking up does not need the whole conversation
     // refetched — that is `transfer_signature`'s job (PERF-01).
@@ -674,6 +692,79 @@ impl PollContext {
     }
 }
 
+/// Rejoin one saved community at launch, retrying with the reconnect backoff
+/// while it is unreachable (a laptop that starts before its network does, a
+/// server that is restarting), and stopping for good once it is open, once the
+/// user leaves it, or when the server presents another key.
+async fn rejoin_saved_party(
+    party: Arc<Mutex<PartyManager>>,
+    parties_path: PathBuf,
+    identity: Arc<StdMutex<Identity>>,
+    entry: SavedParty,
+    password: Option<String>,
+) {
+    const STEPS: [u64; 6] = [2, 4, 8, 15, 30, 60];
+    let open_here = |p: &PartyManager| {
+        p.server_ids().into_iter().any(|id| {
+            p.server(id)
+                .is_some_and(|c| c.address.eq_ignore_ascii_case(&entry.address))
+        })
+    };
+    let still_saved = || {
+        load_saved_parties(&parties_path).is_ok_and(|list| {
+            list.iter()
+                .any(|p| p.address.eq_ignore_ascii_case(&entry.address))
+        })
+    };
+    for attempt in 0usize.. {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_secs(
+                STEPS[(attempt - 1).min(STEPS.len() - 1)],
+            ))
+            .await;
+        }
+        if open_here(&*party.lock().await) || !still_saved() {
+            return;
+        }
+        // Locked again (or never unlocked): nothing to dial with.
+        let pk = {
+            let id = lock_identity(&identity);
+            if id.is_locked() {
+                return;
+            }
+            match id.private_key() {
+                Ok(pk) => pk,
+                Err(_) => return,
+            }
+        };
+        let dialled =
+            PartyManager::dial(&entry.address, &pk, Some(entry.fingerprint.as_str())).await;
+        let mut p = party.lock().await;
+        if open_here(&p) {
+            return;
+        }
+        match dialled {
+            Ok(PartyDial::Verified(verified)) => {
+                if let Err(e) =
+                    p.attach(&entry.address, &entry.username, password.clone(), *verified)
+                {
+                    tracing::warn!(address = %entry.address, error = %e, "rejoining a saved community failed");
+                }
+                return;
+            }
+            Ok(PartyDial::NeedsVerification { .. }) => return,
+            Err(e) => {
+                let e = e.to_string();
+                tracing::info!(address = %entry.address, error = %e, "saved community unreachable");
+                // A changed key is not a network blip: never retry into it.
+                if e.contains("SECURITY") {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 /// How often the auto-rehost check runs.
 const REHOST_CHECK_INTERVAL: Duration = Duration::from_millis(1500);
 
@@ -690,6 +781,11 @@ struct PollMemory {
     /// touched once per join (to fill in the server's display name), not every
     /// tick.
     joined_recorded: std::collections::HashSet<Uuid>,
+    /// The password last sealed into `parties.json` for each server, so the
+    /// file is rewritten only when it changes.
+    passwords_recorded: std::collections::HashMap<Uuid, Option<String>>,
+    /// The saved communities were rejoined after unlock (once per launch).
+    saved_parties_joined: bool,
 }
 
 impl PollMemory {
@@ -795,7 +891,9 @@ impl PollContext {
         app: &tauri::AppHandle<R>,
         state: &mut PollState,
     ) -> Duration {
-        let party_sig = self.poll_parties(&mut state.memory.joined_recorded).await;
+        self.join_saved_parties(&mut state.memory).await;
+        let party_sig = self.poll_parties(&mut state.memory).await;
+        self.auto_reconnect_parties().await;
         if state.last_rehost.elapsed() >= REHOST_CHECK_INTERVAL {
             state.last_rehost = std::time::Instant::now();
             self.auto_rehost().await;
@@ -863,25 +961,139 @@ impl PollContext {
     /// has actually accepted us. Pinning at connect time meant a typo'd address
     /// or a wrong password left a permanent entry behind for a community the
     /// user never joined.
-    async fn poll_parties(&self, joined_recorded: &mut std::collections::HashSet<Uuid>) -> u64 {
+    async fn poll_parties(&self, memory: &mut PollMemory) -> u64 {
+        let key = self.manager.lock().await.history_key;
         let mut p = self.party.lock().await;
         p.poll_events();
         for sid in p.server_ids() {
             let Some(conn) = p.server(sid) else { continue };
-            if conn.status != PartyStatus::Joined || !joined_recorded.insert(sid) {
-                continue;
+            match conn.status {
+                PartyStatus::Joined => {
+                    if memory.joined_recorded.insert(sid) {
+                        upsert_saved_party(
+                            &self.parties_path,
+                            SavedParty {
+                                address: conn.address.clone(),
+                                username: conn.username.clone(),
+                                name: conn.server_name.clone(),
+                                fingerprint: conn.server_fingerprint.clone(),
+                                password: None,
+                            },
+                        );
+                    }
+                    // Kept, sealed, so the next launch rejoins without asking
+                    // (and dropped again when it stops being good, e.g. a spent
+                    // owner claim token).
+                    let Some(key) = key else { continue };
+                    let wanted = conn.password_to_remember().map(str::to_string);
+                    if memory.passwords_recorded.get(&sid) == Some(&wanted) {
+                        continue;
+                    }
+                    let sealed = wanted.as_deref().and_then(|pw| {
+                        seal_party_password(&key, &conn.address, &conn.server_fingerprint, pw)
+                    });
+                    set_saved_party_password(&self.parties_path, &conn.address, sealed);
+                    memory.passwords_recorded.insert(sid, wanted);
+                }
+                // A refused password is not tried again at the next launch.
+                PartyStatus::Rejected(_) if memory.passwords_recorded.get(&sid) != Some(&None) => {
+                    memory.passwords_recorded.insert(sid, None);
+                    set_saved_party_password(&self.parties_path, &conn.address, None);
+                }
+                _ => {}
             }
-            upsert_saved_party(
-                &self.parties_path,
-                SavedParty {
-                    address: conn.address.clone(),
-                    username: conn.username.clone(),
-                    name: conn.server_name.clone(),
-                    fingerprint: conn.server_fingerprint.clone(),
-                },
-            );
         }
         party_signature(&p)
+    }
+
+    /// Rejoin every saved community once the identity is unlocked, with its
+    /// pinned fingerprint and its sealed password, so a restart asks for
+    /// nothing. Runs once per launch; each dial runs on its own task with no
+    /// lock held, like `party_join`. A community already open (joined by hand
+    /// meanwhile) is skipped.
+    async fn join_saved_parties(&self, memory: &mut PollMemory) {
+        if memory.saved_parties_joined || lock_identity(&self.identity).is_locked() {
+            return;
+        }
+        let Some(key) = self.manager.lock().await.history_key else {
+            return;
+        };
+        memory.saved_parties_joined = true;
+        let saved = match load_saved_parties(&self.parties_path) {
+            Ok(saved) => saved,
+            Err(e) => {
+                tracing::warn!("not rejoining saved communities: {e}");
+                return;
+            }
+        };
+        for entry in saved {
+            // Never a first contact: without a pin there is nothing to verify
+            // the server against, so that one waits for the user.
+            if entry.fingerprint.is_empty() {
+                continue;
+            }
+            let password = open_party_password(&key, &entry);
+            tokio::spawn(rejoin_saved_party(
+                self.party.clone(),
+                self.parties_path.clone(),
+                self.identity.clone(),
+                entry,
+                password,
+            ));
+        }
+    }
+
+    /// Rejoin communities whose connection dropped (a server restart, a network
+    /// change), against the pinned fingerprint and with the password kept in
+    /// memory. Each dial runs on its own task with no lock held, like
+    /// `party_join` (TAURI-04).
+    async fn auto_reconnect_parties(&self) {
+        let plans = self
+            .party
+            .lock()
+            .await
+            .due_reconnects(std::time::Instant::now());
+        if plans.is_empty() {
+            return;
+        }
+        let pk = {
+            let id = lock_identity(&self.identity);
+            if id.is_locked() {
+                None
+            } else {
+                id.private_key().ok()
+            }
+        };
+        let Some(pk) = pk else {
+            let mut p = self.party.lock().await;
+            for plan in plans {
+                p.reconnect_failed(plan.server_id, "identity locked");
+            }
+            return;
+        };
+        for plan in plans {
+            let party = self.party.clone();
+            let pk = pk.clone();
+            tokio::spawn(async move {
+                let dialled =
+                    PartyManager::dial(&plan.address, &pk, Some(plan.fingerprint.as_str())).await;
+                let mut p = party.lock().await;
+                let result = match dialled {
+                    Ok(PartyDial::Verified(verified)) => p.reattach(plan.server_id, *verified),
+                    Ok(PartyDial::NeedsVerification { .. }) => {
+                        Err(anyhow::anyhow!("server asked for verification"))
+                    }
+                    Err(e) => Err(e),
+                };
+                match result {
+                    Ok(()) => tracing::info!(address = %plan.address, "community reconnected"),
+                    Err(e) => {
+                        tracing::debug!(address = %plan.address, error = %e, "community reconnect failed");
+                        p.reconnect_failed(plan.server_id, &e.to_string());
+                    }
+                }
+            });
+        }
     }
 
     /// Re-open the listener after an accepted peer consumed it.

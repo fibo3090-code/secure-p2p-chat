@@ -32,7 +32,7 @@ struct Args {
     name: String,
 
     /// TCP port to listen on.
-    #[arg(long, env = "PARTY_PORT", default_value_t = messenger_core::PORT_DEFAULT)]
+    #[arg(long, env = "PARTY_PORT", default_value_t = messenger_core::PARTY_PORT_DEFAULT)]
     port: u16,
 
     /// Require this password to join. Required unless --open is given.

@@ -1,7 +1,8 @@
 // The P2PEM mark — the same artwork as the app icon
 // (src-tauri/app-icon-mark.svg): a teal→indigo chat bubble carrying two linked
 // nodes. Inlined rather than loaded as a file so it inherits no network or CSP
-// concerns and renders crisply at every size. The node ink follows the theme
+// concerns and renders crisply at every size. The gradient's two stops come
+// from --logo-from/--logo-to, so each theme tints the mark to suit it. The node ink follows the theme
 // background, so the mark sits on dark and light surfaces alike.
 import { useId } from "react";
 
@@ -16,8 +17,8 @@ export function Logo({ size = 32, title }) {
       {title && <title>{title}</title>}
       <defs>
         <linearGradient id={gid} x1="0" y1="1" x2="1" y2="0">
-          <stop offset="0" stopColor="#2dd4bf" />
-          <stop offset="1" stopColor="#4f46e5" />
+          <stop offset="0" className="logo-from" />
+          <stop offset="1" className="logo-to" />
         </linearGradient>
       </defs>
       <g transform="translate(512 500) scale(1.58)">

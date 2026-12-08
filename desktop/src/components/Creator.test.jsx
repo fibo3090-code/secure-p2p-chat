@@ -127,6 +127,48 @@ describe("Creator — my invite link", () => {
     expect(await screen.findByText("chat-p2p://invite/v2")).toBeTruthy();
     expect(api.myInviteLink).toHaveBeenCalledTimes(2);
   });
+
+  // UPnP resolves the external address seconds after hosting starts; a link
+  // fetched before then named only the LAN address and stayed that way.
+  it("is fetched again once the external address becomes known", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let external = null;
+      const api = installApi({
+        myAddresses: vi.fn(async () => ({ hosting: true, local: "192.168.1.9:12345", external })),
+        myInviteLink: vi.fn(async () => (external ? "chat-p2p://invite/with-external" : "chat-p2p://invite/lan-only")),
+        listDiscoveredPeers: { enabled: false, peers: [] },
+      });
+      render(<Creator open onClose={() => {}} initialMode="invite" />);
+      expect(await screen.findByText("chat-p2p://invite/lan-only")).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(api.myInviteLink).toHaveBeenCalledTimes(1);
+      external = "203.0.113.7:12345";
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(await screen.findByText("chat-p2p://invite/with-external")).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(api.myInviteLink).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is fetched again when the tab is re-entered after the external address arrived", async () => {
+    let external = null;
+    const api = installApi({
+      myAddresses: vi.fn(async () => ({ hosting: true, local: "192.168.1.9:12345", external })),
+      myInviteLink: vi.fn(async () => (external ? "chat-p2p://invite/with-external" : "chat-p2p://invite/lan-only")),
+      listDiscoveredPeers: { enabled: false, peers: [] },
+    });
+    const user = userEvent.setup();
+    render(<Creator open onClose={() => {}} initialMode="invite" />);
+    expect(await screen.findByText("chat-p2p://invite/lan-only")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Dial" }));
+    external = "203.0.113.7:12345";
+    await user.click(screen.getByRole("button", { name: "Invite link" }));
+    expect(await screen.findByText("chat-p2p://invite/with-external")).toBeTruthy();
+    expect(api.myInviteLink).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("Creator — hosting", () => {
@@ -141,15 +183,45 @@ describe("Creator — hosting", () => {
     expect(api.startHost).not.toHaveBeenCalled();
   });
 
-  it("starts hosting and shows the address to share", async () => {
+  it("starts hosting, shows the address to share, and then offers to close", async () => {
+    let listening = false;
     const api = installApi({
+      listDiscoveredPeers: { enabled: false, peers: [] },
+      myAddresses: async () => ({ hosting: listening, local: "192.168.1.9:12345", external: null }),
+      startHost: async () => { listening = true; },
+    });
+    const onClose = vi.fn();
+    open({ initialMode: "host", onClose });
+    await userEvent.click(await screen.findByRole("button", { name: /Start hosting/ }));
+    expect(api.startHost).toHaveBeenCalledWith(12345, "");
+    expect(await screen.findByText("192.168.1.9:12345")).toBeTruthy();
+    // A second "Start hosting" could only answer "Already listening".
+    expect(screen.queryByRole("button", { name: /Start hosting/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /^Done$/ }));
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("offers the next port when the one asked for is taken", async () => {
+    const api = installApi({
+      listDiscoveredPeers: { enabled: false, peers: [] },
+      myAddresses: { hosting: false, local: null, external: null },
+      startHost: async () => { throw new Error("Could not listen on port 12345: Address already in use (os error 98)"); },
+    });
+    open({ initialMode: "host" });
+    await userEvent.click(await screen.findByRole("button", { name: /Start hosting/ }));
+    expect(await screen.findByText(/Port 12345 is already used by another program/)).toBeTruthy();
+    expect(screen.getByLabelText("Port").value).toBe("12346");
+    expect(api.startHost).toHaveBeenCalledTimes(1);
+  });
+
+  it("opened while already listening, shows the address instead of a start button", async () => {
+    installApi({
       listDiscoveredPeers: { enabled: false, peers: [] },
       myAddresses: { hosting: true, local: "192.168.1.9:12345", external: null },
     });
     open({ initialMode: "host" });
-    await userEvent.click(screen.getByRole("button", { name: /Start hosting/ }));
-    expect(api.startHost).toHaveBeenCalledWith(12345, "");
     expect(await screen.findByText("192.168.1.9:12345")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Done$/ })).toBeTruthy();
   });
 });
 

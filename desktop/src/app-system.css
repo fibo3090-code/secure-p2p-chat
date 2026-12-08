@@ -19,7 +19,11 @@
   /* Filled destructive surfaces carry white ink, so they take a deep red of
      their own rather than --error, which is tuned to be read as text. */
   --error-fill:#c62828;
+  /* The logo's bubble gradient (teal → indigo); themes retint it. */
+  --logo-from:#2dd4bf; --logo-to:#4f46e5;
 }
+.logo-from{stop-color:var(--logo-from)}
+.logo-to{stop-color:var(--logo-to)}
 :root[data-theme="dark"]{
   --bg:#0a0e16; --s1:#0f1521; --s2:#141c2a; --s3:#1d2738; --s4:#243144;
   --border:rgba(148,163,184,.10); --border-2:rgba(148,163,184,.17);
@@ -54,6 +58,7 @@
   --canvas:#ffffff;
   --shadow:0 18px 40px -14px rgba(15,23,42,.22);
   --scrim:rgba(15,23,42,.34);
+  --control-edge:#7b879b;
 }
 :root[data-density="compact"]{ --fs:13px; --row-py:7px; --tgap:3px; --pad:14px; }
 :root[data-density="regular"]{ --fs:14px; --row-py:10px; --tgap:5px; --pad:18px; }
@@ -66,7 +71,32 @@ body{font-family:var(--font);font-size:var(--fs);color:var(--text);background:va
   -webkit-font-smoothing:antialiased;line-height:1.5;overflow:hidden}
 #root{height:100vh}
 button{font-family:inherit;cursor:pointer;border:none;background:none;color:inherit}
-input,textarea{font-family:inherit;color:inherit}
+input,textarea,select{font-family:inherit;color:inherit}
+
+/* Native form controls (the popup of a <select>, scrollbars, date pickers)
+   follow color-scheme, not our tokens. Without it every dropdown opened as a
+   white system list on a dark theme. Every theme is dark except "light". */
+:root{color-scheme:dark}
+:root[data-scheme="light"]{color-scheme:light}
+
+/* ============ SELECT ============
+   One look for every dropdown, built on the same tokens as .set-port. The
+   chevron is two gradients rather than an SVG data URL, so it can take
+   var(--dim) and follow the theme. */
+.select{appearance:none;-webkit-appearance:none;flex:none;max-width:100%;
+  height:31px;padding:0 30px 0 11px;border:1px solid var(--border);border-radius:var(--r-sm);
+  background-color:var(--s3);color:var(--text);font-size:13px;font-weight:500;cursor:pointer;
+  background-image:linear-gradient(45deg,transparent 50%,var(--dim) 50%),
+    linear-gradient(135deg,var(--dim) 50%,transparent 50%);
+  background-position:right 14px center,right 10px center;
+  background-size:4px 4px,4px 4px;background-repeat:no-repeat;
+  transition:border-color .13s,background-color .13s;text-overflow:ellipsis}
+.select:hover{border-color:var(--border-2);background-color:var(--s4)}
+.select:focus{border-color:var(--accent)}
+.select:disabled{opacity:.55;cursor:default}
+.select option{background:var(--s2);color:var(--text)}
+.select.is-sm{height:24px;padding:0 22px 0 8px;font-size:11.5px;
+  background-position:right 10px center,right 6px center}
 
 /* ============ KEYBOARD FOCUS ============
    One visible ring for everything focusable. The app had exactly one
@@ -125,7 +155,7 @@ input,textarea{font-family:inherit;color:inherit}
   border:1px solid var(--border);border-radius:var(--r-lg);padding:26px;box-shadow:var(--shadow);
   display:flex;flex-direction:column;gap:18px}
 .brand{display:flex;align-items:center;gap:12px}
-.brand-mark{display:grid;place-items:center;filter:drop-shadow(0 10px 22px color-mix(in oklab,#4f46e5 40%,transparent))}
+.brand-mark{display:grid;place-items:center;filter:drop-shadow(0 10px 22px color-mix(in oklab,var(--logo-to) 40%,transparent))}
 .brand-name{font-family:var(--display);font-weight:700;font-size:19px;letter-spacing:.5px}
 .brand-sub{color:var(--dim);font-size:12px}
 .onb-lock-row{display:flex;gap:13px;align-items:flex-start}
@@ -213,7 +243,7 @@ input,textarea{font-family:inherit;color:inherit}
 .rail{flex:none;width:84px;background:var(--s1);border-right:1px solid var(--border);
   display:flex;flex-direction:column;align-items:center;padding:14px 0 14px;gap:14px}
 .rail-brand{display:grid;place-items:center;width:44px;height:44px;flex:none;
-  filter:drop-shadow(0 6px 12px color-mix(in oklab,#4f46e5 35%,transparent))}
+  filter:drop-shadow(0 6px 12px color-mix(in oklab,var(--logo-to) 35%,transparent))}
 /* The logo's node ink is "cut out" of the bubble: it takes the surface colour
    behind it, exactly as the app icon does on its dark tile. */
 .logo-ink{fill:var(--logo-ink,var(--s1));stroke:var(--logo-ink,var(--s1))}
@@ -229,6 +259,7 @@ input,textarea{font-family:inherit;color:inherit}
   border-radius:0 3px 3px 0;background:var(--accent)}
 .rail-label{font-size:11px;font-weight:600;letter-spacing:0;line-height:1.1;max-width:100%;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rail-label.is-long{font-size:10px;letter-spacing:-.01em}
 .rail-badge{position:absolute;top:4px;right:12px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;
   background:var(--accent);color:var(--accent-ink);font-size:11px;font-weight:700;display:grid;place-items:center;
   box-shadow:0 0 0 2px var(--s1);font-variant-numeric:tabular-nums}
@@ -286,7 +317,7 @@ input,textarea{font-family:inherit;color:inherit}
 .avatar-wrap{position:relative;flex:none;display:inline-block}
 .avatar{display:grid;place-items:center;border-radius:50%;font-weight:600;
   overflow:hidden;color:#fff;letter-spacing:.2px;background:var(--av,var(--s3))}
-:root[data-theme="light"] .avatar:not(.is-glyph){background:color-mix(in oklab,var(--av,#64748b) 16%,#fff);
+:root[data-scheme="light"] .avatar:not(.is-glyph){background:color-mix(in oklab,var(--av,#64748b) 16%,#fff);
   color:color-mix(in oklab,var(--av,#64748b) 85%,#000)}
 .avatar.is-glyph{background:color-mix(in oklab,var(--accent) 16%,var(--s2));color:var(--accent-text);
   box-shadow:inset 0 0 0 1.5px color-mix(in oklab,var(--accent) 40%,transparent)}
@@ -414,6 +445,21 @@ input,textarea{font-family:inherit;color:inherit}
 .is-mine .msg-meta{color:var(--mine-ink)}
 .msg-receipt{display:inline-flex}
 .msg-receipt.is-delivered{color:inherit}
+/* Written offline, not sent yet: the bubble is drawn as a draft of itself. */
+.msg-row.is-queued{flex-direction:column;align-items:flex-end}
+.msg-row.is-queued .msg-bubble{opacity:.72;background:transparent;color:var(--text);
+  border:1px dashed color-mix(in oklab,var(--accent) 55%,var(--border-2))}
+.msg-row.is-queued .msg-meta{color:var(--faint)}
+.msg-receipt.is-held{color:var(--warning)}
+.msg-queued{display:flex;align-items:center;gap:8px;margin-top:3px;max-width:min(560px,78%);
+  font-size:11.5px;color:var(--faint);text-align:right}
+.msg-queued.is-held{color:var(--warning)}
+.msg-queued-txt{min-width:0}
+.msg-queued-btn{flex:none;padding:1px 6px;border:none;border-radius:6px;background:transparent;
+  color:var(--accent-text);font:inherit;font-weight:600;cursor:pointer}
+.msg-queued-btn:hover:not(:disabled){background:var(--s3)}
+.msg-queued-btn:disabled{color:var(--faint);cursor:default}
+.composer.has-composer{padding-bottom:0}
 /* Community chat file chips (Parties). */
 .msg-file{display:inline-flex;align-items:center;gap:8px;padding:8px 11px;border-radius:var(--r-sm);
   background:var(--s3);border:1px solid var(--border);color:var(--text);cursor:pointer;
@@ -840,7 +886,7 @@ input,textarea{font-family:inherit;color:inherit}
 .rl-r-right{text-align:right}
 .rl-run-p{font-size:12.5px;color:var(--dim);margin-bottom:11px}
 .rl-cmd{display:flex;align-items:center;gap:10px;background:#0a0e16;border:1px solid var(--border-2);border-radius:var(--radius);padding:12px 12px 12px 16px}
-:root[data-theme="light"] .rl-cmd{background:#0f1521}
+:root[data-scheme="light"] .rl-cmd{background:#0f1521}
 .rl-cmd code{flex:1;font-family:var(--mono);font-size:12.5px;color:#9fd8f5;overflow-x:auto;white-space:nowrap}
 
 /* Communities (Parties) */
@@ -878,6 +924,7 @@ input,textarea{font-family:inherit;color:inherit}
 .party-head-l{display:flex;align-items:center;gap:11px;min-width:0}
 .party-head-name{font-weight:600;font-size:15px}
 .party-head-sub{font-size:12px;color:var(--dim);display:flex;align-items:center;gap:6px}
+.party-status{white-space:nowrap}
 .party-status.st-joined{color:var(--success)}
 .party-status.st-rejected,.party-status.st-disconnected{color:var(--error)}
 .party-fp{display:flex;align-items:center;gap:6px;color:var(--faint);font-size:12px}
@@ -933,8 +980,8 @@ input,textarea{font-family:inherit;color:inherit}
 .party-rowacts button{display:grid;place-items:center;width:24px;height:24px;border-radius:var(--r-sm);color:var(--faint)}
 .party-rowacts button:hover{background:var(--s3);color:var(--text)}
 .party-rowacts button.is-confirm{background:var(--error-fill);color:#fff;opacity:1}
-.party-rolesel{flex:none;opacity:0;transition:opacity .12s ease;background:var(--s2);color:var(--dim);
-  border:1px solid var(--border);border-radius:var(--r-sm);font-size:11px;padding:2px 3px;max-width:74px}
+.party-rolesel{opacity:0;transition:opacity .12s ease,border-color .13s,background-color .13s;
+  max-width:88px;text-transform:capitalize}
 .party-row:hover .party-rolesel,.party-row:focus-within .party-rolesel{opacity:1}
 
 .party-role{margin-left:auto;flex:none;font-size:11px;font-weight:700;letter-spacing:.04em;
@@ -1120,7 +1167,7 @@ button.contact-row-main:disabled{cursor:default}
 .hosting-card.is-paused .hosting-pulse::after{animation:none}
 
 .chat-empty-logo{display:grid;place-items:center;margin:0 auto 18px;opacity:.9;
-  --logo-ink:var(--canvas);filter:drop-shadow(0 12px 26px color-mix(in oklab,#4f46e5 30%,transparent))}
+  --logo-ink:var(--canvas);filter:drop-shadow(0 12px 26px color-mix(in oklab,var(--logo-to) 30%,transparent))}
 .card-actions.is-start{justify-content:flex-start;flex-wrap:wrap}
 .list-row-use{flex:none;display:inline-flex;align-items:center;gap:4px;font-size:12.5px;font-weight:600;
   color:var(--accent-text);padding:4px 10px;border-radius:8px;background:color-mix(in oklab,var(--accent) 12%,transparent)}
@@ -1172,10 +1219,10 @@ button.contact-row-main:disabled{cursor:default}
 .is-mine :focus-visible,.file-card.is-mine :focus-visible{outline-color:var(--mine-ink)}
 /* Daylight: control edges at ≥3:1 (WCAG 1.4.11) — inputs, the active segment,
    switches when off. The hairline border stays for passive surfaces. */
-:root[data-theme="light"] .input,:root[data-theme="light"] .composer-box,
-:root[data-theme="light"] .conv-search{border-color:#7b879b}
-:root[data-theme="light"] .seg-btn.is-active{box-shadow:inset 0 0 0 1px #7b879b}
-:root[data-theme="light"] .set-switch:not(.is-on),:root[data-theme="light"] .reach-switch{box-shadow:inset 0 0 0 1px #7b879b}
+:root[data-scheme="light"] .input,:root[data-scheme="light"] .composer-box,
+:root[data-scheme="light"] .conv-search{border-color:var(--control-edge)}
+:root[data-scheme="light"] .seg-btn.is-active{box-shadow:inset 0 0 0 1px var(--control-edge)}
+:root[data-scheme="light"] .set-switch:not(.is-on),:root[data-scheme="light"] .reach-switch{box-shadow:inset 0 0 0 1px var(--control-edge)}
 
 /* Disclosure: one chevron for every <details>, instead of the browser's ▶. */
 summary{list-style:none;cursor:pointer}
@@ -1201,3 +1248,9 @@ details[open]>summary::before{transform:rotate(45deg);vertical-align:3px}
 .msg-text, .conv-name, .chat-head-name, .msg-author, .modal-title, .contact-card-name {
   unicode-bidi: isolate;
 }
+/* Language picker on the unlock / first-run screens: quiet, centred under the
+   main action, so it is findable without competing with it. */
+.onb-lang{align-self:center;display:inline-flex;align-items:center;gap:6px;color:var(--dim);font-size:12px}
+.onb-lang select{background:transparent;color:var(--dim);border:1px solid var(--border);border-radius:var(--r-sm);padding:3px 6px;font:inherit;cursor:pointer}
+.onb-lang select:hover,.onb-lang select:focus-visible{color:var(--text);border-color:var(--accent)}
+.onb-lang select option{background:var(--s1);color:var(--text)}

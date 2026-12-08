@@ -198,6 +198,26 @@ pub struct ChatManager {
     /// answering takes the warning path in `handle_tofu_verification`; a
     /// matching one still gets the ordinary SAS prompt.
     pub(super) expected_fingerprints: HashMap<Uuid, ExpectedPeer>,
+    /// Sessions past verification (`SessionEvent::Ready`): their message loop
+    /// is running against a key the user accepted. A session that exists but
+    /// is not here is still mid-handshake or waiting on a safety-code prompt,
+    /// so a message written then is queued like an offline one, not handed to
+    /// a lane a rejected prompt would discard. Dropped by `teardown_session`.
+    pub(super) ready_sessions: std::collections::HashSet<Uuid>,
+    /// Sessions the peer has sent at least one frame on. A peer still deciding
+    /// whether to trust us reads nothing, so a session that ends without a
+    /// word from the peer may have dropped everything we wrote on it.
+    pub(super) heard_from: std::collections::HashSet<Uuid>,
+    /// Sessions whose end the user caused or already knows about (they
+    /// refused the safety code, blocked the peer, or pressed Disconnect): the
+    /// `Error`/`Disconnected` that follow are not news, and toasting them said
+    /// "you refused their safety code" to a user who had blocked someone.
+    pub(super) quiet_sessions: std::collections::HashSet<Uuid>,
+    /// Bumped whenever a session starts or ends, so a shell that diffs state
+    /// sees a dial that started and failed between two of its polls (the
+    /// connected flag was false before and after, and the conversation kept
+    /// the "Connected" it had fetched while the dial was in flight).
+    pub(super) session_epoch: u64,
     pub history_key: Option<[u8; 32]>,
     /// Why the history file could not be loaded. While set, nothing may be
     /// written over it (the empty state is only the failed load's). Cleared by
@@ -212,6 +232,10 @@ pub struct ChatManager {
     pub is_hosting: bool,
     /// Consecutive failed binds (see [`MAX_CONSECUTIVE_REHOST_FAILURES`]).
     rehost_failures: u32,
+    /// The port that was listening when the user closed the door to new peers
+    /// ([`Self::pause_listening`]), so opening it again resumes listening there
+    /// instead of only flipping a flag while nothing listens.
+    relisten_port: Option<u16>,
     /// The port the live listener actually bound (may differ from
     /// `config.listen_port`); what "share this address" must use.
     pub hosting_port: Option<u16>,
@@ -239,6 +263,10 @@ pub struct ChatManager {
     /// This device's fingerprint, pushed down by the shell, so importing the
     /// user's own invite is refused.
     my_fingerprint: Option<String>,
+    /// The name this device announces to verified peers
+    /// (`ProtocolMessage::Profile`), pushed down by the shell. `None` sends
+    /// nothing, so the peer keeps whatever it called us before.
+    my_display_name: Option<String>,
 }
 
 /// What the user is currently looking at (see [`ChatManager::set_ui_presence`]).
@@ -262,6 +290,39 @@ impl ChatManager {
     /// Tell the manager which identity this device runs as.
     pub fn set_my_fingerprint(&mut self, fingerprint: impl Into<String>) {
         self.my_fingerprint = Some(fingerprint.into());
+    }
+
+    /// Set the name announced to peers, and tell every verified peer now, so a
+    /// rename shows on the other side without a reconnect. `None` (or a name
+    /// with nothing printable) announces nothing.
+    pub fn set_my_display_name(&mut self, name: Option<&str>) {
+        let name = name.and_then(messenger_core::util::clean_display_name);
+        if name == self.my_display_name {
+            return;
+        }
+        self.my_display_name = name;
+        let ready: Vec<Uuid> = self.ready_sessions.iter().copied().collect();
+        for session in ready {
+            self.announce_profile(session);
+        }
+    }
+
+    pub fn my_display_name(&self) -> Option<&str> {
+        self.my_display_name.as_deref()
+    }
+
+    /// Send our display name on `session` (a verified one: only after
+    /// `SessionEvent::Ready` does the peer's key belong to someone the user
+    /// accepted). A 1.18-or-older peer drops the frame it cannot parse.
+    pub(super) fn announce_profile(&self, session: Uuid) {
+        let Some(name) = self.my_display_name.clone() else {
+            return;
+        };
+        if let Some(s) = self.sessions.get(&session) {
+            let _ = s
+                .from_app_tx
+                .send(ProtocolMessage::Profile { name, seq: 0 });
+        }
     }
 
     /// Report what the user can see (focus / open conversation changes).
@@ -439,22 +500,100 @@ impl ChatManager {
         if self.hosting_port.is_none() {
             return false;
         }
-        !self.chats.values().any(|c| c.is_host_placeholder)
+        // A relay rendezvous running beside it is not a direct listener.
+        !self
+            .chats
+            .values()
+            .any(|c| c.is_host_placeholder && c.transport != Transport::Relay)
+    }
+
+    /// Close the door to new peers: lock and stop listening, remembering the
+    /// port so [`Self::resume_listening_port`] can reopen it.
+    pub fn pause_listening(&mut self) {
+        let saved = self.hosting_port.or(self.relisten_port);
+        self.set_conversation_locked(true);
+        self.stop_hosting();
+        // `stop_hosting` forgets the port (an explicit stop is permanent); the
+        // pause keeps it.
+        self.relisten_port = saved;
+    }
+
+    /// Open the door again. Returns the port to listen on when listening was
+    /// running at the moment it was closed.
+    pub fn resume_listening_port(&mut self) -> Option<u16> {
+        self.set_conversation_locked(false);
+        self.relisten_port.take()
     }
 
     /// Stop hosting (user action). Drops the UPnP mapping and aborts the
     /// listener task, which otherwise holds the port.
+    ///
+    /// This, not deleting the listener's placeholder conversation, is how a
+    /// listener stops: the placeholder going away while `is_hosting` stays set
+    /// is exactly what `check_rehost_needed` reads as "consumed, rebind" — so a
+    /// shell that deletes it sees listening come back within a second.
     pub fn stop_hosting(&mut self) {
         self.is_hosting = false;
+        // Stopped on purpose: unlocking later must not bring it back.
+        self.relisten_port = None;
         self.rehost_failures = 0;
         self.hosting_port = None;
         self.upnp_cancel = None;
         self.pending_upnp = None;
         self.external_address = None;
-        if let Some(id) = self.host_placeholder_id() {
-            self.add_toast(ToastLevel::Info, "Stopped hosting".to_string());
+        let mut stopped = false;
+        while let Some(id) = self.host_placeholder_id() {
+            stopped = true;
             self.remove_host_placeholder(id);
         }
+        if stopped {
+            self.add_toast(ToastLevel::Info, "Stopped hosting".to_string());
+        }
+    }
+
+    /// The direct (TCP) listener's placeholder, if one is listening.
+    pub fn direct_listener_id(&self) -> Option<Uuid> {
+        self.chats
+            .values()
+            .find(|c| c.is_host_placeholder && c.transport != Transport::Relay)
+            .map(|c| c.id)
+    }
+
+    /// Stop one listener and leave any other running: a relay rendezvous and
+    /// a direct listener can run side by side (refusing a relay session while
+    /// listening made the user drop every direct caller to use one). Stopping
+    /// the direct listener is [`Self::stop_hosting`] for it alone.
+    pub fn stop_listener(&mut self, id: Uuid) {
+        let Some(transport) = self
+            .chats
+            .get(&id)
+            .filter(|c| c.is_host_placeholder)
+            .map(|c| c.transport)
+        else {
+            return;
+        };
+        if transport == Transport::Relay {
+            self.remove_host_placeholder(id);
+            self.add_toast(ToastLevel::Info, "Stopped hosting".to_string());
+        } else {
+            // The direct listener: what `stop_hosting` forgets is all its own
+            // (port, UPnP, the resume port), so run it and keep the relays.
+            let relays: Vec<Chat> = self
+                .chats
+                .values()
+                .filter(|c| c.is_host_placeholder && c.transport == Transport::Relay)
+                .cloned()
+                .collect();
+            for r in &relays {
+                // Out of the way of `stop_hosting`, session left running.
+                self.chats.remove(&r.id);
+            }
+            self.stop_hosting();
+            for r in relays {
+                self.chats.insert(r.id, r);
+            }
+        }
+        self.is_hosting = self.chats.values().any(|c| c.is_host_placeholder);
     }
 
     pub fn set_history_key(&mut self, key: [u8; 32]) {
@@ -508,6 +647,8 @@ impl ChatManager {
     /// Rename a conversation (marks the title custom so `Connected` keeps it).
     pub fn rename_chat(&mut self, chat_id: Uuid, new_title: String) -> Result<()> {
         // Truncate by chars so multi-byte titles never split.
+        // The safety-code prompt names a host-side conversation by its session.
+        let chat_id = self.resolve_display_chat_id(chat_id);
         let title: String = new_title.trim().chars().take(50).collect();
         if title.is_empty() {
             bail!("A conversation name cannot be empty");
@@ -596,6 +737,19 @@ impl ChatManager {
         self.sessions.contains_key(&self.session_for_chat(*chat_id))
     }
 
+    /// Connected *and* past verification on this side: the message loop is
+    /// running. A session that exists but is not ready is still dialling, in
+    /// its handshake, or waiting on a safety-code answer.
+    pub fn is_ready(&self, chat_id: &Uuid) -> bool {
+        let session = self.session_for_chat(*chat_id);
+        self.sessions.contains_key(&session) && self.ready_sessions.contains(&session)
+    }
+
+    /// Changes every time a session starts or ends (see `session_epoch`).
+    pub fn session_epoch(&self) -> u64 {
+        self.session_epoch
+    }
+
     pub fn chat_ids(&self) -> Vec<Uuid> {
         self.chats.keys().copied().collect()
     }
@@ -636,6 +790,9 @@ impl ChatManager {
         self.fingerprint_confirm_senders.remove(&session_id);
         self.drop_fingerprint_requests_for_session(session_id);
         self.expected_fingerprints.remove(&session_id);
+        self.ready_sessions.remove(&session_id);
+        self.heard_from.remove(&session_id);
+        self.session_epoch = self.session_epoch.wrapping_add(1);
         self.pending_text_sends.remove(&session_id);
         self.pending_file_sends.remove(&session_id);
         self.awaiting_ack.retain(|(sid, _), _| *sid != session_id);
@@ -651,6 +808,8 @@ impl ChatManager {
         if !self.sessions.contains_key(&session) {
             return false;
         }
+        // The user hung up: no "X disconnected" for it.
+        self.quiet_sessions.insert(session);
         self.abort_session_task(session);
         self.handle_session_event(session, SessionEvent::Disconnected);
         true
@@ -684,6 +843,17 @@ impl ChatManager {
     /// placeholder, so removing only the chat left the socket open).
     pub fn delete_chat(&mut self, chat_id: Uuid) {
         tracing::info!(chat_id = %chat_id, "Deleting chat");
+        // A listener's placeholder is not a conversation: deleting it means
+        // "stop listening". Removing only the placeholder left `is_hosting`
+        // set, and auto-rehost reopened the port within a second.
+        if self
+            .chats
+            .get(&chat_id)
+            .is_some_and(|c| c.is_host_placeholder)
+        {
+            self.stop_listener(chat_id);
+            return;
+        }
         let session_id = self.session_for_chat(chat_id);
         // Callers may name either end (the TUI's rejection passes the session
         // id), so incoming conversations served by that session go too.
@@ -882,6 +1052,7 @@ mod events;
 mod files;
 mod invites;
 mod text;
+pub use text::{SendOutcome, MAX_QUEUED_BYTES_PER_CHAT, MAX_QUEUED_MESSAGES_PER_CHAT};
 
 #[cfg(test)]
 mod adversarial_tests;

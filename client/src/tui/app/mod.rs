@@ -213,6 +213,7 @@ impl TuiApp {
         // So the manager can recognise this device's own invite link and refuse
         // to add the user to their own contacts.
         chat_manager.set_my_fingerprint(identity.fingerprint.clone());
+        chat_manager.set_my_display_name(identity.announced_name());
 
         // A new identity exists only in memory until the first-run password
         // is set and `finish_password_update` writes it, which is also where
@@ -2353,6 +2354,7 @@ mod tests {
                 username: "tui".into(),
                 name: String::new(),
                 fingerprint: "00".repeat(32),
+                password: None,
             }],
         );
         app.execute_command(TuiCommand::PartyConnect {
@@ -2449,6 +2451,7 @@ mod tests {
                 content: messenger_core::types::MessageContent::Text { text: "hi".into() },
                 timestamp: chrono::Utc::now(),
                 delivered: false,
+                queued_for: None,
             },
         );
 
@@ -2955,6 +2958,7 @@ mod tests {
             },
             timestamp: chrono::Utc::now(),
             delivered: true,
+            queued_for: None,
         });
         app.chat_manager
             .set_connection_password(Some("hunter2-connection-secret".into()));
@@ -3762,6 +3766,7 @@ mod tests {
                 content: crate::types::MessageContent::Text { text: "hi".into() },
                 timestamp: chrono::Utc::now(),
                 delivered: false,
+                queued_for: None,
             });
         }
         app.update_unread();

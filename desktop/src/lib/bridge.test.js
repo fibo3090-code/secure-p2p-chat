@@ -276,6 +276,14 @@ describe("chatToContact", () => {
     expect(chatToContact(chat, false).state).toBe("offline");
     expect(chatToContact(chat, true).state).toBe("connected");
   });
+
+  // A dial in flight (or one that just failed) is not "Connected".
+  it("reads a session that is not past verification as connecting", () => {
+    expect(chatToContact(chat, true, false).state).toBe("connecting");
+    expect(chatToContact(chat, true, true).state).toBe("connected");
+    expect(summaryToConv({ id: "x", title: "X", connected: true, ready: false }).state).toBe("connecting");
+    expect(summaryToConv({ id: "x", title: "X", connected: true, ready: false, placeholder: true }).state).toBe("connected");
+  });
 });
 
 describe("fmtTime", () => {
@@ -324,5 +332,20 @@ describe("fmtDay", () => {
 
   it("returns nothing for an unparseable timestamp", () => {
     expect(fmtDay("not a date")).toBe("");
+  });
+});
+
+describe("queued messages", () => {
+  const chat = (messages) => ({ id: "c", title: "Alice", peer_fingerprint: "aa", messages });
+  const text = (over) => ({ id: "m", from_me: true, timestamp: 0, content: { type: "text", text: "hi" }, ...over });
+
+  it("is waiting for the key it was written to, held for any other, and nothing once sent", () => {
+    const c = chatToContact(chat([
+      text({ id: "w", queued_for: "aa" }),
+      text({ id: "h", queued_for: "bb" }),
+      text({ id: "s" }),
+      text({ id: "p", from_me: false, queued_for: "aa" }),
+    ]), false);
+    expect(c.messages.map((m) => m.queued)).toEqual(["waiting", "held", null, null]);
   });
 });

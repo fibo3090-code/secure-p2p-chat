@@ -49,6 +49,9 @@ impl TuiApp {
                 Ok(()) => {
                     // The identity overlay renders this cached copy.
                     self.identity_name = self.identity.name.clone();
+                    // Connected peers see it now, not at the next connection.
+                    self.chat_manager
+                        .set_my_display_name(self.identity.announced_name());
                     self.toast(
                         ToastLevel::Success,
                         format!("Display name changed to {}", self.identity.name),

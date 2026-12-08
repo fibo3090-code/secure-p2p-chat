@@ -9,6 +9,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { folderOf } from "./parse.js";
+import { t, locale } from "../i18n/index.js";
+import { translateKnown } from "./backendText.js";
 
 // The gate is the Tauri host object, deliberately, and **not**
 // `import.meta.env.DEV`.
@@ -107,7 +109,7 @@ export function openGate(filename) {
 /// screenshots and bug reports then carry the local username and directory
 /// layout. This keeps the part that tells the user what happened and drops the
 /// part that only tells them where our code lives.
-export function friendlyError(e, fallback = "Something went wrong.") {
+export function friendlyError(e, fallback = t("Something went wrong.")) {
   let msg = "";
   if (typeof e === "string") msg = e;
   else if (e && typeof e.message === "string") msg = e.message;
@@ -127,6 +129,8 @@ export function friendlyError(e, fallback = "Something went wrong.") {
     .trim();
 
   if (!msg || msg === "…") return fallback;
+  const known = translateKnown(msg);
+  if (known !== undefined) return known;
   // Long anyhow chains read as a wall; keep the first cause, which is the one
   // that says what actually failed.
   const [first] = msg.split(/:\s(?=[A-Z])/);
@@ -150,13 +154,25 @@ const realApi = {
   deleteAllData: (password, confirm) => invoke("delete_all_data", { password, confirm }),
   lockState: () => invoke("lock_state"),
   setLocked: (locked) => invoke("set_locked", { locked }),
+  // Stop listening for new peers (running conversations keep going).
+  stopHost: () => invoke("stop_host"),
+  // Hang up a conversation and keep it (history, name, trust).
+  disconnect: (id) => invoke("disconnect", { id }),
+  // Refuse a caller at the safety-code prompt and block their key.
+  rejectAndBlock: (id) => invoke("reject_and_block", { id }),
   listConversations: () => invoke("list_conversations"),
   getConversation: (id) => invoke("get_conversation", { id }),
   markRead: (id) => invoke("mark_read", { id }),
   // Window focus + open conversation, so the backend can tell a background
   // message from one the user is reading. Single-word params by convention.
   setPresence: (focused, chat) => invoke("set_presence", { focused, chat: chat || null }),
+  // Resolves to { queued }: `true` when the peer is offline and the message
+  // waits in the conversation, to be sent when they are back.
   sendMessage: (id, text) => invoke("send_message", { id, text }),
+  // A waiting message: send it now (one held because the peer's key changed
+  // is never sent without this), or delete it before it leaves.
+  sendQueued: (id, message) => invoke("send_queued", { id, message }),
+  discardQueued: (id, message) => invoke("discard_queued", { id, message }),
   sendFile: (id) => invoke("send_file", { id }),
   // File cards: open with the default app (reveal=false) or show in folder.
   // Only (chat id, message id) cross the bridge — never filesystem paths.
@@ -188,6 +204,9 @@ const realApi = {
   removeContact: (id) => invoke("remove_contact", { id }),
   blockContact: (id) => invoke("block_contact", { id }),
   unblockContact: (id) => invoke("unblock_contact", { id }),
+  // Save the person behind a verified conversation as a contact / block them.
+  saveContact: (id) => invoke("save_contact", { id }),
+  blockChat: (id) => invoke("block_chat", { id }),
   myInviteLink: () => invoke("my_invite_link"),
   importInvite: (link) => invoke("import_invite", { link }),
   connectContact: (id) => invoke("connect_contact", { id }),
@@ -209,6 +228,7 @@ const realApi = {
   partySendDm: (server, to, text) => invoke("party_send_dm", { server, to, text }),
   partyDmHistory: (server, peer) => invoke("party_dm_history", { server, peer }),
   partyClearError: (server) => invoke("party_clear_error", { server }),
+  partyReconnect: (server) => invoke("party_reconnect", { server }),
   partySendFile: (server, channel) => invoke("party_send_file", { server, channel }),
   partySendFileDm: (server, to) => invoke("party_send_file_dm", { server, to }),
   partyDownloadFile: (server, hash, name) => invoke("party_download_file", { server, hash, name }),
@@ -296,7 +316,7 @@ function makeMock() {
       : null,
     last_from_me: c.messages.length ? !!c.messages.at(-1).from_me : false,
     kind: c.kind || "dm", transport: c.transport || "direct",
-    connected: !!connected[c.id], placeholder: c.is_host_placeholder,
+    connected: !!connected[c.id], ready: !!connected[c.id], placeholder: c.is_host_placeholder,
     verified: !!c.peer_fingerprint,
     messages: c.messages.length,
     dial_address: c.dial_address || null,
@@ -309,6 +329,8 @@ function makeMock() {
       return n;
     })(),
     last_at: c.messages.length ? c.messages.at(-1).timestamp : null,
+    contact: contacts.some((k) => k.chat_id === c.id || (c.peer_fingerprint && k.fingerprint === c.peer_fingerprint)),
+    blocked: contacts.some((k) => (k.chat_id === c.id || (c.peer_fingerprint && k.fingerprint === c.peer_fingerprint)) && k.blocked),
   }));
   const ok = async () => {};
   // ── Party (Communities) mock — a single joinable server with two channels ──
@@ -383,11 +405,35 @@ function makeMock() {
     },
     lockState: async () => mockSettings._locked || false,
     setLocked: async (locked) => { mockSettings._locked = locked; },
+    stopHost: async () => { for (const id of Object.keys(chats)) if (chats[id].is_host_placeholder) delete chats[id]; },
+    disconnect: async (id) => { const was = !!connected[id]; connected[id] = false; return was; },
+    rejectAndBlock: ok,
     listConversations: async () => summaries(),
     getConversation: async (id) => chats[id],
     markRead: async (id) => { if (chats[id]) readMarks[id] = chats[id].messages.length; },
     setPresence: async () => {},
-    sendMessage: async (id, text) => { chats[id].messages.push({ id: "x" + Math.random(), from_me: true, content: { type: "text", text }, timestamp: new Date().toISOString() }); },
+    // Mirrors `send_or_queue`: live → sent; offline with a verified peer →
+    // kept in the conversation, waiting; never verified → refused.
+    sendMessage: async (id, text) => {
+      const c = chats[id];
+      const queued = !connected[id];
+      if (queued && !c.peer_fingerprint) throw new Error("Not connected yet — wait for the connection before sending.");
+      c.messages.push({ id: "x" + Math.random(), from_me: true, content: { type: "text", text }, timestamp: new Date().toISOString(),
+        ...(queued ? { queued_for: c.peer_fingerprint } : {}) });
+      return { queued };
+    },
+    sendQueued: async (id, message) => {
+      if (!connected[id]) throw new Error("Not connected — the message will be sent when they reconnect.");
+      const m = chats[id]?.messages.find((x) => x.id === message && x.queued_for);
+      if (!m) throw new Error("That message is not waiting to be sent.");
+      delete m.queued_for;
+    },
+    discardQueued: async (id, message) => {
+      const c = chats[id];
+      const i = c ? c.messages.findIndex((x) => x.id === message && x.queued_for) : -1;
+      if (i < 0) throw new Error("That message is not waiting to be sent.");
+      c.messages.splice(i, 1);
+    },
     sendFile: async (id) => { chats[id].messages.push({ id: "x" + Math.random(), from_me: true, content: { type: "file", filename: "example.pdf", size: 248000, path: "/mock/example.pdf" }, timestamp: new Date().toISOString() }); },
     // Mirrors the real gate: a file *received from a peer* whose extension means
     // the OS would run it is refused until `confirm` is passed. Always answering
@@ -435,7 +481,7 @@ function makeMock() {
         fingerprint: new URLSearchParams(location.search).get("mockVerify") === "changed"
           ? "0123456789abcdef".repeat(4)
           : chats["22222222-2222-2222-2222-222222222222"]?.peer_fingerprint || "ff".repeat(32),
-        sas: "482 913 🦊🎈🌵" }
+        sas: "48-29-13 🦊 🎈 🌵" }
       : null),
     renameChat: async (id, title) => { if (chats[id]) chats[id].title = title; },
     deleteChat: async (id) => { delete chats[id]; },
@@ -443,6 +489,8 @@ function makeMock() {
     removeContact: async (id) => { const i = contacts.findIndex((c) => c.id === id); if (i > -1) contacts.splice(i, 1); },
     blockContact: async (id) => { const c = contacts.find((x) => x.id === id); if (c) c.trust = "blocked"; },
     unblockContact: async (id) => { const c = contacts.find((x) => x.id === id); if (c) c.trust = "unverified"; },
+    saveContact: async (id) => { const c = chats[id]; contacts.push({ id: "c" + (contacts.length + 1), name: c?.title || "", fingerprint: c?.peer_fingerprint, chat_id: id, trust: "verified", reachable: false, relay_only: false, blocked: false }); return contacts[contacts.length - 1].id; },
+    blockChat: async (id) => { const c = contacts.find((x) => x.chat_id === id); if (c) { c.trust = "blocked"; c.blocked = true; } },
     myInviteLink: async () => "chat-p2p://invite/eyJuYW1lIjoiTWF5YSIsImFkZHJlc3MiOiIxOTIuMTY4LjEuOToxMjM0NSJ9",
     importInvite: async () => ({
       contact: { id: "c3", name: "Imported", fingerprint: "abc", address: "1.2.3.4:12345", trust: "unverified", reachable: true, relay_only: false, blocked: false },
@@ -452,6 +500,8 @@ function makeMock() {
     redial: async (id) => {
       if (!chats[id]?.dial_address) throw new Error("This conversation has no address to dial — send them your invite link instead");
       connected[id] = true;
+      // What the real Ready does: send what was written to this same key.
+      for (const m of chats[id].messages) if (m.queued_for && m.queued_for === chats[id].peer_fingerprint) delete m.queued_for;
     },
     partyJoin: async (address, username, password, fingerprint = null) => {
       if (!fingerprint) return { status: "verify", fingerprint: "aa".repeat(32), sas: "123456 🎃🎈🎁" };
@@ -472,6 +522,7 @@ function makeMock() {
       (partyState.msgs[key] ||= []).push({ sender_name: "you", from_me: true, kind: "text", text, size: null, timestamp: Date.now() });
     },
     partyDmHistory: async (server, peer) => partyState.msgs[`${server}|dm-${peer}`] || [],
+    partyReconnect: async () => false,
     partyClearError: async (server) => { const s = partyState.servers.find((x) => x.id === server); if (s) s.last_error = null; },
     partySendFile: async (server, channel) => {
       (partyState.msgs[`${server}|${channel}`] ||= []).push({ sender_name: "you", from_me: true, kind: "file", text: "mock-file.png", size: 12345, hash: "mockhash", timestamp: Date.now() });
@@ -480,7 +531,7 @@ function makeMock() {
       (partyState.msgs[`${server}|dm-${to}`] ||= []).push({ sender_name: "you", from_me: true, kind: "file", text: "mock-file.png", size: 12345, hash: "mockhash", timestamp: Date.now() });
     },
     partyDownloadFile: async () => { console.log("[mock] party download only works in the desktop app"); },
-    partySaved: async () => [{ address: "192.168.1.20:12345", username: "you", name: "Mock Community", fingerprint: "abc123" }],
+    partySaved: async () => [{ address: "192.168.1.20:12345", username: "you", name: "Mock Community", fingerprint: "abc123", hasPassword: true }],
     partyLeave: async (server) => { partyState.servers = partyState.servers.filter((s) => s.id !== server); },
     partyCreateChannelKind: async (server, name, kind, members = []) => {
       const s = partyState.servers.find((x) => x.id === server);
@@ -572,10 +623,14 @@ export function fmtTime(ts) {
 // object constructs a new `Intl.DateTimeFormat` on every call, which is the
 // slow path in WebKitGTK and WKWebView — and it ran once per message per
 // refresh (PERF-01).
+// Rebuilt only when the interface language changes.
 let cachedTimeFormat = null;
+let cachedTimeLocale = "";
 function timeFormat() {
-  if (!cachedTimeFormat) {
-    cachedTimeFormat = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
+  const loc = locale();
+  if (!cachedTimeFormat || cachedTimeLocale !== loc) {
+    cachedTimeFormat = new Intl.DateTimeFormat(loc, { hour: "numeric", minute: "2-digit" });
+    cachedTimeLocale = loc;
   }
   return cachedTimeFormat;
 }
@@ -589,8 +644,8 @@ export function fmtWhen(ts) {
     const now = new Date();
     if (d.toDateString() === now.toDateString()) return fmtTime(d);
     const days = (now - d) / 86400000;
-    if (days < 7) return d.toLocaleDateString([], { weekday: "short" });
-    return d.toLocaleDateString([], { month: "short", day: "numeric" });
+    if (days < 7) return d.toLocaleDateString(locale(), { weekday: "short" });
+    return d.toLocaleDateString(locale(), { month: "short", day: "numeric" });
   } catch { return ""; }
 }
 
@@ -600,9 +655,9 @@ export function fmtDay(ts) {
   if (!d) return "";
   const today = new Date();
   const yesterday = new Date(today.getTime() - 86400000);
-  if (d.toDateString() === today.toDateString()) return "Today";
-  if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
-  return d.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
+  if (d.toDateString() === today.toDateString()) return t("Today");
+  if (d.toDateString() === yesterday.toDateString()) return t("Yesterday");
+  return d.toLocaleDateString(locale(), { weekday: "long", month: "long", day: "numeric" });
 }
 
 function msgText(c) {
@@ -630,26 +685,45 @@ export function summaryToConv(s) {
   const transport = normalizeTransport(s.transport);
   return {
     id: s.id, name: s.title,
-    last: s.last || (s.connected ? "Connected" : s.placeholder ? "Waiting for a peer…" : ""),
+    last: s.last || (s.connected ? t("Connected") : s.placeholder ? t("Waiting for a peer…") : ""),
     lastFromMe: !!s.last_from_me,
     lastT: fmtWhen(s.last_at), typing: false,
     kind: normalizeKind(s.kind),
     transport,
     relay: transport === "relay" || transport === "server",
-    state: s.connected ? "connected" : s.placeholder ? "hosting" : "offline",
+    state: connState(s.connected, s.ready, s.placeholder),
     // Only claim "verified" once the fingerprint was actually confirmed.
     trust: s.verified ? "verified" : "unverified", unread: s.unread ?? 0, placeholder: s.placeholder,
     // The `host:port` the user dialled to start it, for Reconnect.
     dialAddress: s.dial_address || null,
+    isContact: !!s.contact, blocked: !!s.blocked,
   };
 }
 
-export function chatToContact(chat, connected) {
+// A sent message that has not left this device: "waiting" goes out on its own
+// when the peer is back; "held" was written to a key this conversation no
+// longer trusts (the peer's key changed since), so only the user can send it.
+export function queuedState(m, chat) {
+  if (!m.from_me || !m.queued_for) return null;
+  return m.queued_for === chat.peer_fingerprint ? "waiting" : "held";
+}
+
+// A session that exists but is not past verification on this side is still
+// dialling or waiting on a safety code: "Connected" there read as reachable
+// when a dial had in fact just failed. A bridge that sends no `ready` (older
+// payloads, tests) counts as ready.
+export function connState(connected, ready, placeholder) {
+  if (placeholder) return connected ? "connected" : "hosting";
+  if (!connected) return "offline";
+  return ready === false ? "connecting" : "connected";
+}
+
+export function chatToContact(chat, connected, ready) {
   if (!chat) return null;
   const transport = normalizeTransport(chat.transport);
   return {
     id: chat.id, name: chat.title,
-    state: connected ? "connected" : chat.is_host_placeholder ? "hosting" : "offline",
+    state: chat.is_host_placeholder ? (connected ? "connected" : "hosting") : connState(connected, ready, false),
     // A stored peer fingerprint means TOFU verification has completed.
     trust: chat.peer_fingerprint ? "verified" : "unverified",
     fingerprint: chat.peer_fingerprint || "",
@@ -666,7 +740,8 @@ export function chatToContact(chat, connected) {
         // never recorded (old history) renders as a plain card.
         return { kind: "file", id: m.id, ts: m.timestamp, from: m.from_me ? "me" : "them", name: c.filename, size: human(c.size), progress: 100, t: fmtTime(m.timestamp), hasPath: !!c.path, path: c.path ? String(c.path) : "", dir: folderOf(c.path), delivered: !!m.delivered };
       }
-      return { id: m.id, ts: m.timestamp, from: m.from_me ? "me" : "them", text: msgText(c), t: fmtTime(m.timestamp), delivered: !!m.delivered };
+      return { id: m.id, ts: m.timestamp, from: m.from_me ? "me" : "them", text: msgText(c), t: fmtTime(m.timestamp), delivered: !!m.delivered,
+        queued: queuedState(m, chat) };
     }),
   };
 }

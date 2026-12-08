@@ -25,6 +25,7 @@ fn saved_history(dir: &std::path::Path) -> (std::path::PathBuf, Uuid) {
             },
             timestamp: chrono::Utc::now(),
             delivered: true,
+            queued_for: None,
         }],
         ..Chat::new(Uuid::new_v4(), TITLE, ChatKind::Dm, Transport::Direct)
     };

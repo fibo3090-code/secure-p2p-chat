@@ -565,6 +565,8 @@ fn frontend_payload_keys_bind_to_command_args() {
         ("set_locked", json!({ "locked": false })),
         ("get_conversation", json!({ "id": uuid })),
         ("send_message", json!({ "id": uuid, "text": "hello" })),
+        ("send_queued", json!({ "id": uuid, "message": uuid })),
+        ("discard_queued", json!({ "id": uuid, "message": uuid })),
         ("send_file", json!({ "id": "not-a-uuid" })), // fails at Uuid::parse, before the dialog
         ("accept_transfer", json!({ "id": uuid })),
         ("decline_transfer", json!({ "id": uuid })),
@@ -590,6 +592,10 @@ fn frontend_payload_keys_bind_to_command_args() {
         ("unblock_contact", json!({ "id": uuid })),
         ("connect_contact", json!({ "id": uuid })),
         ("redial", json!({ "id": uuid })),
+        ("disconnect", json!({ "id": uuid })),
+        ("reject_and_block", json!({ "id": uuid })),
+        ("save_contact", json!({ "id": uuid })),
+        ("block_chat", json!({ "id": uuid })),
         ("import_invite", json!({ "link": "not-a-link" })),
         // Dead endpoints: the connection fails, but only after the args bind.
         (
@@ -642,6 +648,7 @@ fn frontend_payload_keys_bind_to_command_args() {
             }),
         ),
         ("party_clear_error", json!({ "server": uuid })),
+        ("party_reconnect", json!({ "server": uuid })),
         ("party_history", json!({ "server": uuid, "channel": uuid })),
         ("party_dm_history", json!({ "server": uuid, "peer": uuid })),
         (
@@ -948,6 +955,98 @@ fn lock_stops_hosting_and_unlock_allows_rehost() {
     h.ipc("set_locked", json!({ "locked": false }))
         .expect("set_locked off");
     assert_eq!(h.ipc("lock_state", json!({})).unwrap(), false);
+    // Opening the door again resumes the listening it stopped: it used to say
+    // "accepting new peers" while nothing listened.
+    let addr = h.ipc("my_addresses", json!({})).unwrap();
+    assert_eq!(addr["hosting"], true, "unlocking did not resume listening");
+}
+
+/// "Stop listening" stops listening. It used to delete the listener's
+/// placeholder, which left the app intending to host, and the poll loop's
+/// auto-rehost reopened the port within a second.
+#[test]
+fn stop_host_stays_stopped_through_the_poll_loop() {
+    let h = ready_harness();
+    h.ipc("start_host", json!({ "port": 0, "password": null }))
+        .expect("start_host");
+    h.ipc("stop_host", json!({})).expect("stop_host");
+    let ctx = crate::PollContext::from_bridge(&h.bridge());
+    tauri::async_runtime::block_on(ctx.auto_rehost());
+    let addr = h.ipc("my_addresses", json!({})).unwrap();
+    assert_eq!(addr["hosting"], false, "the listener came back");
+    let manager = h.bridge().manager.clone();
+    let running = tauri::async_runtime::block_on(async { manager.lock().await.sessions_len() });
+    assert_eq!(running, 0, "a listener is still running");
+}
+
+/// Listening is a standing choice: after a restart nobody could reach a user
+/// who had been listening until they remembered to start it again (and a
+/// peer's Reconnect just failed). Starting it turns listening-at-launch on
+/// with the port actually used; stopping it turns it off.
+#[test]
+fn starting_and_stopping_listening_is_remembered_for_the_next_launch() {
+    let h = ready_harness();
+    h.ipc("start_host", json!({ "port": 0, "password": null }))
+        .expect("start_host");
+    let s = h.ipc("get_settings", json!({})).unwrap();
+    assert_eq!(s["auto_host_on_startup"], true);
+    let port = h.ipc("my_addresses", json!({})).unwrap();
+    let bound = h.bridge().manager.clone();
+    let bound = tauri::async_runtime::block_on(async { bound.lock().await.hosting_port });
+    assert_eq!(s["listen_port"].as_u64(), bound.map(u64::from), "{port}");
+
+    h.ipc("stop_host", json!({})).expect("stop_host");
+    let s = h.ipc("get_settings", json!({})).unwrap();
+    assert_eq!(s["auto_host_on_startup"], false);
+}
+
+/// "Stop listening" on the direct listener leaves a relay session opened
+/// beside it running.
+#[test]
+fn stop_host_leaves_a_relay_session_running() {
+    let h = ready_harness();
+    h.ipc("start_host", json!({ "port": 0, "password": null }))
+        .expect("start_host");
+    h.ipc("host_via_relay", json!({ "relay": "127.0.0.1:1" }))
+        .expect("relay beside the direct listener");
+    h.ipc("stop_host", json!({})).expect("stop_host");
+    let list = h.ipc("list_conversations", json!({})).unwrap();
+    let listeners: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["placeholder"] == true)
+        .map(|c| c["transport"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        listeners,
+        ["relay"],
+        "stopping the direct listener stopped the relay"
+    );
+}
+
+/// The old route — deleting the listener's placeholder conversation — must
+/// stop listening too, not hand the port to auto-rehost.
+#[test]
+fn deleting_the_listener_placeholder_stops_listening() {
+    let h = ready_harness();
+    h.ipc("start_host", json!({ "port": 0, "password": null }))
+        .expect("start_host");
+    let list = h.ipc("list_conversations", json!({})).unwrap();
+    let placeholder = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["placeholder"] == true)
+        .expect("listener placeholder")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    h.ipc("delete_chat", json!({ "id": placeholder }))
+        .expect("delete_chat");
+    let ctx = crate::PollContext::from_bridge(&h.bridge());
+    tauri::async_runtime::block_on(ctx.auto_rehost());
+    assert_eq!(h.ipc("my_addresses", json!({})).unwrap()["hosting"], false);
 }
 
 #[test]
@@ -1077,9 +1176,13 @@ fn the_invite_advertises_the_port_actually_listening() {
     h.ipc("start_host", json!({ "port": 0, "password": null }))
         .expect("host on a free port");
     let manager = h.bridge().manager.clone();
+    // `start_host` now remembers the port it listens on, so make the setting
+    // disagree on purpose (as when the user changes it while listening).
     let (live, configured) = tauri::async_runtime::block_on(async {
-        let m = manager.lock().await;
-        (m.hosting_port.expect("listening"), m.config.listen_port)
+        let mut m = manager.lock().await;
+        let live = m.hosting_port.expect("listening");
+        m.config.listen_port = if live == 12345 { 12346 } else { 12345 };
+        (live, m.config.listen_port)
     });
     assert_ne!(live, configured, "the test needs the two ports to differ");
     let link = h.ipc("my_invite_link", json!({})).unwrap();
@@ -1282,6 +1385,7 @@ impl Harness {
                 },
                 timestamp: chrono::Utc::now(),
                 delivered: true,
+                queued_for: None,
             });
         });
         (chat, msg)
@@ -1538,8 +1642,15 @@ impl Harness {
     /// What the poll loop does on a tick: record a community once it is joined.
     fn poll_parties_once(&self) {
         let ctx = crate::PollContext::from_bridge(&self.bridge());
-        let mut recorded = std::collections::HashSet::new();
-        tauri::async_runtime::block_on(ctx.poll_parties(&mut recorded));
+        let mut memory = crate::PollMemory::default();
+        tauri::async_runtime::block_on(ctx.poll_parties(&mut memory));
+    }
+
+    /// What the poll loop does once after unlock: rejoin the saved communities.
+    fn join_saved_parties_once(&self) {
+        let ctx = crate::PollContext::from_bridge(&self.bridge());
+        let mut memory = crate::PollMemory::default();
+        tauri::async_runtime::block_on(ctx.join_saved_parties(&mut memory));
     }
 }
 
@@ -1635,6 +1746,136 @@ fn party_join_is_two_steps_and_pins_only_after_a_real_join() {
     );
     let err = h.ipc("party_leave", json!({ "server": sid })).unwrap_err();
     assert_eq!(err_text(&err), "unknown server");
+}
+
+/// A community password is typed once. It is kept in `parties.json` sealed
+/// (never in clear), and the next launch rejoins with it as soon as the app is
+/// unlocked — no form, no password. A password the server then refuses is
+/// forgotten.
+#[test]
+fn a_saved_community_is_rejoined_after_a_restart_without_its_password() {
+    use p2pem_classic::app::saved_parties::{seal_party_password, upsert_saved_party, SavedParty};
+    let data = tempfile::tempdir().unwrap();
+    let srv = start_party_server(Some("community-pass"));
+    let fingerprint = {
+        let h = harness_with(fresh_bridge(data.path()), tempfile::tempdir().unwrap());
+        h.set_password();
+        let step1 = h
+            .ipc_binds(
+                "party_join",
+                json!({ "address": srv.address, "username": "alice",
+                        "password": "community-pass", "fingerprint": null }),
+            )
+            .unwrap();
+        let fingerprint = step1["fingerprint"].as_str().unwrap().to_string();
+        let step2 = h
+            .ipc_binds(
+                "party_join",
+                json!({ "address": srv.address, "username": "alice",
+                        "password": "community-pass", "fingerprint": fingerprint }),
+            )
+            .unwrap();
+        let sid = step2["server"].as_str().unwrap().to_string();
+        h.pump_party("joined", |h| {
+            h.party_server(&sid)
+                .is_some_and(|s| s["status"] == "joined")
+        });
+        h.poll_parties_once();
+        let saved = h.ipc("party_saved", json!({})).unwrap();
+        assert_eq!(saved[0]["hasPassword"], true);
+        assert!(
+            saved[0].get("password").is_none(),
+            "the webview sees no secret"
+        );
+        fingerprint
+    };
+    let file = std::fs::read_to_string(data.path().join("parties.json")).unwrap();
+    assert!(file.contains("\"password\""), "{file}");
+    assert!(!file.contains("community-pass"), "stored in clear: {file}");
+
+    // Restart: same data dir, identity read back from disk, locked.
+    let restart = || {
+        let mut bridge = fresh_bridge(data.path());
+        bridge.identity = Arc::new(StdMutex::new(
+            Identity::load(&bridge.identity_path).expect("identity"),
+        ));
+        bridge.needs_password_setup = std::sync::atomic::AtomicBool::new(false);
+        let h = harness_with(bridge, tempfile::tempdir().unwrap());
+        // Nothing is dialled while locked.
+        h.join_saved_parties_once();
+        assert_eq!(
+            h.ipc("party_list", json!({})).ok(),
+            None,
+            "gated while locked"
+        );
+        h.ipc("unlock", json!({ "password": "bridge-test-passphrase" }))
+            .expect("unlock");
+        h
+    };
+    let h = restart();
+    h.join_saved_parties_once();
+    h.pump_party("rejoined on its own", |h| {
+        h.ipc("party_list", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["status"] == "joined" && s["fingerprint"] == fingerprint.as_str())
+    });
+    let members =
+        || tauri::async_runtime::block_on(async { srv.state.lock().await.members().len() });
+    assert_eq!(members(), 1, "the same member came back");
+
+    // A kept password the server refuses (the operator changed it) is
+    // forgotten, and the entry with its pin stays.
+    let other = start_party_server(Some("the-real-one"));
+    let step1 = h
+        .ipc_binds(
+            "party_join",
+            json!({ "address": other.address, "username": "alice",
+                    "password": "", "fingerprint": null }),
+        )
+        .unwrap();
+    let other_fp = step1["fingerprint"].as_str().unwrap().to_string();
+    let key = tauri::async_runtime::block_on(async { h.bridge().manager.lock().await.history_key })
+        .unwrap();
+    upsert_saved_party(
+        &h.bridge().parties_path,
+        SavedParty {
+            address: other.address.clone(),
+            username: "alice".into(),
+            name: String::new(),
+            password: seal_party_password(
+                &key,
+                &other.address,
+                &other_fp,
+                &format!("old-{}", other_fp.len()),
+            ),
+            fingerprint: other_fp,
+        },
+    );
+    h.join_saved_parties_once();
+    h.pump_party("refused", |h| {
+        h.ipc("party_list", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["address"] == other.address.as_str() && s["status"] == "rejected")
+    });
+    h.poll_parties_once();
+    let saved = h.ipc("party_saved", json!({})).unwrap();
+    let entry = saved
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["address"] == other.address.as_str())
+        .unwrap();
+    assert_eq!(entry["hasPassword"], false, "a refused password was kept");
+    assert!(
+        !entry["fingerprint"].as_str().unwrap().is_empty(),
+        "the pin went too"
+    );
 }
 
 /// A wrong password is a rejection the pane can show — and a community the
@@ -2339,6 +2580,7 @@ fn the_desktop_diagnostics_bundle_carries_no_secrets() {
             },
             timestamp: chrono::Utc::now(),
             delivered: true,
+            queued_for: None,
         });
     });
     let bundle = h.ipc("export_diagnostics", json!({})).expect("export");
@@ -2525,6 +2767,123 @@ fn two_desktop_apps_connect_verify_and_exchange_a_message() {
                 .iter()
                 .any(|m| m["from_me"] == true && m["delivered"] == true)
     });
+}
+
+/// The name each user picked is what the other side's conversation list shows,
+/// and a rename through `set_display_name` reaches a peer already connected.
+#[test]
+fn each_desktop_app_shows_the_name_the_other_picked() {
+    let (host, client, host_chat, client_chat) = connected_pair();
+    let title = |h: &Harness, id: &str| -> String {
+        h.ipc("list_conversations", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == id)
+            .map(|c| c["title"].as_str().unwrap_or_default().to_string())
+            .unwrap_or_default()
+    };
+    host.ipc_binds("set_display_name", json!({ "name": "Alice" }))
+        .expect("host names itself");
+    client
+        .ipc_binds("set_display_name", json!({ "name": "Bob" }))
+        .expect("client names itself");
+    tick_both(&host, &client, "names shown", |h, c| {
+        title(h, &host_chat) == "Bob" && title(c, &client_chat) == "Alice"
+    });
+}
+
+/// The whole offline path through the commands the webview calls: the peer
+/// drops, the user keeps writing (`send_message` answers `queued`, the message
+/// is in the conversation marked waiting), Reconnect dials them back, and the
+/// waiting message reaches them once the session is verified.
+#[test]
+fn a_message_written_while_the_peer_is_offline_is_delivered_on_reconnect() {
+    let (host, client, host_chat, client_chat) = connected_pair();
+    let chat_uuid = uuid::Uuid::parse_str(&client_chat).unwrap();
+    let manager = client.bridge().manager.clone();
+    tauri::async_runtime::block_on(async move { manager.lock().await.disconnect_chat(chat_uuid) });
+    let is_connected = |h: &Harness, id: &str| {
+        h.ipc("list_conversations", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == id && c["connected"] == true)
+    };
+    tick_both(&host, &client, "both see the drop", |h, c| {
+        !is_connected(h, &host_chat) && !is_connected(c, &client_chat)
+    });
+
+    let sent = client
+        .ipc_binds(
+            "send_message",
+            json!({ "id": client_chat, "text": "written offline" }),
+        )
+        .expect("an offline verified peer queues, it does not refuse");
+    assert_eq!(sent, json!({ "queued": true }));
+    let waiting = |c: &Harness| -> usize {
+        c.ipc("get_conversation", json!({ "id": client_chat }))
+            .unwrap()["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["queued_for"].is_string())
+            .count()
+    };
+    assert_eq!(
+        waiting(&client),
+        1,
+        "the message is in the conversation, waiting"
+    );
+
+    // A second one, then taken back: only a waiting message can be.
+    client
+        .ipc_binds(
+            "send_message",
+            json!({ "id": client_chat, "text": "never mind" }),
+        )
+        .unwrap();
+    let conv = client
+        .ipc("get_conversation", json!({ "id": client_chat }))
+        .unwrap();
+    let last = conv["messages"].as_array().unwrap().last().unwrap()["id"].clone();
+    client
+        .ipc_binds(
+            "discard_queued",
+            json!({ "id": client_chat, "message": last }),
+        )
+        .expect("discard");
+    assert_eq!(waiting(&client), 1);
+
+    // They open the app again (this harness does not auto-rehost), and
+    // Reconnect dials the address this conversation was started with.
+    let port: u16 = client
+        .ipc("get_conversation", json!({ "id": client_chat }))
+        .unwrap()["dial_address"]
+        .as_str()
+        .and_then(|a| a.rsplit(':').next())
+        .and_then(|p| p.parse().ok())
+        .expect("dialled address");
+    host.ipc_binds("start_host", json!({ "port": port, "password": null }))
+        .expect("host again");
+    client
+        .ipc_binds("redial", json!({ "id": client_chat }))
+        .expect("redial");
+    // A returning, already-verified peer connects without a prompt.
+    tick_both(&host, &client, "queued message delivered", |h, c| {
+        texts_from_peer(h, &host_chat)
+            .iter()
+            .any(|t| t == "written offline")
+            && waiting(c) == 0
+    });
+    assert!(
+        !texts_from_peer(&host, &host_chat)
+            .iter()
+            .any(|t| t == "never mind"),
+        "a discarded message was sent"
+    );
 }
 
 /// The conversation a dial started carries the address the user dialled, so
