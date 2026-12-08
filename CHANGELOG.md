@@ -19,6 +19,10 @@ predate tagged releases.
 > and says to update it. Older clients can still connect to an updated host,
 > and connections without a password are unaffected.
 >
+> **Community server operators: the default port is now 12346** (it was
+> 12345, the app's own port). A server started without `--port` moves when
+> upgraded; pass `--port 12345` to keep members' saved addresses working.
+>
 > The **Forest** and **Rosé** themes are gone; anyone using one is moved to
 > **Midnight**. Building from source now needs Rust 1.92.
 
@@ -42,7 +46,7 @@ predate tagged releases.
   written to offline.
 - **The desktop app is available in French.** Choose the language in Settings
   → Appearance, or on the unlock screen; the default follows the system
-  language. Error messages that come from the core are still in English.
+  language.
 
 ### Changed
 
