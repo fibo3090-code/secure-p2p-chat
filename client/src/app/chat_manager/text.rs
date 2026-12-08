@@ -27,6 +27,11 @@ pub(super) const MAX_PARTIAL_TEXT_BYTES_TOTAL: usize = 64 * 1024 * 1024;
 /// limit.
 pub const MAX_QUEUED_MESSAGES_PER_CHAT: usize = 500;
 
+/// Text bytes a conversation may hold for an offline peer, all waiting
+/// messages together. The count alone allowed 500 × ~24 MiB: that is history
+/// on disk and in memory, and a backlog no reconnect should have to push.
+pub const MAX_QUEUED_BYTES_PER_CHAT: usize = 32 * 1024 * 1024;
+
 /// What [`ChatManager::send_or_queue`] did with a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendOutcome {
@@ -359,7 +364,20 @@ impl ChatManager {
         if self.is_fingerprint_blocked(&fingerprint) {
             bail!("You blocked this contact. Unblock them to write to them.");
         }
-        let waiting = chat.messages.iter().filter(|m| m.is_queued()).count();
+        let (waiting, waiting_bytes) =
+            chat.messages
+                .iter()
+                .filter(|m| m.is_queued())
+                .fold((0usize, 0usize), |(n, b), m| match &m.content {
+                    MessageContent::Text { text } => (n + 1, b + text.len()),
+                    _ => (n + 1, b),
+                });
+        if waiting_bytes + text.len() > MAX_QUEUED_BYTES_PER_CHAT {
+            bail!(
+                "Too much is already waiting for this peer ({} MiB at most). Wait until they reconnect.",
+                MAX_QUEUED_BYTES_PER_CHAT / (1024 * 1024)
+            );
+        }
         if waiting >= MAX_QUEUED_MESSAGES_PER_CHAT {
             bail!(
                 "{} messages are already waiting for this peer. Wait until they reconnect.",
@@ -396,20 +414,31 @@ impl ChatManager {
         let Some(key) = chat.peer_fingerprint.clone() else {
             return 0;
         };
+        // Ids only: each body is copied when its turn comes, so a backlog is
+        // never held twice over in memory.
         let mut matching = Vec::new();
         let mut held = 0usize;
         for m in &chat.messages {
             match (&m.queued_for, &m.content) {
-                (Some(fp), MessageContent::Text { text }) if *fp == key => {
-                    matching.push((m.id, text.clone(), m.timestamp));
-                }
+                (Some(fp), MessageContent::Text { .. }) if *fp == key => matching.push(m.id),
                 (Some(_), _) => held += 1,
                 _ => {}
             }
         }
 
         let mut sent = 0usize;
-        for (message_id, text, written_at) in matching {
+        for message_id in matching {
+            let Some((text, written_at)) = self
+                .chats
+                .get(&chat_id)
+                .and_then(|c| c.messages.iter().find(|m| m.id == message_id))
+                .and_then(|m| match &m.content {
+                    MessageContent::Text { text } => Some((text.clone(), m.timestamp)),
+                    _ => None,
+                })
+            else {
+                continue;
+            };
             let millis = u64::try_from(written_at.timestamp_millis()).unwrap_or(0);
             if let Err(e) = self.transmit_text(session_id, chat_id, message_id, &text, millis) {
                 // The rest stay queued for the next session, in order.

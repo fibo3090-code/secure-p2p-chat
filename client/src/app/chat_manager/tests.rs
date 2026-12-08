@@ -3561,6 +3561,18 @@ fn queued_messages_are_bounded_per_conversation() {
 }
 
 #[test]
+fn queued_text_is_bounded_in_bytes_per_conversation() {
+    let mut mgr = ChatManager::default();
+    let chat = offline_verified_chat(&mut mgr);
+    let big = "x".repeat(MAX_QUEUED_BYTES_PER_CHAT / 2);
+    mgr.send_or_queue(chat, big.clone()).unwrap();
+    mgr.send_or_queue(chat, big).unwrap();
+    let err = mgr.send_or_queue(chat, "y".into()).unwrap_err();
+    assert!(err.to_string().contains("Too much"), "{err}");
+    assert_eq!(queued_count(&mgr, chat), 2);
+}
+
+#[test]
 fn a_blocked_peer_gets_nothing_queued() {
     let mut mgr = ChatManager::default();
     let chat = offline_verified_chat(&mut mgr);

@@ -889,7 +889,7 @@ mod events;
 mod files;
 mod invites;
 mod text;
-pub use text::{SendOutcome, MAX_QUEUED_MESSAGES_PER_CHAT};
+pub use text::{SendOutcome, MAX_QUEUED_BYTES_PER_CHAT, MAX_QUEUED_MESSAGES_PER_CHAT};
 
 #[cfg(test)]
 mod adversarial_tests;
