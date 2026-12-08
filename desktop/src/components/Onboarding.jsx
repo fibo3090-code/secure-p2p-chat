@@ -138,6 +138,7 @@ export function SetPasswordScreen({ minLength, onSet }) {
   const min = minLength || FALLBACK_MIN_PASSWORD;
   const [pw, setPw] = useState("");
   const [pw2, setPw2] = useState("");
+  const [name, setName] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const strength = pwStrength(pw, min);
@@ -151,7 +152,7 @@ export function SetPasswordScreen({ minLength, onSet }) {
     if (formError) { setErr(formError); return; }
     setBusy(true);
     try {
-      const error = await onSet(pw);
+      const error = await onSet(pw, name.trim());
       if (error) setErr(error);
     } finally {
       setBusy(false);
@@ -171,8 +172,14 @@ export function SetPasswordScreen({ minLength, onSet }) {
           <span><strong>{t("There is no recovery.")}</strong> {t("Forget this password and your identity and history are gone — nobody, including us, can reset it.")}</span>
         </div>
         <div className="onb-field">
+          <label className="onb-flabel" htmlFor="new-name">{t("Your name")} <span className="field-opt">{t("optional")}</span></label>
+          <input id="new-name" className="input" value={name} autoFocus disabled={busy} maxLength={64}
+            autoComplete="nickname" placeholder={t("How your contacts will see you")}
+            onChange={(e) => setName(e.target.value)} />
+        </div>
+        <div className="onb-field">
           <label className="onb-flabel" htmlFor="new-pw">{t("New password")}</label>
-          <PasswordInput id="new-pw" value={pw} autoFocus disabled={busy}
+          <PasswordInput id="new-pw" value={pw} disabled={busy}
             autoComplete="new-password" aria-describedby="new-pw-hint"
             onChange={(e) => { setPw(e.target.value); setErr(""); }} />
           <div className="onb-strength" id="new-pw-hint">

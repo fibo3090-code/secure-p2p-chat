@@ -689,4 +689,8 @@ export default {
   "Refused a connection: too many people are already waiting to be verified.": "Connexion refusée : trop de personnes attendent déjà d'être vérifiées.",
   "You are not a member of this community (yet).": "Vous n'êtes pas (encore) membre de cette communauté.",
   "The server password is wrong.": "Le mot de passe du serveur est incorrect.",
+  "Done": "Terminé",
+  "You are not listening right now, so they can't reach you with this link until you start listening (Host tab).": "Vous n'êtes pas à l'écoute : avec ce lien, on ne pourra pas vous joindre tant que vous ne serez pas à l'écoute (onglet Héberger).",
+  "Your name": "Votre nom",
+  "How your contacts will see you": "Le nom que verront vos contacts",
 };

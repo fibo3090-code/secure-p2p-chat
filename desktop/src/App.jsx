@@ -244,7 +244,10 @@ function AppShell() {
     const u5 = onBridge("transfers-updated", () => {
       api.listTransfers().then(setTransfers).catch(() => {});
     });
-    const u2 = onBridge("fingerprint-request", (e) => setFpReq(e.payload));
+    // Someone is connecting: the safety-code prompt is what matters now, so it
+    // must not open stacked under the New connection dialog (Escape closed the
+    // wrong one).
+    const u2 = onBridge("fingerprint-request", (e) => { setCreatorOpen(false); setFpReq(e.payload); });
     const u3 = onBridge("toast", (e) => {
       const text = localizeBackend(e.payload.message);
       if (text) toast(text, e.payload.level);
@@ -304,9 +307,11 @@ function AppShell() {
   }
   if (auth.state === "set_password") {
     return <SetPasswordScreen minLength={auth.min_password_len}
-      onSet={async (pw) => {
+      onSet={async (pw, name) => {
         try {
           await api.setPassword(pw);
+          // The name goes into invite links; without asking, everyone was "User".
+          if (name) { try { await api.setDisplayName(name); } catch { /* can be set in Settings */ } }
           await refreshAuth();
           // A brand-new identity is exactly when a backup matters and exactly
           // when nobody thinks to make one — so ask here, once, with the action
