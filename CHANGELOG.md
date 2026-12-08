@@ -11,6 +11,21 @@ predate tagged releases.
 
 ## [Unreleased]
 
+## [1.18.0] - 2026-12-08
+
+> **Hosts that use a connection password: update them first.** The client now
+> proves it knows the password instead of sending it (protocol v5). An updated
+> client refuses to answer a host on 1.17 or older that asks for a password,
+> and says to update it. Older clients can still connect to an updated host,
+> and connections without a password are unaffected.
+>
+> **Community server operators: the default port is now 12346** (it was
+> 12345, the app's own port). A server started without `--port` moves when
+> upgraded; pass `--port 12345` to keep members' saved addresses working.
+>
+> The **Forest** and **Rosé** themes are gone; anyone using one is moved to
+> **Midnight**. Building from source now needs Rust 1.92.
+
 ### Added
 
 - Six new themes in Settings → Appearance: **Fjord**, **Abyss** and **Mocha**
@@ -22,6 +37,16 @@ predate tagged releases.
   **Reconnect** once they go offline: the app remembers the address you dialled
   and calls it again into the same conversation. Before, it could only offer to
   copy your invite link. The peer's key is still checked on every reconnect.
+- **Write to a contact who is offline.** The desktop app keeps the message box
+  for a verified contact who has gone offline. What you write is saved in the
+  conversation as **waiting** and sent, in order, as soon as they reconnect and
+  present the key you verified. If their key has changed in the meantime, the
+  waiting messages are held until you choose to send or delete them. Files are
+  not queued, and a conversation that was never verified still cannot be
+  written to offline.
+- **The desktop app is available in French.** Choose the language in Settings
+  → Appearance, or on the unlock screen; the default follows the system
+  language.
 
 ### Changed
 
@@ -39,6 +64,79 @@ predate tagged releases.
 - The Linux `.deb` and `.rpm` packages recommend `xdg-desktop-portal-gtk` or
   `zenity`. Without either, "Send file" and other file pickers did nothing at
   all on a minimal desktop.
+
+- The community server and the relay server shut down cleanly on Ctrl+C or
+  SIGTERM (what `docker stop` and systemd send), logging that a stop was
+  requested, instead of being killed mid-write.
+
+- **Desktop app redesign.** The shell, conversation list and thread, every
+  full-width page and the main dialogs were reworked against today's best chat
+  apps:
+  - The app carries its real logo (the bubble from the app icon), and its accent
+    is taken from it: a blue-indigo with white ink.
+  - The design-system typefaces (IBM Plex Sans, Space Grotesk, IBM Plex Mono)
+    are bundled locally. Nothing is fetched from a third party.
+  - Sent messages are filled bubbles, grouped by turn, with the time and
+    delivery ticks inside.
+  - File cards are one line, and a received program (`.exe`, `.lnk`, …) is
+    labelled as one before anyone clicks it.
+  - The app-wide title bar is gone. Accepting new peers is a labelled switch in
+    the sidebar, and the theme lives in Settings.
+  - Trust is said in words ("Verified" / "Not verified"), with an encryption note
+    at the top of every direct conversation and a verdict in Conversation info.
+  - The verification dialog shows the safety code laid out for reading aloud and
+    the route (direct or relay). It warns, with trusting made deliberate, when a
+    contact you verified presents a different key.
+  - Offline conversations end in one action: Reconnect, or Copy invite link when
+    there is no saved address. A listening conversation shows the addresses to
+    share, an invite link and Stop listening.
+  - Contacts, Relays, Communities and Settings share one page template (Settings
+    has a section index). New connection keeps its Direct / Via relay choice
+    under Dial and Host, with the action in a footer.
+  - Daylight was redesigned, and every text colour holds at least 4.5:1 in all
+    five themes.
+- **Desktop app, second pass after an independent review.**
+  - **Reachability:** listening is no longer shown as a conversation. A single
+    status under the Chats title shows whether you are listening and whether new
+    peers are accepted. It opens a panel with the addresses to share, your invite
+    link, an "Accept new peers" switch and Start/Stop listening.
+  - **Trust:**
+    - Conversation info puts your fingerprint beside theirs, so a later check is
+      a real comparison.
+    - Accepting a changed key reads "trust new key".
+    - Relay copy now says what a relay *can* see (both IP addresses and when you
+      talk), as well as what it can't.
+    - A community's server key has a colour grid, a Copy button and a "pinned"
+      marker.
+  - **Accessibility:**
+    - The conversation is announced as it arrives, with who wrote each message.
+      Reading history is no longer interrupted: a "New messages" pill appears
+      instead.
+    - Arrow keys work in the conversation list and in menus.
+    - Ctrl +/− zoom works, and there is a Text size setting.
+    - Focus is visible inside sent bubbles, and controls in Daylight have
+      clearer edges.
+    - Password fields have real labels.
+  - **Look:**
+    - Sent bubbles carry a hint of the logo's teal.
+    - The list rows and the header show fewer badges.
+    - The date separator is quieter.
+    - Settings is centred like the other pages.
+  - **Offline:** a failed Reconnect says why and what the other person needs to
+    do.
+
+
+- The test suite was audited and restructured: the client's 21 integration
+  test binaries are one, with one shared harness; tests that could not fail
+  (Mutex and `HashMap` round-trips, assertion-free checks, negative checks
+  that only waited) were removed or rewritten against a barrier; the key
+  schedule is pinned by known answers; TUI tests no longer touch the real
+  data directory; a flaky test now fails CI. The Rust suite runs in about 30 s
+  instead of 44 s with the desktop bridge included.
+
+- Desktop: the dropdowns (notification content, community roles) follow the
+  theme instead of opening as a white system list, and the "What
+  notifications show" row in Settings lines up like the others.
 
 ### Security
 
@@ -244,78 +342,6 @@ predate tagged releases.
   formatting character, and names and message text are bidi-isolated. Text
   dialogs open with the field focused again, and return focus to what opened
   them.
-
-### Changed
-
-- The community server and the relay server shut down cleanly on Ctrl+C or
-  SIGTERM (what `docker stop` and systemd send), logging that a stop was
-  requested, instead of being killed mid-write.
-
-- **Desktop app redesign.** The shell, conversation list and thread, every
-  full-width page and the main dialogs were reworked against today's best chat
-  apps:
-  - The app carries its real logo (the bubble from the app icon), and its accent
-    is taken from it: a blue-indigo with white ink.
-  - The design-system typefaces (IBM Plex Sans, Space Grotesk, IBM Plex Mono)
-    are bundled locally. Nothing is fetched from a third party.
-  - Sent messages are filled bubbles, grouped by turn, with the time and
-    delivery ticks inside.
-  - File cards are one line, and a received program (`.exe`, `.lnk`, …) is
-    labelled as one before anyone clicks it.
-  - The app-wide title bar is gone. Accepting new peers is a labelled switch in
-    the sidebar, and the theme lives in Settings.
-  - Trust is said in words ("Verified" / "Not verified"), with an encryption note
-    at the top of every direct conversation and a verdict in Conversation info.
-  - The verification dialog shows the safety code laid out for reading aloud and
-    the route (direct or relay). It warns, with trusting made deliberate, when a
-    contact you verified presents a different key.
-  - Offline conversations end in one action: Reconnect, or Copy invite link when
-    there is no saved address. A listening conversation shows the addresses to
-    share, an invite link and Stop listening.
-  - Contacts, Relays, Communities and Settings share one page template (Settings
-    has a section index). New connection keeps its Direct / Via relay choice
-    under Dial and Host, with the action in a footer.
-  - Daylight was redesigned, and every text colour holds at least 4.5:1 in all
-    five themes.
-- **Desktop app, second pass after an independent review.**
-  - **Reachability:** listening is no longer shown as a conversation. A single
-    status under the Chats title shows whether you are listening and whether new
-    peers are accepted. It opens a panel with the addresses to share, your invite
-    link, an "Accept new peers" switch and Start/Stop listening.
-  - **Trust:**
-    - Conversation info puts your fingerprint beside theirs, so a later check is
-      a real comparison.
-    - Accepting a changed key reads "trust new key".
-    - Relay copy now says what a relay *can* see (both IP addresses and when you
-      talk), as well as what it can't.
-    - A community's server key has a colour grid, a Copy button and a "pinned"
-      marker.
-  - **Accessibility:**
-    - The conversation is announced as it arrives, with who wrote each message.
-      Reading history is no longer interrupted: a "New messages" pill appears
-      instead.
-    - Arrow keys work in the conversation list and in menus.
-    - Ctrl +/− zoom works, and there is a Text size setting.
-    - Focus is visible inside sent bubbles, and controls in Daylight have
-      clearer edges.
-    - Password fields have real labels.
-  - **Look:**
-    - Sent bubbles carry a hint of the logo's teal.
-    - The list rows and the header show fewer badges.
-    - The date separator is quieter.
-    - Settings is centred like the other pages.
-  - **Offline:** a failed Reconnect says why and what the other person needs to
-    do.
-
-
-- The test suite was audited and restructured: the client's 21 integration
-  test binaries are one, with one shared harness; tests that could not fail
-  (Mutex and `HashMap` round-trips, assertion-free checks, negative checks
-  that only waited) were removed or rewritten against a barrier; the key
-  schedule is pinned by known answers; TUI tests no longer touch the real
-  data directory; a flaky test now fails CI. The Rust suite runs in about 30 s
-  instead of 44 s with the desktop bridge included.
-
 
 ### Dependencies
 
@@ -1942,7 +1968,8 @@ predate tagged releases.
 - Basic chat functionality, end-to-end encryption (RSA + AES-GCM), file
   transfer, a simple GUI, and message history persistence.
 
-[Unreleased]: https://github.com/fibo3090-code/secure-p2p-chat/compare/v1.17.0...HEAD
+[Unreleased]: https://github.com/fibo3090-code/secure-p2p-chat/compare/v1.18.0...HEAD
+[1.18.0]: https://github.com/fibo3090-code/secure-p2p-chat/compare/v1.17.0...v1.18.0
 [1.17.0]: https://github.com/fibo3090-code/secure-p2p-chat/compare/v1.16.2...v1.17.0
 [1.16.2]: https://github.com/fibo3090-code/secure-p2p-chat/compare/v1.16.1...v1.16.2
 [1.16.1]: https://github.com/fibo3090-code/secure-p2p-chat/compare/v1.16.0...v1.16.1
