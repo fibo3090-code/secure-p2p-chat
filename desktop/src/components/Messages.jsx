@@ -382,7 +382,9 @@ function MessageItemInner({ m, preview, onOpen, onReveal, pos = "single", peerNa
     // wrong for anyone who picked a different download folder — and this card
     // is the only place the app ever says where a received file landed.
     const where = done
-      ? (mine ? t("Sent") : m.dir ? t("Saved to {folder}", { folder: m.dir }) : t("Saved"))
+      // Mine follows the receipt beside it: "Sent" next to a double tick read
+      // as a contradiction once the file was delivered.
+      ? (mine ? (m.delivered ? t("Delivered") : t("Sent")) : m.dir ? t("Saved to {folder}", { folder: m.dir }) : t("Saved"))
       : `${m.progress}%`;
     const canOpen = done && m.hasPath;
     const open = canOpen && onOpen ? () => onOpen(m) : undefined;

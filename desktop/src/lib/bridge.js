@@ -10,6 +10,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { folderOf } from "./parse.js";
 import { t, locale } from "../i18n/index.js";
+import { translateKnown } from "./backendText.js";
 
 // The gate is the Tauri host object, deliberately, and **not**
 // `import.meta.env.DEV`.
@@ -128,6 +129,8 @@ export function friendlyError(e, fallback = t("Something went wrong.")) {
     .trim();
 
   if (!msg || msg === "…") return fallback;
+  const known = translateKnown(msg);
+  if (known !== undefined) return known;
   // Long anyhow chains read as a wall; keep the first cause, which is the one
   // that says what actually failed.
   const [first] = msg.split(/:\s(?=[A-Z])/);
@@ -225,6 +228,7 @@ const realApi = {
   partySendDm: (server, to, text) => invoke("party_send_dm", { server, to, text }),
   partyDmHistory: (server, peer) => invoke("party_dm_history", { server, peer }),
   partyClearError: (server) => invoke("party_clear_error", { server }),
+  partyReconnect: (server) => invoke("party_reconnect", { server }),
   partySendFile: (server, channel) => invoke("party_send_file", { server, channel }),
   partySendFileDm: (server, to) => invoke("party_send_file_dm", { server, to }),
   partyDownloadFile: (server, hash, name) => invoke("party_download_file", { server, hash, name }),
@@ -518,6 +522,7 @@ function makeMock() {
       (partyState.msgs[key] ||= []).push({ sender_name: "you", from_me: true, kind: "text", text, size: null, timestamp: Date.now() });
     },
     partyDmHistory: async (server, peer) => partyState.msgs[`${server}|dm-${peer}`] || [],
+    partyReconnect: async () => false,
     partyClearError: async (server) => { const s = partyState.servers.find((x) => x.id === server); if (s) s.last_error = null; },
     partySendFile: async (server, channel) => {
       (partyState.msgs[`${server}|${channel}`] ||= []).push({ sender_name: "you", from_me: true, kind: "file", text: "mock-file.png", size: 12345, hash: "mockhash", timestamp: Date.now() });
@@ -526,7 +531,7 @@ function makeMock() {
       (partyState.msgs[`${server}|dm-${to}`] ||= []).push({ sender_name: "you", from_me: true, kind: "file", text: "mock-file.png", size: 12345, hash: "mockhash", timestamp: Date.now() });
     },
     partyDownloadFile: async () => { console.log("[mock] party download only works in the desktop app"); },
-    partySaved: async () => [{ address: "192.168.1.20:12345", username: "you", name: "Mock Community", fingerprint: "abc123" }],
+    partySaved: async () => [{ address: "192.168.1.20:12345", username: "you", name: "Mock Community", fingerprint: "abc123", hasPassword: true }],
     partyLeave: async (server) => { partyState.servers = partyState.servers.filter((s) => s.id !== server); },
     partyCreateChannelKind: async (server, name, kind, members = []) => {
       const s = partyState.servers.find((x) => x.id === server);

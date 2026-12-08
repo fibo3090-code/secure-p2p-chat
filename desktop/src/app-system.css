@@ -924,6 +924,7 @@ input,textarea,select{font-family:inherit;color:inherit}
 .party-head-l{display:flex;align-items:center;gap:11px;min-width:0}
 .party-head-name{font-weight:600;font-size:15px}
 .party-head-sub{font-size:12px;color:var(--dim);display:flex;align-items:center;gap:6px}
+.party-status{white-space:nowrap}
 .party-status.st-joined{color:var(--success)}
 .party-status.st-rejected,.party-status.st-disconnected{color:var(--error)}
 .party-fp{display:flex;align-items:center;gap:6px;color:var(--faint);font-size:12px}

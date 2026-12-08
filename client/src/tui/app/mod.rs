@@ -2353,6 +2353,7 @@ mod tests {
                 username: "tui".into(),
                 name: String::new(),
                 fingerprint: "00".repeat(32),
+                password: None,
             }],
         );
         app.execute_command(TuiCommand::PartyConnect {

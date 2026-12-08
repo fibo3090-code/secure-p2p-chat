@@ -9,11 +9,16 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-/// A community this client has joined, persisted (plaintext, no secrets — the
-/// password is never stored) so it survives restarts: the UI offers one-click
-/// rejoin, and the pinned server fingerprint turns the first join's TOFU into a
-/// real trust anchor — a different identity at the same address is refused.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// A community this client has joined, persisted so it survives restarts: the
+/// app rejoins it at unlock, and the pinned server fingerprint turns the first
+/// join's TOFU into a real trust anchor — a different identity at the same
+/// address is refused.
+///
+/// The file itself is plaintext; the one secret in it, the community password,
+/// is sealed (`password`, see [`seal_party_password`]) under the history key,
+/// which only an unlocked identity can derive. It is bound to the address and
+/// the pinned fingerprint, so it opens only for the server it was typed for.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SavedParty {
     pub address: String,
     pub username: String,
@@ -21,6 +26,101 @@ pub struct SavedParty {
     pub name: String,
     #[serde(default)]
     pub fingerprint: String,
+    /// The sealed community password (`base64(nonce || ciphertext || tag)`),
+    /// absent for an open community or one whose password was refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+}
+
+/// Associated data for a sealed password: a ciphertext copied onto another
+/// entry (another address, or the same address pinned to another key) fails
+/// to open instead of being sent to that server.
+fn password_aad(address: &str, fingerprint: &str) -> Vec<u8> {
+    format!(
+        "p2pem party password v1\n{}\n{}",
+        address.to_ascii_lowercase(),
+        fingerprint
+    )
+    .into_bytes()
+}
+
+/// Seal a community password under `key` (the history key) for `address`
+/// pinned to `fingerprint`.
+pub fn seal_party_password(
+    key: &[u8; 32],
+    address: &str,
+    fingerprint: &str,
+    password: &str,
+) -> Option<String> {
+    use base64::Engine as _;
+    use chacha20poly1305::aead::{Aead, AeadCore, KeyInit, OsRng, Payload};
+    use chacha20poly1305::ChaCha20Poly1305;
+    let cipher = ChaCha20Poly1305::new(key.into());
+    let nonce = ChaCha20Poly1305::generate_nonce(&mut OsRng);
+    let aad = password_aad(address, fingerprint);
+    let sealed = cipher
+        .encrypt(
+            &nonce,
+            Payload {
+                msg: password.as_bytes(),
+                aad: &aad,
+            },
+        )
+        .ok()?;
+    let mut out = nonce.to_vec();
+    out.extend_from_slice(&sealed);
+    Some(base64::engine::general_purpose::STANDARD.encode(out))
+}
+
+/// Open the password sealed on `entry`, if any. `None` when there is none or
+/// it does not open (another identity's file, or an entry edited by hand).
+pub fn open_party_password(key: &[u8; 32], entry: &SavedParty) -> Option<String> {
+    use base64::Engine as _;
+    use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+    use chacha20poly1305::ChaCha20Poly1305;
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(entry.password.as_deref()?)
+        .ok()?;
+    if raw.len() < 12 {
+        return None;
+    }
+    let (nonce, sealed) = raw.split_at(12);
+    let nonce = chacha20poly1305::Nonce::from(*<&[u8; 12]>::try_from(nonce).ok()?);
+    let aad = password_aad(&entry.address, &entry.fingerprint);
+    let plain = ChaCha20Poly1305::new(key.into())
+        .decrypt(
+            &nonce,
+            Payload {
+                msg: sealed,
+                aad: &aad,
+            },
+        )
+        .ok()?;
+    String::from_utf8(plain).ok()
+}
+
+/// Replace (or, with `None`, remove) the sealed password of the entry for
+/// `address`. Nothing happens when there is no such entry or the file cannot
+/// be read: a password is only ever kept beside its pin.
+pub fn set_saved_party_password(path: &Path, address: &str, sealed: Option<String>) {
+    let mut list = match load_saved_parties(path) {
+        Ok(list) => list,
+        Err(e) => {
+            tracing::error!("{e}");
+            return;
+        }
+    };
+    let Some(entry) = list
+        .iter_mut()
+        .find(|p| p.address.eq_ignore_ascii_case(address))
+    else {
+        return;
+    };
+    if entry.password == sealed {
+        return;
+    }
+    entry.password = sealed;
+    save_saved_parties(path, &list);
 }
 
 /// Load the saved-communities list.
@@ -96,7 +196,14 @@ pub fn upsert_saved_party(path: &Path, entry: SavedParty) {
                 existing.name = entry.name;
             }
             if !entry.fingerprint.is_empty() {
+                if existing.fingerprint != entry.fingerprint {
+                    // Sealed for the old pin, it would not open anyway.
+                    existing.password = None;
+                }
                 existing.fingerprint = entry.fingerprint;
+            }
+            if entry.password.is_some() {
+                existing.password = entry.password;
             }
         }
         None => list.push(entry),
@@ -114,6 +221,7 @@ mod tests {
             username: username.to_string(),
             name: String::new(),
             fingerprint: fingerprint.to_string(),
+            password: None,
         }
     }
 
@@ -192,5 +300,92 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    /// Random per run, so no key or password in these tests is a constant.
+    fn test_key() -> [u8; 32] {
+        rand::random()
+    }
+
+    fn test_secret() -> String {
+        format!("secret-{:016x}", rand::random::<u64>())
+    }
+
+    /// A sealed password opens with the same key for the same entry, and for
+    /// nothing else: not another identity's key, not another address, not the
+    /// same address pinned to another server key.
+    #[test]
+    fn a_sealed_password_opens_only_for_its_own_server() {
+        let key = test_key();
+        let secret = test_secret();
+        let mut entry = party("chat.example:12346", "alice", "PIN-ONE");
+        entry.password = seal_party_password(&key, &entry.address, &entry.fingerprint, &secret);
+        let sealed = entry.password.clone().unwrap();
+        assert!(!sealed.contains(&secret), "never written in clear");
+        assert_eq!(open_party_password(&key, &entry), Some(secret.clone()));
+        // Case of the address does not matter, as everywhere else in this file.
+        let mut upper = entry.clone();
+        upper.address = "CHAT.example:12346".into();
+        assert_eq!(open_party_password(&key, &upper), Some(secret));
+
+        assert_eq!(
+            open_party_password(&test_key(), &entry),
+            None,
+            "another key"
+        );
+        let mut moved = entry.clone();
+        moved.address = "evil.example:12346".into();
+        assert_eq!(open_party_password(&key, &moved), None, "another address");
+        let mut repinned = entry.clone();
+        repinned.fingerprint = "PIN-TWO".into();
+        assert_eq!(open_party_password(&key, &repinned), None, "another pin");
+        let mut garbage = entry;
+        garbage.password = Some("not base64!".into());
+        assert_eq!(open_party_password(&key, &garbage), None);
+    }
+
+    /// The password is set and cleared beside its entry; rejoining keeps it,
+    /// and a changed pin drops it (sealed for the old key, it could not open).
+    #[test]
+    fn the_stored_password_follows_its_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("parties.json");
+        let key = test_key();
+        let secret = test_secret();
+        upsert_saved_party(&path, party("chat.example:12346", "alice", "PIN-ONE"));
+        set_saved_party_password(&path, "nowhere:1", Some("x".into()));
+        let sealed = seal_party_password(&key, "chat.example:12346", "PIN-ONE", &secret);
+        set_saved_party_password(&path, "Chat.Example:12346", sealed.clone());
+        let list = load_saved_parties(&path).unwrap();
+        assert_eq!(list.len(), 1, "no entry is created for an unknown address");
+        assert_eq!(list[0].password, sealed);
+        assert!(!std::fs::read_to_string(&path).unwrap().contains(&secret));
+
+        // A later join records the entry again (with no password): kept.
+        upsert_saved_party(&path, party("chat.example:12346", "alice", "PIN-ONE"));
+        assert_eq!(load_saved_parties(&path).unwrap()[0].password, sealed);
+
+        upsert_saved_party(&path, party("chat.example:12346", "alice", "PIN-TWO"));
+        assert_eq!(load_saved_parties(&path).unwrap()[0].password, None);
+
+        set_saved_party_password(&path, "chat.example:12346", sealed);
+        set_saved_party_password(&path, "chat.example:12346", None);
+        assert_eq!(load_saved_parties(&path).unwrap()[0].password, None);
+    }
+
+    /// Files written before passwords were kept still load.
+    #[test]
+    fn an_old_file_without_passwords_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("parties.json");
+        std::fs::write(
+            &path,
+            r#"[{"address":"a:1","username":"u","name":"n","fingerprint":"f"}]"#,
+        )
+        .unwrap();
+        let list = load_saved_parties(&path).unwrap();
+        assert_eq!(list[0].password, None);
+        save_saved_parties(&path, &list);
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("password"));
     }
 }

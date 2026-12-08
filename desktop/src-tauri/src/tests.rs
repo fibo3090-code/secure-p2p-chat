@@ -648,6 +648,7 @@ fn frontend_payload_keys_bind_to_command_args() {
             }),
         ),
         ("party_clear_error", json!({ "server": uuid })),
+        ("party_reconnect", json!({ "server": uuid })),
         ("party_history", json!({ "server": uuid, "channel": uuid })),
         ("party_dm_history", json!({ "server": uuid, "peer": uuid })),
         (
@@ -1591,8 +1592,15 @@ impl Harness {
     /// What the poll loop does on a tick: record a community once it is joined.
     fn poll_parties_once(&self) {
         let ctx = crate::PollContext::from_bridge(&self.bridge());
-        let mut recorded = std::collections::HashSet::new();
-        tauri::async_runtime::block_on(ctx.poll_parties(&mut recorded));
+        let mut memory = crate::PollMemory::default();
+        tauri::async_runtime::block_on(ctx.poll_parties(&mut memory));
+    }
+
+    /// What the poll loop does once after unlock: rejoin the saved communities.
+    fn join_saved_parties_once(&self) {
+        let ctx = crate::PollContext::from_bridge(&self.bridge());
+        let mut memory = crate::PollMemory::default();
+        tauri::async_runtime::block_on(ctx.join_saved_parties(&mut memory));
     }
 }
 
@@ -1688,6 +1696,136 @@ fn party_join_is_two_steps_and_pins_only_after_a_real_join() {
     );
     let err = h.ipc("party_leave", json!({ "server": sid })).unwrap_err();
     assert_eq!(err_text(&err), "unknown server");
+}
+
+/// A community password is typed once. It is kept in `parties.json` sealed
+/// (never in clear), and the next launch rejoins with it as soon as the app is
+/// unlocked — no form, no password. A password the server then refuses is
+/// forgotten.
+#[test]
+fn a_saved_community_is_rejoined_after_a_restart_without_its_password() {
+    use p2pem_classic::app::saved_parties::{seal_party_password, upsert_saved_party, SavedParty};
+    let data = tempfile::tempdir().unwrap();
+    let srv = start_party_server(Some("community-pass"));
+    let fingerprint = {
+        let h = harness_with(fresh_bridge(data.path()), tempfile::tempdir().unwrap());
+        h.set_password();
+        let step1 = h
+            .ipc_binds(
+                "party_join",
+                json!({ "address": srv.address, "username": "alice",
+                        "password": "community-pass", "fingerprint": null }),
+            )
+            .unwrap();
+        let fingerprint = step1["fingerprint"].as_str().unwrap().to_string();
+        let step2 = h
+            .ipc_binds(
+                "party_join",
+                json!({ "address": srv.address, "username": "alice",
+                        "password": "community-pass", "fingerprint": fingerprint }),
+            )
+            .unwrap();
+        let sid = step2["server"].as_str().unwrap().to_string();
+        h.pump_party("joined", |h| {
+            h.party_server(&sid)
+                .is_some_and(|s| s["status"] == "joined")
+        });
+        h.poll_parties_once();
+        let saved = h.ipc("party_saved", json!({})).unwrap();
+        assert_eq!(saved[0]["hasPassword"], true);
+        assert!(
+            saved[0].get("password").is_none(),
+            "the webview sees no secret"
+        );
+        fingerprint
+    };
+    let file = std::fs::read_to_string(data.path().join("parties.json")).unwrap();
+    assert!(file.contains("\"password\""), "{file}");
+    assert!(!file.contains("community-pass"), "stored in clear: {file}");
+
+    // Restart: same data dir, identity read back from disk, locked.
+    let restart = || {
+        let mut bridge = fresh_bridge(data.path());
+        bridge.identity = Arc::new(StdMutex::new(
+            Identity::load(&bridge.identity_path).expect("identity"),
+        ));
+        bridge.needs_password_setup = std::sync::atomic::AtomicBool::new(false);
+        let h = harness_with(bridge, tempfile::tempdir().unwrap());
+        // Nothing is dialled while locked.
+        h.join_saved_parties_once();
+        assert_eq!(
+            h.ipc("party_list", json!({})).ok(),
+            None,
+            "gated while locked"
+        );
+        h.ipc("unlock", json!({ "password": "bridge-test-passphrase" }))
+            .expect("unlock");
+        h
+    };
+    let h = restart();
+    h.join_saved_parties_once();
+    h.pump_party("rejoined on its own", |h| {
+        h.ipc("party_list", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["status"] == "joined" && s["fingerprint"] == fingerprint.as_str())
+    });
+    let members =
+        || tauri::async_runtime::block_on(async { srv.state.lock().await.members().len() });
+    assert_eq!(members(), 1, "the same member came back");
+
+    // A kept password the server refuses (the operator changed it) is
+    // forgotten, and the entry with its pin stays.
+    let other = start_party_server(Some("the-real-one"));
+    let step1 = h
+        .ipc_binds(
+            "party_join",
+            json!({ "address": other.address, "username": "alice",
+                    "password": "", "fingerprint": null }),
+        )
+        .unwrap();
+    let other_fp = step1["fingerprint"].as_str().unwrap().to_string();
+    let key = tauri::async_runtime::block_on(async { h.bridge().manager.lock().await.history_key })
+        .unwrap();
+    upsert_saved_party(
+        &h.bridge().parties_path,
+        SavedParty {
+            address: other.address.clone(),
+            username: "alice".into(),
+            name: String::new(),
+            password: seal_party_password(
+                &key,
+                &other.address,
+                &other_fp,
+                &format!("old-{}", other_fp.len()),
+            ),
+            fingerprint: other_fp,
+        },
+    );
+    h.join_saved_parties_once();
+    h.pump_party("refused", |h| {
+        h.ipc("party_list", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["address"] == other.address.as_str() && s["status"] == "rejected")
+    });
+    h.poll_parties_once();
+    let saved = h.ipc("party_saved", json!({})).unwrap();
+    let entry = saved
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["address"] == other.address.as_str())
+        .unwrap();
+    assert_eq!(entry["hasPassword"], false, "a refused password was kept");
+    assert!(
+        !entry["fingerprint"].as_str().unwrap().is_empty(),
+        "the pin went too"
+    );
 }
 
 /// A wrong password is a rejection the pane can show — and a community the

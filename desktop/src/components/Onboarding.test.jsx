@@ -58,7 +58,8 @@ describe("SetPasswordScreen", () => {
   it("refuses a password under the floor the backend publishes", async () => {
     const onSet = vi.fn(async () => "");
     render(<SetPasswordScreen minLength={12} onSet={onSet} />);
-    const [pw, pw2] = document.querySelectorAll("input");
+    const pw = screen.getByLabelText("New password");
+    const pw2 = screen.getByLabelText("Confirm password");
     await userEvent.type(pw, "short");
     await userEvent.type(pw2, "short");
     await userEvent.click(screen.getByRole("button", { name: /Create identity/ }));
@@ -70,7 +71,8 @@ describe("SetPasswordScreen", () => {
   it("flags a mismatch before submitting", async () => {
     const onSet = vi.fn(async () => "");
     render(<SetPasswordScreen minLength={12} onSet={onSet} />);
-    const [pw, pw2] = document.querySelectorAll("input");
+    const pw = screen.getByLabelText("New password");
+    const pw2 = screen.getByLabelText("Confirm password");
     await userEvent.type(pw, "correct-horse-battery");
     await userEvent.type(pw2, "correct-horse-batteries");
     expect(screen.getByText(/Passwords don't match/)).toBeTruthy();
@@ -81,13 +83,24 @@ describe("SetPasswordScreen", () => {
   it("submits a valid password and reports a backend refusal", async () => {
     const onSet = vi.fn(async () => "keystore is read-only");
     render(<SetPasswordScreen minLength={12} onSet={onSet} />);
-    const [pw, pw2] = document.querySelectorAll("input");
+    const pw = screen.getByLabelText("New password");
+    const pw2 = screen.getByLabelText("Confirm password");
     await userEvent.type(pw, "correct-horse-battery");
     await userEvent.type(pw2, "correct-horse-battery");
     await userEvent.click(screen.getByRole("button", { name: /Create identity/ }));
 
-    expect(onSet).toHaveBeenCalledWith("correct-horse-battery");
+    expect(onSet).toHaveBeenCalledWith("correct-horse-battery", "");
     expect(await screen.findByText("keystore is read-only")).toBeTruthy();
+  });
+
+  it("asks for a name, so contacts do not all see \"User\"", async () => {
+    const onSet = vi.fn(async () => "");
+    render(<SetPasswordScreen minLength={12} onSet={onSet} />);
+    await userEvent.type(screen.getByLabelText(/Your name/), "  Alexandre ");
+    await userEvent.type(screen.getByLabelText("New password"), "correct-horse-battery");
+    await userEvent.type(screen.getByLabelText("Confirm password"), "correct-horse-battery");
+    await userEvent.click(screen.getByRole("button", { name: /Create identity/ }));
+    expect(onSet).toHaveBeenCalledWith("correct-horse-battery", "Alexandre");
   });
 
   it("leads with the no-recovery warning, not a fingerprint nobody can use yet", () => {

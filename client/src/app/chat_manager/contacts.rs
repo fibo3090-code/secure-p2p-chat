@@ -109,6 +109,16 @@ impl ChatManager {
                     current.relay_token = contact.relay_token;
                 }
                 tracing::info!(contact = %existing, "invite refreshed an existing contact");
+                // Only signed links reach here (an unsigned one was refused above).
+                if !self.contact_to_chat.contains_key(&existing) {
+                    let fp = self
+                        .contacts
+                        .get(&existing)
+                        .and_then(|c| c.fingerprint.clone());
+                    if let Some(fp) = fp {
+                        self.link_contact_to_verified_chat(existing, &fp);
+                    }
+                }
                 return Ok(existing);
             }
         }
@@ -126,7 +136,6 @@ impl ChatManager {
             }
         };
         let fingerprint = contact.fingerprint.clone();
-        let name = contact.name.clone();
         self.contacts.insert(id, contact);
         // Someone the user already verified in a conversation: that
         // conversation's accepted key is the verification, so the new contact
@@ -134,22 +143,34 @@ impl ChatManager {
         // Signed links only — an unsigned one anyone could write would get to
         // rename a verified conversation.
         if let (true, Some(fp)) = (signed, fingerprint) {
-            let verified_chat = self
-                .chats
-                .values()
-                .find(|c| same_fingerprint(c.peer_fingerprint.as_deref(), &fp))
-                .map(|c| c.id);
-            if let Some(chat_id) = verified_chat {
-                self.associate_contact_with_chat(id, chat_id);
-                self.promote_contact_verified(chat_id, &fp);
-                if let Some(chat) = self.chats.get_mut(&chat_id) {
-                    if !chat.title_is_custom {
-                        chat.title = name;
-                    }
-                }
-            }
+            self.link_contact_to_verified_chat(id, &fp);
         }
         Ok(id)
+    }
+
+    /// Link a contact (from a signed link) to the conversation where its key
+    /// was already accepted: that is the verification, so the contact becomes
+    /// Verified, and the conversation takes the contact's name unless the user
+    /// renamed it.
+    fn link_contact_to_verified_chat(&mut self, contact_id: Uuid, fp: &str) {
+        let verified_chat = self
+            .chats
+            .values()
+            .find(|c| same_fingerprint(c.peer_fingerprint.as_deref(), fp))
+            .map(|c| c.id);
+        let Some(chat_id) = verified_chat else { return };
+        let name = self
+            .contacts
+            .get(&contact_id)
+            .map(|c| c.name.clone())
+            .unwrap_or_default();
+        self.associate_contact_with_chat(contact_id, chat_id);
+        self.promote_contact_verified(chat_id, fp);
+        if let Some(chat) = self.chats.get_mut(&chat_id) {
+            if !chat.title_is_custom && !name.trim().is_empty() {
+                chat.title = name;
+            }
+        }
     }
 
     /// Remove a contact **and the trust that came with it**: its fingerprint is

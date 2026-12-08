@@ -579,3 +579,88 @@ async fn the_owner_is_whoever_presents_the_claim_token_not_whoever_is_first() {
     .await;
     assert_eq!(server.state.lock().await.owner_claim_token(), None, "spent");
 }
+
+/// A community connection that drops (a server restart, a network change)
+/// rejoins on its own: same pinned key, same password, same conversation on
+/// screen. Before, every member sat on "Disconnected" until they typed the
+/// password again.
+#[tokio::test]
+async fn a_dropped_community_rejoins_on_its_own_with_the_same_password() {
+    use p2pem_classic::app::party_manager::PartyDial;
+
+    let password = "club-password-long".to_string();
+    let server = start_server(Some(password.clone())).await;
+    let key = rsa_key();
+    let fingerprint = learn_fingerprint(&server.address, &key).await;
+    let mut alice = PartyManager::new();
+    let sid = match alice
+        .connect_and_join(
+            &server.address,
+            "alice",
+            Some(password.clone()),
+            &key,
+            Some(&fingerprint),
+        )
+        .await
+        .expect("join")
+    {
+        PartyJoinOutcome::Joining { server_id, .. } => server_id,
+        other => panic!("expected Joining, got {other:?}"),
+    };
+    pump_until(&mut alice, "joined", |m| {
+        m.server(sid)
+            .is_some_and(|s| s.status == PartyStatus::Joined && !s.channels.is_empty())
+    })
+    .await;
+    let general = channel_named(&alice, sid, "general").unwrap();
+    alice.post(sid, general, "before the drop".into()).unwrap();
+    pump_until(&mut alice, "post confirmed", |m| {
+        m.server(sid).unwrap().messages[&general]
+            .iter()
+            .any(|e| e.seq != 0)
+    })
+    .await;
+
+    alice.drop_connection_for_test(sid);
+    pump_until(&mut alice, "drop noticed", |m| {
+        m.server(sid).unwrap().status == PartyStatus::Disconnected
+    })
+    .await;
+    assert!(alice.server(sid).unwrap().reconnect_pending());
+
+    // What the desktop poll loop does once the delay is up.
+    let plans = alice.due_reconnects(Instant::now() + Duration::from_secs(60));
+    assert_eq!(plans.len(), 1);
+    assert_eq!(
+        plans[0].fingerprint, fingerprint,
+        "a reconnect trusts only the pinned key"
+    );
+    let dialled = PartyManager::dial(&plans[0].address, &key, Some(&plans[0].fingerprint))
+        .await
+        .expect("dial");
+    let PartyDial::Verified(verified) = dialled else {
+        panic!("a pinned dial does not stop for verification")
+    };
+    alice.reattach(sid, *verified).expect("reattach");
+
+    pump_until(&mut alice, "rejoined", |m| {
+        m.server(sid)
+            .is_some_and(|s| s.status == PartyStatus::Joined)
+    })
+    .await;
+    assert!(!alice.server(sid).unwrap().reconnect_pending());
+    assert_eq!(
+        texts_in(&alice, sid, general),
+        ["before the drop"],
+        "history stays on screen"
+    );
+    alice.post(sid, general, "after the drop".into()).unwrap();
+    pump_until(&mut alice, "post after rejoin confirmed", |m| {
+        m.server(sid).unwrap().messages[&general]
+            .iter()
+            .filter(|e| e.seq != 0)
+            .count()
+            == 2
+    })
+    .await;
+}
