@@ -1,6 +1,6 @@
 // New-connection creator — three clearly separate paths: dial a peer (Connect),
 // wait for a peer (Host), or share/import an invite link (Invite).
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
 import { cx, Modal, Button, Input, PasswordInput } from "./ui.jsx";
 import { api, friendlyError } from "../lib/bridge.js";
@@ -98,11 +98,27 @@ export function Creator({ open, onClose, initialMode, initialRelay = false }) {
   // and a contact added from it showed "reachable" while every connect failed
   // with "connection refused". Say so where the link is handed out.
   const [inviteListening, setInviteListening] = useState(true);
+  // The UPnP external address can resolve up to ~15s after hosting starts,
+  // and a link fetched before then names only the LAN address: anyone outside
+  // the network who used it could never connect. Keep watching while the tab
+  // is open, and fetch the link again when the external address changes.
+  const inviteExternal = useRef(undefined);
   useEffect(() => {
     if (!open || mode !== "invite") return;
     let live = true;
-    api.myAddresses().then((r) => { if (live) setInviteListening(r?.hosting !== false); }).catch(() => {});
-    return () => { live = false; };
+    inviteExternal.current = undefined;
+    const check = () => api.myAddresses().then((r) => {
+      if (!live) return;
+      setInviteListening(r?.hosting !== false);
+      const ext = r?.external || null;
+      if (inviteExternal.current !== undefined && ext !== inviteExternal.current) {
+        api.myInviteLink().then((l) => { if (live) setMyLink(l); }).catch(() => {});
+      }
+      inviteExternal.current = ext;
+    }).catch(() => {});
+    check();
+    const timer = setInterval(check, 3000);
+    return () => { live = false; clearInterval(timer); };
   }, [open, mode]);
 
   // The UPnP external address can resolve up to ~15s after hosting starts;

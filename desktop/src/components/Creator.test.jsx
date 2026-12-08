@@ -127,6 +127,31 @@ describe("Creator — my invite link", () => {
     expect(await screen.findByText("chat-p2p://invite/v2")).toBeTruthy();
     expect(api.myInviteLink).toHaveBeenCalledTimes(2);
   });
+
+  // UPnP resolves the external address seconds after hosting starts; a link
+  // fetched before then named only the LAN address and stayed that way.
+  it("is fetched again once the external address becomes known", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let external = null;
+      const api = installApi({
+        myAddresses: vi.fn(async () => ({ hosting: true, local: "192.168.1.9:12345", external })),
+        myInviteLink: vi.fn(async () => (external ? "chat-p2p://invite/with-external" : "chat-p2p://invite/lan-only")),
+        listDiscoveredPeers: { enabled: false, peers: [] },
+      });
+      render(<Creator open onClose={() => {}} initialMode="invite" />);
+      expect(await screen.findByText("chat-p2p://invite/lan-only")).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(api.myInviteLink).toHaveBeenCalledTimes(1);
+      external = "203.0.113.7:12345";
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(await screen.findByText("chat-p2p://invite/with-external")).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(api.myInviteLink).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("Creator — hosting", () => {
