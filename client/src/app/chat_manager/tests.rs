@@ -3667,6 +3667,20 @@ fn nothing_is_requeued_for_a_peer_that_never_sent_a_receipt() {
     );
     mgr.handle_session_event(chat, SessionEvent::Disconnected);
     assert_eq!(queued_count(&mgr, chat), 0);
+
+    // Nor when a later session with it is silent: having written to us once,
+    // it is not a peer still deciding, and an old app reads without a word.
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    mgr.send_or_queue(chat, "again".into()).unwrap();
+    mgr.handle_session_event(chat, SessionEvent::TextSendComplete { seq: 6 });
+    mgr.handle_session_event(chat, SessionEvent::Disconnected);
+    assert_eq!(
+        queued_count(&mgr, chat),
+        0,
+        "a silent legacy peer gets resends"
+    );
 }
 
 /// First contact, found on two real instances: the caller accepted the

@@ -893,12 +893,11 @@ impl ChatManager {
     /// but whose receipt was lost in the crash may see it twice; that is the
     /// lesser failure next to a message that silently never arrives.
     ///
-    /// Also for a peer that never sent a receipt, when this session never
-    /// heard a single frame from it: that is a peer still deciding whether to
-    /// trust us (it reads nothing until it accepts), and a refusal there
-    /// dropped the text with no trace — the first conversation with someone
-    /// is exactly when no receipt has been seen yet. Returns how many texts
-    /// went back to waiting.
+    /// Also for a peer that never sent a receipt, on first contact (it has
+    /// never written to us) when this session never heard a single frame from
+    /// it: that is a peer still deciding whether to trust us (it reads nothing
+    /// until it accepts), and a refusal there dropped the text with no trace.
+    /// Returns how many texts went back to waiting.
     pub(super) fn requeue_unacknowledged_texts(&mut self, session_id: Uuid) -> usize {
         let never_heard = !self.heard_from.contains(&session_id);
         let mut requeued = 0;
@@ -923,7 +922,14 @@ impl ChatManager {
             // Only for a peer known to send receipts: an app old enough to
             // predate them acknowledges nothing, and every message to it
             // would be sent again on each reconnect.
-            if !never_heard && !chat.messages.iter().any(|m| m.delivered) {
+            // A silent session alone is not proof: an app that predates
+            // receipts may have read the text and simply said nothing, and
+            // re-queuing for it would resend on every reconnect. So only on
+            // first contact — this peer has never written to us at all, which
+            // is the refusal case (they were still deciding) and nothing else
+            // the history can tell apart.
+            let first_contact = never_heard && !chat.messages.iter().any(|m| !m.from_me);
+            if !first_contact && !chat.messages.iter().any(|m| m.delivered) {
                 continue;
             }
             if let Some(m) = chat.messages.iter_mut().find(|m| m.id == message_id) {

@@ -514,6 +514,14 @@ impl ChatManager {
         }
     }
 
+    /// The direct (TCP) listener's placeholder, if one is listening.
+    pub fn direct_listener_id(&self) -> Option<Uuid> {
+        self.chats
+            .values()
+            .find(|c| c.is_host_placeholder && c.transport != Transport::Relay)
+            .map(|c| c.id)
+    }
+
     /// Stop one listener and leave any other running: a relay rendezvous and
     /// a direct listener can run side by side (refusing a relay session while
     /// listening made the user drop every direct caller to use one). Stopping

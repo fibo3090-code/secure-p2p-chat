@@ -1000,6 +1000,31 @@ fn starting_and_stopping_listening_is_remembered_for_the_next_launch() {
     assert_eq!(s["auto_host_on_startup"], false);
 }
 
+/// "Stop listening" on the direct listener leaves a relay session opened
+/// beside it running.
+#[test]
+fn stop_host_leaves_a_relay_session_running() {
+    let h = ready_harness();
+    h.ipc("start_host", json!({ "port": 0, "password": null }))
+        .expect("start_host");
+    h.ipc("host_via_relay", json!({ "relay": "127.0.0.1:1" }))
+        .expect("relay beside the direct listener");
+    h.ipc("stop_host", json!({})).expect("stop_host");
+    let list = h.ipc("list_conversations", json!({})).unwrap();
+    let listeners: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["placeholder"] == true)
+        .map(|c| c["transport"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        listeners,
+        ["relay"],
+        "stopping the direct listener stopped the relay"
+    );
+}
+
 /// The old route — deleting the listener's placeholder conversation — must
 /// stop listening too, not hand the port to auto-rehost.
 #[test]

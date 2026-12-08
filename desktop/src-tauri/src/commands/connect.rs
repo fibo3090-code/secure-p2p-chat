@@ -185,7 +185,14 @@ pub(crate) async fn stop_host(state: tauri::State<'_, Bridge>) -> Result<(), Str
     ensure_ready(&state)?;
     {
         let mut mgr = state.manager.lock().await;
-        mgr.stop_hosting();
+        // The direct listener only: a relay session opened beside it keeps
+        // running (`stop_listener` for the direct one is `stop_hosting` minus
+        // the relays). With no direct listener, stop whatever is left.
+        let direct = mgr.direct_listener_id();
+        match direct {
+            Some(id) => mgr.stop_listener(id),
+            None => mgr.stop_hosting(),
+        }
         // Stopped on purpose: stay stopped across a restart too.
         mgr.config.auto_host_on_startup = false;
     }
