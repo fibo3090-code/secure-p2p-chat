@@ -381,4 +381,4 @@ button.party-fp { display: inline-flex; align-items: center; gap: 6px; font-size
 button.party-fp:hover { color: var(--text); background: var(--s3); }
 
 .seg-inline { margin: 0; flex: none; }
-.seg-inline .seg-btn { height: 28px; padding: 0 10px; font-size: 12.5px; }
+.seg-inline .seg-btn { height: 28px; padding: 0 10px; font-size: 12.5px; white-space: nowrap; }

@@ -2,6 +2,8 @@
 // ui.jsx, reusing the same class names so the design-system CSS applies.
 import { memo, useMemo, useState, useId, useRef, useEffect } from "react";
 import { Icon } from "../lib/Icon.jsx";
+import { useT } from "../i18n/I18n.jsx";
+import { N_ } from "../i18n/index.js";
 
 export const cx = (...a) => a.filter(Boolean).join(" ");
 
@@ -49,12 +51,13 @@ function nameHash(name) {
   return h;
 }
 
-const STATE_WORD = { connected: "connected", hosting: "waiting for a peer", offline: "offline", connecting: "connecting" };
+const STATE_WORD = { connected: N_("connected"), hosting: N_("waiting for a peer"), offline: N_("offline"), connecting: N_("connecting") };
 
 function AvatarInner({ name, size = 38, state, party, icon }) {
   // Both derive only from `name`, and an avatar is rendered once per
   // conversation row on every poll tick — so the string walk was running for
   // every row, several times a second, to produce the same number each time.
+  const { t } = useT();
   const { initials, bg } = useMemo(() => {
     const letters = initialsOf(name);
     return { initials: letters, bg: AVATAR_COLORS[nameHash(name) % AVATAR_COLORS.length] };
@@ -69,7 +72,7 @@ function AvatarInner({ name, size = 38, state, party, icon }) {
           : icon ? <Icon name={icon} size={size * 0.46} />
             : initials}
       </span>
-      {state && <span className={cx("state-dot", "state-" + state)} title={STATE_WORD[state] || state} />}
+      {state && <span className={cx("state-dot", "state-" + state)} title={STATE_WORD[state] ? t(STATE_WORD[state]) : state} />}
     </span>
   );
 }
@@ -80,14 +83,16 @@ function AvatarInner({ name, size = 38, state, party, icon }) {
 export const Avatar = memo(AvatarInner);
 
 const TRUST = {
-  verified: { icon: "shieldCheck", label: "Verified", cls: "trust-ok" },
-  trusted: { icon: "shieldCheck", label: "Trusted", cls: "trust-ok" },
-  unverified: { icon: "alert", label: "Unverified", cls: "trust-warn" },
-  blocked: { icon: "x", label: "Blocked", cls: "trust-blocked" },
-  party: { icon: "users", label: "Community", cls: "trust-party" },
+  verified: { icon: "shieldCheck", label: N_("Verified"), cls: "trust-ok" },
+  trusted: { icon: "shieldCheck", label: N_("Trusted"), cls: "trust-ok" },
+  unverified: { icon: "alert", label: N_("Unverified"), cls: "trust-warn" },
+  blocked: { icon: "x", label: N_("Blocked"), cls: "trust-blocked" },
+  party: { icon: "users", label: N_("Community"), cls: "trust-party" },
 };
 export function TrustBadge({ trust, mini }) {
-  const t = TRUST[trust] || TRUST.unverified;
+  const { t: tr } = useT();
+  const b = TRUST[trust] || TRUST.unverified;
+  const t = { ...b, label: tr(b.label) };
   return (
     // A mini badge is an icon, so it carries its word for everyone else: a
     // tooltip for the pointer and hidden text for a screen reader. The mini
@@ -103,17 +108,19 @@ export function TrustBadge({ trust, mini }) {
 // Transport = how the bytes travel (Phase 3 conversation model). Distinct from
 // trust: a relayed DM can still be verified. Kind chip rides along for groups.
 const TRANSPORT = {
-  direct: { icon: "plug", label: "Direct P2P", cls: "tr-direct" },
-  relay: { icon: "satellite", label: "Via relay", cls: "tr-relay" },
-  server: { icon: "server", label: "Server", cls: "tr-server" },
+  direct: { icon: "plug", label: N_("Direct P2P"), cls: "tr-direct" },
+  relay: { icon: "satellite", label: N_("Via relay"), cls: "tr-relay" },
+  server: { icon: "server", label: N_("Server"), cls: "tr-server" },
 };
 const KIND = {
-  group: { icon: "users", label: "Group" },
-  channel: { icon: "hash", label: "Channel" },
+  group: { icon: "users", label: N_("Group") },
+  channel: { icon: "hash", label: N_("Channel") },
 };
 export function TransportBadge({ transport, kind, mini }) {
-  const t = TRANSPORT[transport] || TRANSPORT.direct;
-  const k = KIND[kind];
+  const { t: tr } = useT();
+  const tb = TRANSPORT[transport] || TRANSPORT.direct;
+  const t = { ...tb, label: tr(tb.label) };
+  const k = KIND[kind] && { ...KIND[kind], label: tr(KIND[kind].label) };
   return (
     <span className={cx("transport-badge", t.cls, mini && "is-mini")} title={t.label}>
       <Icon name={t.icon} size={mini ? 12 : 13} />
@@ -134,13 +141,14 @@ export function Input({ mono, ...rest }) {
 /// this is; the prop is passed through explicitly so it cannot be forgotten
 /// silently.
 export function PasswordInput({ autoComplete = "off", ...props }) {
+  const { t } = useT();
   const [show, setShow] = useState(false);
   return (
     <span className="pw-wrap">
       <input className="input" type={show ? "text" : "password"}
         autoComplete={autoComplete} {...props} />
       <button type="button" className="pw-toggle" onClick={() => setShow((s) => !s)}
-        aria-label="Show password" aria-pressed={show}>
+        aria-label={t("Show password")} aria-pressed={show}>
         <Icon name={show ? "eyeOff" : "eye"} size={16} />
       </button>
     </span>
@@ -160,6 +168,7 @@ const FOCUSABLE =
 export function Modal({ open, onClose, children, width = 460, title, icon, sub, dismissable = true, tone }) {
   // Per-instance ids: several Modals can be mounted at once (rename + verify,
   // etc.), so static ids would collide and break aria-labelledby/describedby.
+  const { t } = useT();
   const titleId = useId();
   const subId = useId();
   const ref = useRef(null);
@@ -242,7 +251,7 @@ export function Modal({ open, onClose, children, width = 460, title, icon, sub, 
               </div>
             </div>
             {dismissable && (
-              <button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="x" size={18} /></button>
+              <button className="icon-btn" onClick={onClose} aria-label={t("Close")}><Icon name="x" size={18} /></button>
             )}
           </div>
         )}
@@ -308,7 +317,9 @@ function menuEntries(items) {
   return out;
 }
 
-export function OverflowMenu({ label = "More actions", items }) {
+export function OverflowMenu({ label, items }) {
+  const { t } = useT();
+  label = label ?? t("More actions");
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   useEffect(() => {

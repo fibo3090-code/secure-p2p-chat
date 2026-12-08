@@ -1,17 +1,18 @@
 // Theme registry + persistence. data-theme is applied to <html>; the swatch
 // is just for the picker UI.
 import { read, write } from "./localStore.js";
+import { N_ } from "../i18n/index.js";
 
 export const THEMES = [
-  { id: "dark", label: "Slate", swatch: "#4a68ec", bg: "#0a0e16" },
-  { id: "midnight", label: "Midnight", swatch: "#8b7bff", bg: "#0b0a18" },
-  { id: "fjord", label: "Fjord", swatch: "#88c0d0", bg: "#22262f" },
-  { id: "abyss", label: "Abyss", swatch: "#ff7a59", bg: "#051719" },
-  { id: "mocha", label: "Mocha", swatch: "#e39a52", bg: "#14100d" },
-  { id: "light", label: "Daylight", swatch: "#3f5fd9", bg: "#e8ecf2", light: true },
-  { id: "paper", label: "Paper", swatch: "#b1452a", bg: "#ece5d8", light: true },
-  { id: "lilac", label: "Lilac", swatch: "#6a46f5", bg: "#efeaf9", light: true },
-  { id: "mint", label: "Mint", swatch: "#0b7a55", bg: "#e4f1eb", light: true },
+  { id: "dark", label: N_("Slate"), swatch: "#4a68ec", bg: "#0a0e16" },
+  { id: "midnight", label: N_("Midnight"), swatch: "#8b7bff", bg: "#0b0a18" },
+  { id: "fjord", label: N_("Fjord"), swatch: "#88c0d0", bg: "#22262f" },
+  { id: "abyss", label: N_("Abyss"), swatch: "#ff7a59", bg: "#051719" },
+  { id: "mocha", label: N_("Mocha"), swatch: "#e39a52", bg: "#14100d" },
+  { id: "light", label: N_("Daylight"), swatch: "#3f5fd9", bg: "#e8ecf2", light: true },
+  { id: "paper", label: N_("Paper"), swatch: "#b1452a", bg: "#ece5d8", light: true },
+  { id: "lilac", label: N_("Lilac"), swatch: "#6a46f5", bg: "#efeaf9", light: true },
+  { id: "mint", label: N_("Mint"), swatch: "#0b7a55", bg: "#e4f1eb", light: true },
 ];
 
 // "light" or "dark": native controls (color-scheme) and the few rules that

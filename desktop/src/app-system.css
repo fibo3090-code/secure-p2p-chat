@@ -259,6 +259,7 @@ input,textarea,select{font-family:inherit;color:inherit}
   border-radius:0 3px 3px 0;background:var(--accent)}
 .rail-label{font-size:11px;font-weight:600;letter-spacing:0;line-height:1.1;max-width:100%;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rail-label.is-long{font-size:10px;letter-spacing:-.01em}
 .rail-badge{position:absolute;top:4px;right:12px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;
   background:var(--accent);color:var(--accent-ink);font-size:11px;font-weight:700;display:grid;place-items:center;
   box-shadow:0 0 0 2px var(--s1);font-variant-numeric:tabular-nums}
@@ -1231,3 +1232,9 @@ details[open]>summary::before{transform:rotate(45deg);vertical-align:3px}
 .msg-text, .conv-name, .chat-head-name, .msg-author, .modal-title, .contact-card-name {
   unicode-bidi: isolate;
 }
+/* Language picker on the unlock / first-run screens: quiet, centred under the
+   main action, so it is findable without competing with it. */
+.onb-lang{align-self:center;display:inline-flex;align-items:center;gap:6px;color:var(--dim);font-size:12px}
+.onb-lang select{background:transparent;color:var(--dim);border:1px solid var(--border);border-radius:var(--r-sm);padding:3px 6px;font:inherit;cursor:pointer}
+.onb-lang select:hover,.onb-lang select:focus-visible{color:var(--text);border-color:var(--accent)}
+.onb-lang select option{background:var(--s1);color:var(--text)}

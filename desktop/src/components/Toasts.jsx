@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
 import { subscribe, dismiss } from "../lib/toast.js";
+import { useT } from "../i18n/I18n.jsx";
 
 const ICON = { error: "alert", success: "check", info: "shieldCheck" };
 
 export function Toasts() {
+  const { t: tr } = useT();
   const [list, setList] = useState([]);
   useEffect(() => subscribe(setList), []);
   // Toasts are the app's only channel for errors — "not delivered", "fingerprint
@@ -17,7 +19,9 @@ export function Toasts() {
   const rest = list.filter((t) => t.level !== "error");
   const item = (t) => (
     <button key={t.id} className={`toast toast-${t.level}`} onClick={() => dismiss(t.id)}
-      aria-label={`${t.level === "error" ? "Error" : "Notice"}: ${t.message}. Activate to dismiss.`}>
+      aria-label={t.level === "error"
+        ? tr("Error: {message}. Activate to dismiss.", { message: t.message })
+        : tr("Notice: {message}. Activate to dismiss.", { message: t.message })}>
       <Icon name={ICON[t.level] || "shieldCheck"} size={15} />
       <span>{t.message}</span>
     </button>

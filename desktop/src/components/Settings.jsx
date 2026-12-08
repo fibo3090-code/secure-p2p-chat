@@ -8,20 +8,23 @@ import { THEMES } from "../lib/themes.js";
 import { TEXT_SIZES } from "../lib/textSize.js";
 import { api, friendlyError } from "../lib/bridge.js";
 import { toast } from "../lib/toast.js";
+import { useT } from "../i18n/I18n.jsx";
+import { N_, LANGUAGES, locale } from "../i18n/index.js";
 
 // Section index for a long settings page. The subtitle used to list the
 // sections as plain monospace text — a navigation bar pretending to be prose.
 const SECTIONS = [
-  ["set-identity", "Identity", "user"],
-  ["set-privacy", "Privacy", "lock"],
-  ["set-hosting", "Hosting", "radio"],
-  ["set-files", "Files", "folder"],
-  ["set-appearance", "Appearance", "palette"],
-  ["set-support", "Support", "info"],
-  ["set-about", "How it works", "shieldCheck"],
+  ["set-identity", N_("Identity"), "user"],
+  ["set-privacy", N_("Privacy"), "lock"],
+  ["set-hosting", N_("Hosting"), "radio"],
+  ["set-files", N_("Files"), "folder"],
+  ["set-appearance", N_("Appearance"), "palette"],
+  ["set-support", N_("Support"), "info"],
+  ["set-about", N_("How it works"), "shieldCheck"],
 ];
 
 function SettingsNav() {
+  const { t } = useT();
   const [active, setActive] = useState(SECTIONS[0][0]);
   const navRef = useRef(null);
   useEffect(() => {
@@ -39,7 +42,7 @@ function SettingsNav() {
     return () => io.disconnect();
   }, []);
   return (
-    <nav className="set-nav" aria-label="Settings sections" ref={navRef}>
+    <nav className="set-nav" aria-label={t("Settings sections")} ref={navRef}>
       {SECTIONS.map(([id, label, icon]) => (
         <a key={id} href={`#${id}`} className={cx("set-nav-item", active === id && "is-active")}
           aria-current={active === id ? "true" : undefined}
@@ -49,7 +52,7 @@ function SettingsNav() {
             const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
             document.getElementById(id)?.scrollIntoView({ behavior: still ? "auto" : "smooth", block: "start" });
           }}>
-          <Icon name={icon} size={16} /> {label}
+          <Icon name={icon} size={16} /> {t(label)}
         </a>
       ))}
     </nav>
@@ -73,6 +76,7 @@ function Toggle({ on, onChange, label, hint }) {
 // fingerprint — the copy says so, because "change password" in a messenger is
 // exactly the kind of action people expect to cost them their history.
 function ChangePasswordDialog({ open, onClose, minLength }) {
+  const { t } = useT();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -99,7 +103,7 @@ function ChangePasswordDialog({ open, onClose, minLength }) {
     setErr("");
     try {
       await api.changePassword(current, next);
-      toast("Password changed. Use the new one next time you unlock.", "success");
+      toast(t("Password changed. Use the new one next time you unlock."), "success");
       onClose();
     } catch (e) {
       setErr(friendlyError(e));
@@ -107,31 +111,29 @@ function ChangePasswordDialog({ open, onClose, minLength }) {
   }
 
   return (
-    <Modal open onClose={onClose} width={440} title="Change password" icon="lock"
-      sub="Re-encrypts the identity file on this device">
+    <Modal open onClose={onClose} width={440} title={t("Change password")} icon="lock"
+      sub={t("Re-encrypts the identity file on this device")}>
       <div className="creator-pane">
         <p className="creator-lead">
-          Your messages, contacts and fingerprint stay exactly as they are — only
-          the password that unlocks this device changes. There is still no reset:
-          if you forget the new one, the identity is gone.
+          {t("Your messages, contacts and fingerprint stay exactly as they are — only the password that unlocks this device changes. There is still no reset: if you forget the new one, the identity is gone.")}
         </p>
-        <PasswordInput value={current} autoFocus placeholder="Current password"
+        <PasswordInput value={current} autoFocus placeholder={t("Current password")}
           autoComplete="current-password"
           onChange={(e) => setCurrent(e.target.value)} />
-        <PasswordInput value={next} placeholder={`New password (at least ${minLength} characters)`}
+        <PasswordInput value={next} placeholder={t("New password (at least {n} characters)", { n: minLength })}
           autoComplete="new-password"
           onChange={(e) => setNext(e.target.value)} />
-        <PasswordInput value={confirm} placeholder="Repeat the new password"
+        <PasswordInput value={confirm} placeholder={t("Repeat the new password")}
           autoComplete="new-password"
           onChange={(e) => setConfirm(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && submit()} />
-        {tooShort && <div className="onb-err"><Icon name="alert" size={13} /> At least {minLength} characters.</div>}
-        {mismatch && <div className="onb-err"><Icon name="alert" size={13} /> The two new passwords don't match.</div>}
+        {tooShort && <div className="onb-err"><Icon name="alert" size={13} /> {t("At least {n} characters.", { n: minLength })}</div>}
+        {mismatch && <div className="onb-err"><Icon name="alert" size={13} /> {t("The two new passwords don't match.")}</div>}
         {err && <div className="onb-err"><Icon name="alert" size={13} /> {err}</div>}
         <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
-          <Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>{t("Cancel")}</Button>
           <Button icon="check" onClick={submit} disabled={!ready}>
-            {busy ? "Re-encrypting…" : "Change password"}
+            {busy ? t("Re-encrypting…") : t("Change password")}
           </Button>
         </div>
       </div>
@@ -145,6 +147,7 @@ function ChangePasswordDialog({ open, onClose, minLength }) {
 export const DELETE_WORD = "DELETE";
 
 function DeleteAllDialog({ open, onClose }) {
+  const { t } = useT();
   const [password, setPassword] = useState("");
   const [word, setWord] = useState("");
   const [err, setErr] = useState("");
@@ -174,33 +177,28 @@ function DeleteAllDialog({ open, onClose }) {
 
   return (
     <Modal open onClose={busy || done ? () => {} : onClose} width={460}
-      title="Delete all data on this device" icon="trash"
-      sub="Identity, messages, contacts and communities">
+      title={t("Delete all data on this device")} icon="trash"
+      sub={t("Identity, messages, contacts and communities")}>
       <div className="creator-pane">
         {done ? (
-          <p className="creator-lead">Everything has been deleted. The app is closing.</p>
+          <p className="creator-lead">{t("Everything has been deleted. The app is closing.")}</p>
         ) : (
           <>
             <p className="creator-lead">
-              This permanently deletes your identity (your keys and fingerprint),
-              every conversation and contact, your saved communities and the
-              diagnostics folder from this device, then closes the app. It cannot
-              be undone, and contacts will see a new, unverified person if you
-              start again. Files you downloaded and identity backups you exported
-              are not touched.
+              {t("This permanently deletes your identity (your keys and fingerprint), every conversation and contact, your saved communities and the diagnostics folder from this device, then closes the app. It cannot be undone, and contacts will see a new, unverified person if you start again. Files you downloaded and identity backups you exported are not touched.")}
             </p>
-            <PasswordInput value={password} autoFocus placeholder="Your password"
+            <PasswordInput value={password} autoFocus placeholder={t("Your password")}
               autoComplete="current-password"
               onChange={(e) => setPassword(e.target.value)} />
-            <input className="input" value={word} aria-label={`Type ${DELETE_WORD} to confirm`}
-              placeholder={`Type ${DELETE_WORD} to confirm`}
+            <input className="input" value={word} aria-label={t("Type {word} to confirm", { word: DELETE_WORD })}
+              placeholder={t("Type {word} to confirm", { word: DELETE_WORD })}
               onChange={(e) => setWord(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && submit()} />
             {err && <div className="onb-err"><Icon name="alert" size={13} /> {err}</div>}
             <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
-              <Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button>
+              <Button variant="ghost" onClick={onClose} disabled={busy}>{t("Cancel")}</Button>
               <Button variant="danger" icon="trash" onClick={submit} disabled={!ready}>
-                {busy ? "Deleting…" : "Delete everything"}
+                {busy ? t("Deleting…") : t("Delete everything")}
               </Button>
             </div>
           </>
@@ -211,6 +209,7 @@ function DeleteAllDialog({ open, onClose }) {
 }
 
 export function Settings({ identity, theme, setTheme, onIdentityChanged, textSize = "default", setTextSize = () => {} }) {
+  const { t, lang, setLanguage } = useT();
   const [s, setS] = useState(null);
   const [portDraft, setPortDraft] = useState("");
   const [nameDraft, setNameDraft] = useState(identity?.name || "");
@@ -227,7 +226,7 @@ export function Settings({ identity, theme, setTheme, onIdentityChanged, textSiz
     if (!name || name === identity?.name) { setNameDraft(identity?.name || ""); return; }
     try {
       await api.setDisplayName(name);
-      toast("Display name updated.", "success");
+      toast(t("Display name updated."), "success");
       onIdentityChanged && onIdentityChanged();
     } catch (e) { toast(friendlyError(e), "error"); setNameDraft(identity?.name || ""); }
   }
@@ -254,7 +253,7 @@ export function Settings({ identity, theme, setTheme, onIdentityChanged, textSiz
   function commitPort() {
     const port = Number(portDraft);
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
-      toast("Port must be a number between 1 and 65535.", "error");
+      toast(t("Port must be a number between 1 and 65535."), "error");
       setPortDraft(String(s.listen_port));
       return;
     }
@@ -266,16 +265,16 @@ export function Settings({ identity, theme, setTheme, onIdentityChanged, textSiz
   async function changeDownloadDir() {
     try {
       const dir = await api.pickDownloadDir();
-      if (dir) { setS((cur) => ({ ...cur, download_dir: dir })); toast("Download folder updated.", "success"); }
+      if (dir) { setS((cur) => ({ ...cur, download_dir: dir })); toast(t("Download folder updated."), "success"); }
     } catch (e) { toast(friendlyError(e), "error"); }
   }
 
   return (
-    <Page title="Settings" bodyClass="set-layout" nav={<SettingsNav />}
-      sub="Changes save as you make them.">
+    <Page title={t("Settings")} bodyClass="set-layout" nav={<SettingsNav />}
+      sub={t("Changes save as you make them.")}>
       <div className="set-scroll">
         <section className="set-block" id="set-identity" aria-labelledby="set-identity-h">
-          <h2 className="set-h" id="set-identity-h">Your identity</h2>
+          <h2 className="set-h" id="set-identity-h">{t("Your identity")}</h2>
           {/* One identity card: who you are to others, the key that proves it,
               and what that means — instead of a card, a loose caption and a
               wrapped hex block. */}
@@ -284,27 +283,26 @@ export function Settings({ identity, theme, setTheme, onIdentityChanged, textSiz
               <Avatar name={identity?.name} size={48} />
               <div className="set-id-main">
                 <input className="set-id-name-input" value={nameDraft} maxLength={48}
-                  aria-label="Display name" title="Click to rename"
+                  aria-label={t("Display name")} title={t("Click to rename")}
                   onChange={(e) => setNameDraft(e.target.value)}
                   onBlur={commitName}
                   onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
                 <div className="set-id-fprow">
-                  <span className="set-id-fplabel">Fingerprint</span>
+                  <span className="set-id-fplabel">{t("Fingerprint")}</span>
                   <code className="set-id-fp" title={identity?.fingerprint || ""}>
                     {(identity?.fingerprint || "").replace(/(.{4})/g, "$1 ").trim()}
                   </code>
-                  <button className="set-id-copy" aria-label="Copy your fingerprint" title="Copy"
+                  <button className="set-id-copy" aria-label={t("Copy your fingerprint")} title={t("Copy")}
                     onClick={() => navigator.clipboard?.writeText(identity?.fingerprint || "")
-                      .then(() => toast("Fingerprint copied", "success"))
-                      .catch(() => toast("Could not copy", "error"))}>
+                      .then(() => toast(t("Fingerprint copied"), "success"))
+                      .catch(() => toast(t("Could not copy"), "error"))}>
                     <Icon name="copy" size={14} />
                   </button>
                 </div>
               </div>
             </div>
             <p className="set-id-foot">
-              Your name goes into the invite links you share. Your keys are stored encrypted
-              on this device and never leave it.
+              {t("Your name goes into the invite links you share. Your keys are stored encrypted on this device and never leave it.")}
             </p>
           </div>
           {/* Losing the identity file is the one failure this app cannot undo,
@@ -313,27 +311,27 @@ export function Settings({ identity, theme, setTheme, onIdentityChanged, textSiz
           <div className={cx("set-row", !backedUp && "is-warn")}>
             <span className="set-row-txt">
               <span className="set-row-label">
-                Identity backup
+                {t("Identity backup")}
                 {s && (backedUp
-                  ? <span className="set-badge is-ok">Backed up</span>
-                  : <span className="set-badge is-warn">Never backed up</span>)}
+                  ? <span className="set-badge is-ok">{t("Backed up")}</span>
+                  : <span className="set-badge is-warn">{t("Never backed up")}</span>)}
               </span>
               <span className="set-row-hint">
                 {backedUp
-                  ? `Last saved ${new Date(s.identity_backed_up_at).toLocaleString()}. Save a fresh copy if you have changed devices.`
-                  : "Save an encrypted copy of your identity file (your keys — not your message history). Without it (and your password), a lost disk means a lost identity — there is no reset."}
+                  ? t("Last saved {when}. Save a fresh copy if you have changed devices.", { when: new Date(s.identity_backed_up_at).toLocaleString(locale()) })
+                  : t("Save an encrypted copy of your identity file (your keys — not your message history). Without it (and your password), a lost disk means a lost identity — there is no reset.")}
               </span>
             </span>
             <button className="set-change" onClick={async () => {
               try {
                 const dest = await api.exportIdentity();
                 if (dest) {
-                  toast(`Backup saved to ${dest}`, "success");
+                  toast(t("Backup saved to {path}", { path: dest }), "success");
                   api.getSettings().then(setS).catch(() => {});
                 }
               } catch (e) { toast(friendlyError(e), "error"); }
             }}>
-              <Icon name="copy" size={14} /> {backedUp ? "Export again" : "Export now"}
+              <Icon name="copy" size={14} /> {backedUp ? t("Export again") : t("Export now")}
             </button>
           </div>
           {/* A security product with no way to rotate its one password is a gap
@@ -341,14 +339,13 @@ export function Settings({ identity, theme, setTheme, onIdentityChanged, textSiz
               the moment someone goes looking for this. */}
           <div className="set-row">
             <span className="set-row-txt">
-              <span className="set-row-label">Password</span>
+              <span className="set-row-label">{t("Password")}</span>
               <span className="set-row-hint">
-                Unlocks this device's identity file. Changing it re-encrypts the
-                file — your messages, contacts and fingerprint are unaffected.
+                {t("Unlocks this device's identity file. Changing it re-encrypts the file — your messages, contacts and fingerprint are unaffected.")}
               </span>
             </span>
             <button className="set-change" onClick={() => setPwOpen(true)}>
-              <Icon name="lock" size={14} /> Change
+              <Icon name="lock" size={14} /> {t("Change")}
             </button>
           </div>
         </section>
@@ -359,46 +356,46 @@ export function Settings({ identity, theme, setTheme, onIdentityChanged, textSiz
         {s && (
           <>
             <section className="set-block" id="set-privacy" aria-labelledby="set-privacy-h">
-              <h2 className="set-h" id="set-privacy-h">Messaging &amp; privacy</h2>
-              <Toggle label="Desktop notifications" hint="Notify when a message arrives in the background"
+              <h2 className="set-h" id="set-privacy-h">{t("Messaging & privacy")}</h2>
+              <Toggle label={t("Desktop notifications")} hint={t("Notify when a message arrives in the background")}
                 on={s.enable_notifications} onChange={(v) => apply({ enable_notifications: v })} />
               {s.enable_notifications && (
                 <div className="set-row">
                   <span className="set-row-txt">
-                    <label className="set-row-label" htmlFor="notif-content">What notifications show</label>
+                    <label className="set-row-label" htmlFor="notif-content">{t("What notifications show")}</label>
                     <span className="set-row-hint" id="notif-content-hint">
-                      Notifications are kept by your system and can appear on the lock screen, outside the app's encryption.
+                      {t("Notifications are kept by your system and can appear on the lock screen, outside the app's encryption.")}
                     </span>
                   </span>
                   <select id="notif-content" className="select" aria-describedby="notif-content-hint"
                     value={s.notification_content || "sender_only"}
                     onChange={(e) => apply({ notification_content: e.target.value })}>
-                    <option value="sender_only">Who wrote — not the message</option>
-                    <option value="hidden">Nothing — just "New message"</option>
-                    <option value="full">Who wrote and the message</option>
+                    <option value="sender_only">{t("Who wrote — not the message")}</option>
+                    <option value="hidden">{t("Nothing — just “New message”")}</option>
+                    <option value="full">{t("Who wrote and the message")}</option>
                   </select>
                 </div>
               )}
-              <Toggle label="Send typing indicators" hint="Peers can see when you are typing (they see nothing when off)"
+              <Toggle label={t("Send typing indicators")} hint={t("Peers can see when you are typing (they see nothing when off)")}
                 on={s.enable_typing_indicators} onChange={(v) => apply({ enable_typing_indicators: v })} />
             </section>
 
             <section className="set-block" id="set-hosting" aria-labelledby="set-hosting-h">
-              <h2 className="set-h" id="set-hosting-h">Hosting</h2>
-              <Toggle label="Host automatically on startup" hint="Start listening for peers as soon as the app unlocks"
+              <h2 className="set-h" id="set-hosting-h">{t("Hosting")}</h2>
+              <Toggle label={t("Host automatically on startup")} hint={t("Start listening for peers as soon as the app unlocks")}
                 on={s.auto_host_on_startup} onChange={(v) => apply({ auto_host_on_startup: v })} />
-              <Toggle label="UPnP port mapping" hint="Ask the router to make the host reachable from the internet; the external address goes into your invite"
+              <Toggle label={t("UPnP port mapping")} hint={t("Ask the router to make the host reachable from the internet; the external address goes into your invite")}
                 on={s.enable_upnp} onChange={(v) => apply({ enable_upnp: v })} />
-              <Toggle label="Reconnect contacts on startup" hint="Dial your saved contacts automatically after unlock"
+              <Toggle label={t("Reconnect contacts on startup")} hint={t("Dial your saved contacts automatically after unlock")}
                 on={s.auto_connect} onChange={(v) => apply({ auto_connect: v })} />
-              <Toggle label="LAN peer discovery (mDNS)" hint="Find nearby peers and advertise yourself on the local network — reveals your name and fingerprint on the LAN"
+              <Toggle label={t("LAN peer discovery (mDNS)")} hint={t("Find nearby peers and advertise yourself on the local network — reveals your name and fingerprint on the LAN")}
                 on={s.enable_mdns} onChange={(v) => apply({ enable_mdns: v })} />
               <div className="set-row">
                 <span className="set-row-txt">
-                  <span className="set-row-label">Listening port</span>
-                  <span className="set-row-hint">Used when hosting (default 12345)</span>
+                  <span className="set-row-label">{t("Listening port")}</span>
+                  <span className="set-row-hint">{t("Used when hosting (default 12345)")}</span>
                 </span>
-                <input className="set-port mono" value={portDraft} inputMode="numeric"
+                <input className="set-port mono" value={portDraft} inputMode="numeric" aria-label={t("Listening port")}
                   onChange={(e) => setPortDraft(e.target.value)}
                   onBlur={commitPort}
                   onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
@@ -406,16 +403,16 @@ export function Settings({ identity, theme, setTheme, onIdentityChanged, textSiz
             </section>
 
             <section className="set-block" id="set-files" aria-labelledby="set-files-h">
-              <h2 className="set-h" id="set-files-h">Files</h2>
-              <Toggle label="Auto-accept incoming files" hint="When off, each incoming file must be accepted in the conversation before it is saved"
+              <h2 className="set-h" id="set-files-h">{t("Files")}</h2>
+              <Toggle label={t("Auto-accept incoming files")} hint={t("When off, each incoming file must be accepted in the conversation before it is saved")}
                 on={s.auto_accept_files} onChange={(v) => apply({ auto_accept_files: v })} />
               <div className="set-row">
                 <span className="set-row-txt">
-                  <span className="set-row-label">Download folder</span>
+                  <span className="set-row-label">{t("Download folder")}</span>
                   <span className="set-row-hint set-path">{s.download_dir}</span>
                 </span>
                 <button className="set-change" onClick={changeDownloadDir}>
-                  <Icon name="folder" size={14} /> Change
+                  <Icon name="folder" size={14} /> {t("Change")}
                 </button>
               </div>
             </section>
@@ -423,91 +420,95 @@ export function Settings({ identity, theme, setTheme, onIdentityChanged, textSiz
         )}
 
         <section className="set-block" id="set-appearance" aria-labelledby="set-appearance-h">
-          <h2 className="set-h" id="set-appearance-h">Appearance</h2>
+          <h2 className="set-h" id="set-appearance-h">{t("Appearance")}</h2>
+          <div className="set-row set-textsize">
+            <span className="set-row-txt">
+              <span className="set-row-label" id="lang-l">{t("Language")}</span>
+              <span className="set-row-hint">{t("The language of the app's interface.")}</span>
+            </span>
+            <div className="seg seg-inline" role="group" aria-labelledby="lang-l">
+              {LANGUAGES.map((l) => (
+                <button key={l.id} aria-pressed={lang === l.id} lang={l.id}
+                  className={cx("seg-btn", lang === l.id && "is-active")}
+                  onClick={() => setLanguage(l.id)}>{l.label}</button>
+              ))}
+            </div>
+          </div>
           <div className="set-themes">
-            {THEMES.map((t) => (
-              <button key={t.id} className={cx("set-theme", theme === t.id && "is-active")} onClick={() => setTheme(t.id)}>
-                <span className="set-theme-dot" style={{ background: `linear-gradient(135deg, ${t.bg} 50%, ${t.swatch} 50%)` }} />
-                {t.label}
-                {theme === t.id && <Icon name="check" size={15} />}
+            {THEMES.map((th) => (
+              <button key={th.id} className={cx("set-theme", theme === th.id && "is-active")} onClick={() => setTheme(th.id)}>
+                <span className="set-theme-dot" style={{ background: `linear-gradient(135deg, ${th.bg} 50%, ${th.swatch} 50%)` }} />
+                {t(th.label)}
+                {theme === th.id && <Icon name="check" size={15} />}
               </button>
             ))}
           </div>
           <div className="set-row set-textsize">
             <span className="set-row-txt">
-              <span className="set-row-label" id="textsize-l">Text size</span>
-              <span className="set-row-hint">Ctrl + and Ctrl − change it too.</span>
+              <span className="set-row-label" id="textsize-l">{t("Text size")}</span>
+              <span className="set-row-hint">{t("Ctrl + and Ctrl − change it too.")}</span>
             </span>
             <div className="seg seg-inline" role="group" aria-labelledby="textsize-l">
-              {TEXT_SIZES.map((t) => (
-                <button key={t.id} aria-pressed={textSize === t.id}
-                  className={cx("seg-btn", textSize === t.id && "is-active")}
-                  onClick={() => setTextSize(t.id)}>{t.label}</button>
+              {TEXT_SIZES.map((ts) => (
+                <button key={ts.id} aria-pressed={textSize === ts.id}
+                  className={cx("seg-btn", textSize === ts.id && "is-active")}
+                  onClick={() => setTextSize(ts.id)}>{t(ts.label)}</button>
               ))}
             </div>
           </div>
         </section>
 
         <section className="set-block" id="set-support" aria-labelledby="set-support-h">
-          <h2 className="set-h" id="set-support-h">Support</h2>
+          <h2 className="set-h" id="set-support-h">{t("Support")}</h2>
           <div className="set-row">
             <span className="set-row-txt">
-              <span className="set-row-label">Export diagnostics</span>
-              <span className="set-row-hint">A bundle with app state metadata and config — never keys or message content. Useful when reporting a bug.</span>
+              <span className="set-row-label">{t("Export diagnostics")}</span>
+              <span className="set-row-hint">{t("A bundle with app state metadata and config — never keys or message content. Useful when reporting a bug.")}</span>
             </span>
             <button className="set-change" onClick={async () => {
-              try { const p = await api.exportDiagnostics(); toast(`Diagnostics exported to ${p}`, "success"); }
+              try { const p = await api.exportDiagnostics(); toast(t("Diagnostics exported to {path}", { path: p }), "success"); }
               catch (e) { toast(friendlyError(e), "error"); }
             }}>
-              <Icon name="file" size={14} /> Export
+              <Icon name="file" size={14} /> {t("Export")}
             </button>
           </div>
           <div className="set-row">
             <span className="set-row-txt">
-              <span className="set-row-label">Data folder</span>
-              <span className="set-row-hint">Where your identity, encrypted history and diagnostics live</span>
+              <span className="set-row-label">{t("Data folder")}</span>
+              <span className="set-row-hint">{t("Where your identity, encrypted history and diagnostics live")}</span>
             </span>
             <button className="set-change" onClick={async () => {
               try { await api.openDataDir(); } catch (e) { toast(friendlyError(e), "error"); }
             }}>
-              <Icon name="folder" size={14} /> Open
+              <Icon name="folder" size={14} /> {t("Open")}
             </button>
           </div>
           <div className="set-row is-warn">
             <span className="set-row-txt">
-              <span className="set-row-label">Delete all data</span>
+              <span className="set-row-label">{t("Delete all data")}</span>
               <span className="set-row-hint">
-                Remove your identity, history, contacts and saved communities from
-                this device and close the app. Use this before giving the device away.
+                {t("Remove your identity, history, contacts and saved communities from this device and close the app. Use this before giving the device away.")}
               </span>
             </span>
             <button className="set-change" onClick={() => setWipeOpen(true)}>
-              <Icon name="trash" size={14} /> Delete…
+              <Icon name="trash" size={14} /> {t("Delete…")}
             </button>
           </div>
         </section>
         <DeleteAllDialog open={wipeOpen} onClose={() => setWipeOpen(false)} />
 
         <section className="set-block" id="set-about" aria-labelledby="set-about-h">
-          <h2 className="set-h" id="set-about-h">How P2PEM works</h2>
+          <h2 className="set-h" id="set-about-h">{t("How P2PEM works")}</h2>
           <div className="set-note">
-            P2PEM is an encrypted peer-to-peer messenger: conversations go directly
-            between you and your peer (or through a blind relay that only forwards
-            bytes), end-to-end encrypted with forward secrecy. There is no account
-            and no central server holding your messages.
+            {t("P2PEM is an encrypted peer-to-peer messenger: conversations go directly between you and your peer (or through a blind relay that only forwards bytes), end-to-end encrypted with forward secrecy. There is no account and no central server holding your messages.")}
           </div>
           <div className="set-note">
-            <strong>Connecting:</strong> one side hosts (or opens a relay session) and shares
-            an address, invite link, or relay token; the other side dials it. With LAN
-            discovery enabled, nearby peers appear automatically in the connect pane.
+            <strong>{t("Connecting:")}</strong>{" "}
+            {t("one side hosts (or opens a relay session) and shares an address, invite link, or relay token; the other side dials it. With LAN discovery enabled, nearby peers appear automatically in the connect pane.")}
           </div>
           <div className="set-note">
-            <strong>Trust:</strong> the first time you talk to someone, compare the short
-            verification code (six digits + three emoji) over another channel — a call
-            or in person — before accepting. If it matches on both ends, nobody is in
-            the middle; the app then remembers that fingerprint and warns you if it
-            ever changes. A ✓ next to your message means the peer's device confirmed
-            receipt.
+            <strong>{t("Trust:")}</strong>{" "}
+            {t("the first time you talk to someone, compare the short verification code (six digits + three emoji) over another channel — a call or in person — before accepting. If it matches on both ends, nobody is in the middle; the app then remembers that fingerprint and warns you if it ever changes. A ✓ next to your message means the peer's device confirmed receipt.")}
           </div>
         </section>
       </div>

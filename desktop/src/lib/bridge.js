@@ -9,6 +9,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { folderOf } from "./parse.js";
+import { t, locale } from "../i18n/index.js";
 
 // The gate is the Tauri host object, deliberately, and **not**
 // `import.meta.env.DEV`.
@@ -107,7 +108,7 @@ export function openGate(filename) {
 /// screenshots and bug reports then carry the local username and directory
 /// layout. This keeps the part that tells the user what happened and drops the
 /// part that only tells them where our code lives.
-export function friendlyError(e, fallback = "Something went wrong.") {
+export function friendlyError(e, fallback = t("Something went wrong.")) {
   let msg = "";
   if (typeof e === "string") msg = e;
   else if (e && typeof e.message === "string") msg = e.message;
@@ -572,10 +573,14 @@ export function fmtTime(ts) {
 // object constructs a new `Intl.DateTimeFormat` on every call, which is the
 // slow path in WebKitGTK and WKWebView — and it ran once per message per
 // refresh (PERF-01).
+// Rebuilt only when the interface language changes.
 let cachedTimeFormat = null;
+let cachedTimeLocale = "";
 function timeFormat() {
-  if (!cachedTimeFormat) {
-    cachedTimeFormat = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" });
+  const loc = locale();
+  if (!cachedTimeFormat || cachedTimeLocale !== loc) {
+    cachedTimeFormat = new Intl.DateTimeFormat(loc, { hour: "numeric", minute: "2-digit" });
+    cachedTimeLocale = loc;
   }
   return cachedTimeFormat;
 }
@@ -589,8 +594,8 @@ export function fmtWhen(ts) {
     const now = new Date();
     if (d.toDateString() === now.toDateString()) return fmtTime(d);
     const days = (now - d) / 86400000;
-    if (days < 7) return d.toLocaleDateString([], { weekday: "short" });
-    return d.toLocaleDateString([], { month: "short", day: "numeric" });
+    if (days < 7) return d.toLocaleDateString(locale(), { weekday: "short" });
+    return d.toLocaleDateString(locale(), { month: "short", day: "numeric" });
   } catch { return ""; }
 }
 
@@ -600,9 +605,9 @@ export function fmtDay(ts) {
   if (!d) return "";
   const today = new Date();
   const yesterday = new Date(today.getTime() - 86400000);
-  if (d.toDateString() === today.toDateString()) return "Today";
-  if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
-  return d.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
+  if (d.toDateString() === today.toDateString()) return t("Today");
+  if (d.toDateString() === yesterday.toDateString()) return t("Yesterday");
+  return d.toLocaleDateString(locale(), { weekday: "long", month: "long", day: "numeric" });
 }
 
 function msgText(c) {
@@ -630,7 +635,7 @@ export function summaryToConv(s) {
   const transport = normalizeTransport(s.transport);
   return {
     id: s.id, name: s.title,
-    last: s.last || (s.connected ? "Connected" : s.placeholder ? "Waiting for a peer…" : ""),
+    last: s.last || (s.connected ? t("Connected") : s.placeholder ? t("Waiting for a peer…") : ""),
     lastFromMe: !!s.last_from_me,
     lastT: fmtWhen(s.last_at), typing: false,
     kind: normalizeKind(s.kind),
