@@ -11,6 +11,16 @@ predate tagged releases.
 
 ## [Unreleased]
 
+### Added
+
+- **Your contacts see your name.** The name you picked travels to the person
+  you connect with once you have both accepted the safety code, and their
+  conversation shows it instead of an address or "Peer 8de3…". Renaming
+  yourself updates it on their side straight away. A name you gave the
+  conversation, or a saved contact's name, still wins. Someone on 1.18.0 or
+  older connects as before and keeps their old label (new `Profile` frame,
+  ignored by older versions; no protocol version change).
+
 ## [1.18.0] - 2026-12-08
 
 > **Hosts that use a connection password: update them first.** The client now
