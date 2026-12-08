@@ -1,0 +1,59 @@
+import { describe, it, expect, afterEach } from "vitest";
+import { localizeBackend, translateKnown, humanizeOsError } from "./backendText.js";
+import { setLanguage } from "../i18n/index.js";
+
+afterEach(() => setLanguage("en"));
+
+describe("localizeBackend", () => {
+  it("drops toasts that only repeat what the screen already shows", () => {
+    for (const m of [
+      "Connecting to 127.0.0.1:12345",
+      "Listening on port 12345",
+      "Chat deleted",
+      "Stopped hosting",
+      "Fingerprint verification required",
+      "Fingerprint verification required (2 waiting)",
+      "Connection established!",
+    ]) expect(localizeBackend(m)).toBeNull();
+  });
+
+  it("turns a raw connection error into a reason a person can act on", () => {
+    expect(localizeBackend("Connection error: Connection failed: Connection refused (os error 111)"))
+      .toBe("Connection failed: nobody is listening at that address. Check it, or ask them to start listening.");
+    expect(localizeBackend("Connection error: Network receive error: early eof"))
+      .toBe("Connection failed: the other side closed the connection.");
+  });
+
+  it("explains a port that is already taken", () => {
+    expect(localizeBackend("Could not listen on port 12345: Address already in use (os error 98)"))
+      .toMatch(/^Could not listen on port 12345: that port is already used/);
+    expect(localizeBackend("Stopped hosting — Could not listen on port 9: Address already in use (os error 98)"))
+      .toMatch(/^Stopped listening: Could not listen on port 9: that port is already used/);
+  });
+
+  it("translates the sentences a user meets", () => {
+    setLanguage("fr");
+    expect(localizeBackend("Maya disconnected")).toBe("Maya s'est déconnecté(e)");
+    expect(localizeBackend("Connected to 10.0.0.2:12345")).toBe("Connecté à 10.0.0.2:12345");
+    expect(localizeBackend("File received: photo.png")).toBe("Fichier reçu : photo.png");
+    expect(localizeBackend("Sent 3 messages written while offline")).toBe("3 messages écrits hors ligne envoyés");
+    expect(localizeBackend("Connection error: early eof")).toBe("Échec de la connexion : l'autre côté a fermé la connexion.");
+  });
+
+  it("keeps an unknown message, minus OS error codes", () => {
+    expect(localizeBackend("Something odd happened (os error 5)")).toBe("Something odd happened");
+  });
+});
+
+describe("translateKnown", () => {
+  it("is undefined for a sentence it does not know, so callers can fall back", () => {
+    expect(translateKnown("Connection refused")).toBeUndefined();
+    expect(translateKnown("Wrong password")).toBe("Wrong password.");
+  });
+});
+
+describe("humanizeOsError", () => {
+  it("strips the prefixes and codes of an error it cannot explain", () => {
+    expect(humanizeOsError("Network error: weird thing (os error 22)")).toBe("weird thing");
+  });
+});

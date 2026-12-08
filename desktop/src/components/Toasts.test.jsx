@@ -9,7 +9,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Toasts } from "./Toasts.jsx";
-import { toast, dismiss, subscribe, DEFAULT_TTL_MS, MAX_TOASTS } from "../lib/toast.js";
+import { toast, dismiss, subscribe, DEFAULT_TTL_MS, ERROR_TTL_MS, MAX_TOASTS } from "../lib/toast.js";
 
 // The store is module-level and shared, so each test starts from empty.
 function clearAll() {
@@ -48,7 +48,7 @@ describe("Toasts", () => {
     expect(screen.queryByText("could not send")).toBeNull();
   });
 
-  it("expires a success toast but keeps an error until it is dismissed", () => {
+  it("keeps an error far longer than a confirmation, but not forever", () => {
     vi.useFakeTimers();
     render(<Toasts />);
     act(() => { toast("copied", "success"); toast("could not send", "error"); });
@@ -57,6 +57,14 @@ describe("Toasts", () => {
     expect(screen.queryByText("copied")).toBeNull();
     // An error is the only report the user gets that something failed.
     expect(screen.getByText("could not send")).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(ERROR_TTL_MS); });
+    expect(screen.queryByText("could not send")).toBeNull();
+  });
+
+  it("shows a repeated message once", () => {
+    render(<Toasts />);
+    act(() => { toast("Connection lost", "error"); toast("Connection lost", "error"); toast("Connection lost", "error"); });
+    expect(screen.getAllByText("Connection lost")).toHaveLength(1);
   });
 
   it("caps how many are held at once so a flapping connection cannot bury the screen", () => {

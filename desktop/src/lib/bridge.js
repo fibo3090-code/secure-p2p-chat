@@ -10,6 +10,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { folderOf } from "./parse.js";
 import { t, locale } from "../i18n/index.js";
+import { translateKnown } from "./backendText.js";
 
 // The gate is the Tauri host object, deliberately, and **not**
 // `import.meta.env.DEV`.
@@ -128,6 +129,8 @@ export function friendlyError(e, fallback = t("Something went wrong.")) {
     .trim();
 
   if (!msg || msg === "…") return fallback;
+  const known = translateKnown(msg);
+  if (known !== undefined) return known;
   // Long anyhow chains read as a wall; keep the first cause, which is the one
   // that says what actually failed.
   const [first] = msg.split(/:\s(?=[A-Z])/);

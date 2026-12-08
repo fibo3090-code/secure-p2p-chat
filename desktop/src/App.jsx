@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, onBridge, summaryToConv, chatToContact, friendlyError } from "./lib/bridge.js";
+import { localizeBackend } from "./lib/backendText.js";
 import { computeUnread } from "./lib/partyUnread.js";
 import { Icon } from "./lib/Icon.jsx";
 import { Logo } from "./components/Logo.jsx";
@@ -244,7 +245,10 @@ function AppShell() {
       api.listTransfers().then(setTransfers).catch(() => {});
     });
     const u2 = onBridge("fingerprint-request", (e) => setFpReq(e.payload));
-    const u3 = onBridge("toast", (e) => toast(e.payload.message, e.payload.level));
+    const u3 = onBridge("toast", (e) => {
+      const text = localizeBackend(e.payload.message);
+      if (text) toast(text, e.payload.level);
+    });
     // Communities unread total for the rail badge — computed here (not in the
     // Parties pane) so messages arriving while another tab is open still badge.
     const u4 = onBridge("party-updated", async () => {
