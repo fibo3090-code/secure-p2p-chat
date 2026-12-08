@@ -204,6 +204,19 @@ export function Creator({ open, onClose, initialMode = "invite", initialRelay = 
       } catch (e) { setErr(friendlyError(e)); }
     });
   }
+  // While listening, keep the shown link fresh: the UPnP external address can
+  // resolve up to ~15s after hosting starts (as in the Host pane below), and
+  // a link fetched before that names only the LAN address, which nobody off
+  // the LAN can use.
+  useEffect(() => {
+    if (!open || advanced || !listening) return;
+    let live = true;
+    const t = setInterval(async () => {
+      try { const l = await api.myInviteLink(); if (live && l) setMyLink(l); } catch { /* keep last */ }
+    }, 3000);
+    return () => { live = false; clearInterval(t); };
+  }, [open, advanced, listening]);
+
   // Start listening on the configured port so the link just shared works, then
   // fetch the link again: it names the port actually listening (TAURI-18).
   async function startListening() {

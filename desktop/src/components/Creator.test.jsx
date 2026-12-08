@@ -92,6 +92,22 @@ describe("Creator — invite links first", () => {
     expect(await screen.findByText("chat-p2p://invite/v2")).toBeTruthy();
   });
 
+  it("refreshes the link while listening, so a late UPnP address reaches it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let link = "chat-p2p://invite/lan-only";
+      installApi({
+        myInviteLink: vi.fn(async () => link),
+        myAddresses: { hosting: true, local: "192.168.1.9:12345", external: null },
+      });
+      render(<Creator open onClose={() => {}} />);
+      expect(await screen.findByText("chat-p2p://invite/lan-only")).toBeTruthy();
+      link = "chat-p2p://invite/with-external";
+      await vi.advanceTimersByTimeAsync(3100);
+      expect(await screen.findByText("chat-p2p://invite/with-external")).toBeTruthy();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("says nothing alarming when already listening", async () => {
     installApi({ myAddresses: { hosting: true, local: "192.168.1.9:12345", external: null } });
     render(<Creator open onClose={() => {}} />);
