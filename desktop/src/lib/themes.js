@@ -5,8 +5,6 @@ import { read, write } from "./localStore.js";
 export const THEMES = [
   { id: "dark", label: "Slate", swatch: "#4a68ec", bg: "#0a0e16" },
   { id: "midnight", label: "Midnight", swatch: "#8b7bff", bg: "#0b0a18" },
-  { id: "forest", label: "Forest", swatch: "#34d399", bg: "#0a140f" },
-  { id: "rose", label: "Rosé", swatch: "#fb6f92", bg: "#150a0f" },
   { id: "fjord", label: "Fjord", swatch: "#88c0d0", bg: "#22262f" },
   { id: "abyss", label: "Abyss", swatch: "#ff7a59", bg: "#051719" },
   { id: "mocha", label: "Mocha", swatch: "#e39a52", bg: "#14100d" },
@@ -26,10 +24,21 @@ const KEY = "p2pem.theme";
 
 const isKnownTheme = (id) => THEMES.some((t) => t.id === id);
 
+// Themes that were offered once and have been withdrawn, and the theme that
+// replaces each. Someone who picked one keeps a dark, coloured theme rather
+// than being dropped back to the default.
+const RETIRED = { forest: "midnight", rose: "midnight" };
+const isRetired = (id) => typeof id === "string" && Object.hasOwn(RETIRED, id);
+
 // A damaged entry falls back to the default (see `localStore`).
 export function loadTheme() {
   // `legacy`: the bare id older installs stored, migrated once.
-  return read(KEY, isKnownTheme, (raw) => raw) ?? "dark";
+  const id = read(KEY, (v) => isKnownTheme(v) || isRetired(v), (raw) => raw);
+  if (isRetired(id)) {
+    write(KEY, RETIRED[id]);
+    return RETIRED[id];
+  }
+  return id ?? "dark";
 }
 
 export function saveTheme(id) {

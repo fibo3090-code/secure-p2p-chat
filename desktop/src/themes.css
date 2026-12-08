@@ -19,36 +19,6 @@
   --logo-from: #38bdf8; --logo-to: #8b7bff;
 }
 
-:root[data-theme="forest"] {
-  --bg: #0a140f; --s1: #0f1c16; --s2: #13241b; --s3: #1c3327; --s4: #264333;
-  --border: rgba(120,190,150,.12); --border-2: rgba(120,190,150,.20);
-  --text: #e7f2ea; --dim: #8fb3a1; --faint: #7fa08f;
-  --accent: #34d399; --accent-ink: #04140d;
-  --mine: #1c825d;
-  --mine-bd: transparent;
-  --error: #ff6b5e;
-  --theirs: color-mix(in oklab, var(--s2) 45%, var(--s3));
-  --canvas: var(--bg);
-  --shadow: 0 22px 48px -12px rgba(0,0,0,.6);
-  --scrim: rgba(5,12,9,.62);
-  --logo-from: #a3e635; --logo-to: #10b981;
-}
-
-:root[data-theme="rose"] {
-  --bg: #150a0f; --s1: #1e1016; --s2: #27151e; --s3: #3a1f2c; --s4: #4d2a3a;
-  --border: rgba(220,150,175,.12); --border-2: rgba(220,150,175,.20);
-  --text: #f6e8ef; --dim: #c89aad; --faint: #b08798;
-  --accent: #fb6f92; --accent-ink: #1c0710;
-  --mine: #ba516b;
-  --mine-bd: transparent;
-  --error: #ff6b5e;
-  --theirs: color-mix(in oklab, var(--s2) 45%, var(--s3));
-  --canvas: var(--bg);
-  --shadow: 0 22px 48px -12px rgba(0,0,0,.6);
-  --scrim: rgba(14,6,9,.62);
-  --logo-from: #fbbf24; --logo-to: #fb6f92;
-}
-
 :root[data-theme="fjord"] {
   --bg: #22262f; --s1: #2a2f3a; --s2: #303643; --s3: #3a4151; --s4: #444c5e;
   --border: rgba(216,222,233,.08); --border-2: rgba(216,222,233,.14);
