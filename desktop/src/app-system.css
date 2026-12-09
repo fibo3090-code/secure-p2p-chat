@@ -386,6 +386,9 @@ input[type="password"]::-ms-reveal,input[type="password"]::-ms-clear{display:non
   padding:1px 7px 1px 5px;margin:-1px 0 -1px -3px;border-radius:20px;transition:background .13s}
 .chat-trust.is-ok{color:var(--success)}
 .chat-trust.is-pending{color:var(--dim)}
+/* A name the peer announced for itself: shown, but not like one you chose. */
+.conv-name.is-claimed{font-style:italic}
+.chat-claimed{font-style:italic;color:var(--dim)}
 .chat-trust.is-pending:hover{color:var(--text)}
 .chat-trust:hover{background:var(--s3)}
 .chat-head-actions{display:flex;gap:2px;flex:none}

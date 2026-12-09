@@ -197,6 +197,8 @@ Runtime messages include:
 - `Ack`
 - `Profile` (binary tag 14) — the sender's display name; see
   [Display names](#display-names).
+- `Bye` (binary tag 15) — the sender is ending the session on purpose; see
+  [Ending a session](#ending-a-session).
 
 ## Replay Protection
 
@@ -274,6 +276,27 @@ Like `Ack`, it shares the session sequence namespace, and a peer that
 predates it (1.18.0 and earlier) drops the unknown tag without ending the
 session, so no protocol version bump is needed: that peer simply keeps
 showing an address or a key prefix.
+
+## Ending a session
+
+`Bye { seq }` (binary tag 15: a `u64 seq`, nothing else) is the last frame a
+peer writes when it ends a verified session on purpose: the user closed the
+conversation, or quit the app (the desktop app on window close and the
+terminal client on quit send it to every verified session and give them a
+moment to write it). The session loop ends right after writing it; the
+receiver reports it to the app and stops reading.
+
+It exists because a closed socket proves nothing about *who* closed it: an
+EOF, a reset or a frame cut in half look the same whether the peer quit or
+an attacker on the path injected an RST. `Bye` travels inside the AEAD and
+under the session's sequence numbers, so only the peer can send it and a
+captured one cannot be replayed into another session. The app says "X
+disconnected" for a session that ended with it, and "Connection to X lost"
+for a verified session that ended without it.
+
+A peer that predates it (1.18 and earlier) never sends it, so its quitting
+reads as a lost connection; it drops the unknown tag harmlessly when it
+receives one. No protocol version bump is needed.
 
 ## Rekeying
 

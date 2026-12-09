@@ -15,8 +15,8 @@ use std::path::Path;
 /// address is refused.
 ///
 /// The file itself is plaintext; the one secret in it, the community password,
-/// is sealed (`password`, see [`seal_party_password`]) under the history key,
-/// which only an unlocked identity can derive. It is bound to the address and
+/// is sealed (`password`, see [`seal_party_password`]) under a key derived
+/// from the history key, which only an unlocked identity can derive. It is bound to the address and
 /// the pinned fingerprint, so it opens only for the server it was typed for.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SavedParty {
@@ -26,7 +26,8 @@ pub struct SavedParty {
     pub name: String,
     #[serde(default)]
     pub fingerprint: String,
-    /// The sealed community password (`base64(nonce || ciphertext || tag)`),
+    /// The sealed community password (`v2:` + `base64(nonce || ciphertext ||
+    /// tag)`; without the prefix, the 1.18.0 sealing, still read),
     /// absent for an open community or one whose password was refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
@@ -44,8 +45,25 @@ fn password_aad(address: &str, fingerprint: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// Seal a community password under `key` (the history key) for `address`
-/// pinned to `fingerprint`.
+/// Prefix of a password sealed under the derived key ([`password_key`]).
+/// Entries without it were sealed directly under the history key (1.18.0).
+const SEALED_V2: &str = "v2:";
+
+/// The key community passwords are sealed under: derived from the history
+/// key by HKDF-SHA256 with its own label, so the key that encrypts the
+/// message history is never used directly for anything else. (1.18.0 sealed
+/// under the history key itself; associated data kept the two apart, but
+/// one key per purpose does not depend on that.)
+fn password_key(history_key: &[u8; 32]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    hkdf::Hkdf::<sha2::Sha256>::new(None, history_key)
+        .expand(b"p2pem saved community password key v1", &mut out)
+        .expect("32 bytes is a valid HKDF-SHA256 output length");
+    out
+}
+
+/// Seal a community password for `address` pinned to `fingerprint`, under a
+/// key derived from `key` (the history key).
 pub fn seal_party_password(
     key: &[u8; 32],
     address: &str,
@@ -55,7 +73,8 @@ pub fn seal_party_password(
     use base64::Engine as _;
     use chacha20poly1305::aead::{Aead, AeadCore, KeyInit, OsRng, Payload};
     use chacha20poly1305::ChaCha20Poly1305;
-    let cipher = ChaCha20Poly1305::new(key.into());
+    let derived = zeroize::Zeroizing::new(password_key(key));
+    let cipher = ChaCha20Poly1305::new((&*derived).into());
     let nonce = ChaCha20Poly1305::generate_nonce(&mut OsRng);
     let aad = password_aad(address, fingerprint);
     let sealed = cipher
@@ -69,17 +88,31 @@ pub fn seal_party_password(
         .ok()?;
     let mut out = nonce.to_vec();
     out.extend_from_slice(&sealed);
-    Some(base64::engine::general_purpose::STANDARD.encode(out))
+    Some(format!(
+        "{SEALED_V2}{}",
+        base64::engine::general_purpose::STANDARD.encode(out)
+    ))
 }
 
 /// Open the password sealed on `entry`, if any. `None` when there is none or
 /// it does not open (another identity's file, or an entry edited by hand).
 pub fn open_party_password(key: &[u8; 32], entry: &SavedParty) -> Option<String> {
+    open_party_password_versioned(key, entry).map(|(password, _)| password)
+}
+
+/// [`open_party_password`], also saying whether the entry was sealed the
+/// 1.18.0 way (directly under the history key) and should be sealed again.
+pub fn open_party_password_versioned(key: &[u8; 32], entry: &SavedParty) -> Option<(String, bool)> {
     use base64::Engine as _;
     use chacha20poly1305::aead::{Aead, KeyInit, Payload};
     use chacha20poly1305::ChaCha20Poly1305;
+    let stored = entry.password.as_deref()?;
+    let (encoded, legacy) = match stored.strip_prefix(SEALED_V2) {
+        Some(rest) => (rest, false),
+        None => (stored, true),
+    };
     let raw = base64::engine::general_purpose::STANDARD
-        .decode(entry.password.as_deref()?)
+        .decode(encoded)
         .ok()?;
     if raw.len() < 12 {
         return None;
@@ -87,7 +120,9 @@ pub fn open_party_password(key: &[u8; 32], entry: &SavedParty) -> Option<String>
     let (nonce, sealed) = raw.split_at(12);
     let nonce = chacha20poly1305::Nonce::from(*<&[u8; 12]>::try_from(nonce).ok()?);
     let aad = password_aad(&entry.address, &entry.fingerprint);
-    let plain = ChaCha20Poly1305::new(key.into())
+    let derived = zeroize::Zeroizing::new(password_key(key));
+    let opening_key: &[u8; 32] = if legacy { key } else { &derived };
+    let plain = ChaCha20Poly1305::new(opening_key.into())
         .decrypt(
             &nonce,
             Payload {
@@ -96,7 +131,7 @@ pub fn open_party_password(key: &[u8; 32], entry: &SavedParty) -> Option<String>
             },
         )
         .ok()?;
-    String::from_utf8(plain).ok()
+    Some((String::from_utf8(plain).ok()?, legacy))
 }
 
 /// Replace (or, with `None`, remove) the sealed password of the entry for
@@ -214,6 +249,61 @@ pub fn upsert_saved_party(path: &Path, entry: SavedParty) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pinned against an independent implementation (Python `hmac`, RFC 5869
+    /// with an empty salt): a changed label or salt must fail here, not pass
+    /// a same-in-same-out check.
+    #[test]
+    fn the_password_key_is_hkdf_of_the_history_key_with_its_own_label() {
+        let history: [u8; 32] = std::array::from_fn(|i| i as u8);
+        let expected = "a3c4666f2ab69b2ec518228fd6207597f0c6767bce7d2fda80f919addabe28da";
+        let got: String = password_key(&history)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn a_password_is_sealed_under_the_derived_key_and_a_1_18_one_still_opens() {
+        use base64::Engine as _;
+        use chacha20poly1305::aead::{Aead, AeadCore, KeyInit, OsRng, Payload};
+        use chacha20poly1305::ChaCha20Poly1305;
+        let key = [7u8; 32];
+        let mut entry = party("club.example:12346", "alice", "PIN");
+        entry.password = seal_party_password(&key, &entry.address, &entry.fingerprint, "s3cret");
+        assert!(entry.password.as_deref().unwrap().starts_with("v2:"));
+        assert_eq!(
+            open_party_password_versioned(&key, &entry),
+            Some(("s3cret".to_string(), false))
+        );
+
+        // Sealed the 1.18.0 way: directly under the history key, no prefix.
+        let nonce = ChaCha20Poly1305::generate_nonce(&mut OsRng);
+        let aad = password_aad(&entry.address, &entry.fingerprint);
+        let sealed = ChaCha20Poly1305::new((&key).into())
+            .encrypt(
+                &nonce,
+                Payload {
+                    msg: b"old-one",
+                    aad: &aad,
+                },
+            )
+            .unwrap();
+        let mut raw = nonce.to_vec();
+        raw.extend_from_slice(&sealed);
+        entry.password = Some(base64::engine::general_purpose::STANDARD.encode(raw));
+        assert_eq!(
+            open_party_password_versioned(&key, &entry),
+            Some(("old-one".to_string(), true)),
+            "a 1.18.0 entry opens, and says it wants resealing"
+        );
+
+        // A v2 blob is not opened with the history key itself.
+        let v2 = seal_party_password(&key, &entry.address, &entry.fingerprint, "x").unwrap();
+        entry.password = Some(v2.trim_start_matches("v2:").to_string());
+        assert_eq!(open_party_password(&key, &entry), None);
+    }
 
     fn party(address: &str, username: &str, fingerprint: &str) -> SavedParty {
         SavedParty {

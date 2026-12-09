@@ -213,6 +213,12 @@ describe("ChatPane composer", () => {
     expect(onSendQueued).toHaveBeenCalledWith(m);
   });
 
+  it("marks a name the peer chose for itself", () => {
+    render(<ChatPane {...base} contact={contactFixture({ name: "Maman", nameFromPeer: true })} />);
+    expect(screen.getByText("Name chosen by them")).toBeTruthy();
+    expect(rowStatusLabel(convFixture({ nameFromPeer: true }))).toContain("name chosen by them");
+  });
+
   it("says when only this side has accepted the safety code, and still lets you write", () => {
     render(<ChatPane {...base} contact={contactFixture({ awaitingPeer: true, messages: [] })} />);
     expect(screen.getByRole("status").textContent).toMatch(/Waiting for .+ to check your safety code/);

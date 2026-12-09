@@ -234,8 +234,8 @@ pub(crate) enum Dialog {
 
 mod commands;
 use p2pem_classic::app::saved_parties::{
-    load_saved_parties, open_party_password, seal_party_password, set_saved_party_password,
-    upsert_saved_party, SavedParty,
+    load_saved_parties, open_party_password_versioned, seal_party_password,
+    set_saved_party_password, upsert_saved_party, SavedParty,
 };
 
 // Not on Windows — see the dev-dependencies note in Cargo.toml.
@@ -405,7 +405,16 @@ pub fn run() {
                 let manager = bridge.manager.clone();
                 let path = bridge.history_path.clone();
                 let sig = bridge.saved_sig.clone();
-                tauri::async_runtime::block_on(persist_history(&manager, &path, &sig));
+                tauri::async_runtime::block_on(async {
+                    persist_history(&manager, &path, &sig).await;
+                    // Each peer sees that we left, not a lost connection. The
+                    // sessions write their `Bye` on the runtime's own threads;
+                    // a moment is enough for one frame each.
+                    let said = manager.lock().await.say_goodbye_to_all();
+                    if said > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    }
+                });
             }
         })
         .run(tauri::generate_context!())
@@ -977,7 +986,20 @@ impl PollContext {
             if open {
                 continue;
             }
-            let password = open_party_password(&key, &entry);
+            let password = match open_party_password_versioned(&key, &entry) {
+                // Sealed the 1.18.0 way, directly under the history key: seal
+                // it again under the derived key, asking nothing of the user.
+                Some((password, true)) => {
+                    let resealed =
+                        seal_party_password(&key, &entry.address, &entry.fingerprint, &password);
+                    if resealed.is_some() {
+                        set_saved_party_password(&self.parties_path, &entry.address, resealed);
+                    }
+                    Some(password)
+                }
+                Some((password, false)) => Some(password),
+                None => None,
+            };
             p.add_saved(
                 &entry.address,
                 &entry.username,

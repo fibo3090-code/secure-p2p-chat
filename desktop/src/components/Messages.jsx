@@ -180,6 +180,7 @@ export function rowStatusLabel(c) {
   else if (c.state === "connected") bits.push(tr("connected"));
   else if (c.state === "connecting") bits.push(tr("connecting"));
   else bits.push(tr("offline"));
+  if (c.nameFromPeer) bits.push(tr("name chosen by them"));
   if (c.trust === "verified" && c.state !== "hosting") bits.push(tr("verified"));
   if (c.trust === "unverified" && c.state !== "hosting") bits.push(tr("not verified"));
   return bits.join(", ");
@@ -197,7 +198,7 @@ function convRowsEqual(a, b) {
     x.id === y.id && x.name === y.name && x.last === y.last && x.lastT === y.lastT &&
     x.typing === y.typing && x.kind === y.kind && x.transport === y.transport &&
     x.state === y.state && x.trust === y.trust && x.unread === y.unread &&
-    x.lastFromMe === y.lastFromMe
+    x.lastFromMe === y.lastFromMe && x.nameFromPeer === y.nameFromPeer
   );
 }
 
@@ -220,7 +221,8 @@ const ConvRow = memo(function ConvRow({ c, active, onSelect, paused, tabStop = t
         party={c.trust === "party"} icon={hosting ? "radio" : undefined} />
       <div className="conv-main">
         <div className="conv-line1">
-          <span className="conv-name">{c.name}</span>
+          <span className={cx("conv-name", c.nameFromPeer && "is-claimed")}
+            title={c.nameFromPeer ? tr("They chose this name themselves. Only the safety code shows who they are.") : undefined}>{c.name}</span>
           {/* aria-hidden: every marker here is repeated in the row's aria-label
               above, in words. Leaving them exposed makes a reader announce a
               bare glyph after the name. */}
@@ -855,6 +857,15 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
                 : <span className={"chat-state state-txt-" + contact.state}>{STATE_LABEL[contact.state] ? t(STATE_LABEL[contact.state]) : null}</span>}
               {!hosting && (
                 <>
+                  {contact.nameFromPeer && (
+                    <>
+                      <span className="chat-dot" aria-hidden="true">·</span>
+                      <span className="chat-claimed"
+                        title={t("They chose this name themselves. Only the safety code shows who they are.")}>
+                        {t("Name chosen by them")}
+                      </span>
+                    </>
+                  )}
                   {contact.transport && contact.transport !== "direct" && (
                     <>
                       <span className="chat-dot" aria-hidden="true">·</span>

@@ -4261,3 +4261,126 @@ fn a_failed_resume_keeps_the_port_for_the_next_unlock() {
     mgr.resume_listening_failed(port);
     assert_eq!(mgr.resume_listening_port(), Some(23456));
 }
+
+/// A verified session that ends without the peer's `Bye` is reported as a
+/// lost connection; one that ends after it, as the peer leaving.
+#[test]
+fn a_session_without_bye_is_lost_and_one_with_bye_is_left() {
+    let (mut mgr, chat) = manager_with_chat("Maya");
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    mgr.toasts.clear();
+    mgr.handle_session_event(chat, SessionEvent::Disconnected);
+    assert!(
+        mgr.toasts
+            .iter()
+            .any(|t| t.message == "Connection to Maya lost"),
+        "{:?}",
+        mgr.toasts.iter().map(|t| &t.message).collect::<Vec<_>>()
+    );
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    mgr.toasts.clear();
+    mgr.handle_session_event(
+        chat,
+        SessionEvent::MessageReceived(ProtocolMessage::Bye { seq: 2 }),
+    );
+    mgr.handle_session_event(chat, SessionEvent::Disconnected);
+    assert!(mgr.toasts.iter().any(|t| t.message == "Maya disconnected"));
+}
+
+/// Hanging up, or quitting, says goodbye on the wire.
+#[tokio::test]
+async fn hanging_up_and_quitting_send_bye() {
+    let (mut mgr, chat) = manager_with_chat("Maya");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    while rx.try_recv().is_ok() {}
+    assert!(mgr.disconnect_chat(chat));
+    assert!(matches!(rx.try_recv(), Ok(ProtocolMessage::Bye { .. })));
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    while rx.try_recv().is_ok() {}
+    assert_eq!(mgr.say_goodbye_to_all(), 1);
+    assert!(matches!(rx.try_recv(), Ok(ProtocolMessage::Bye { .. })));
+}
+
+/// A key taken on by the auto-trust setting is pinned but not verified: a
+/// contact saved from that conversation starts Unverified. One whose code
+/// the user compared starts Verified.
+#[test]
+fn a_contact_saved_from_an_auto_trusted_key_is_not_verified() {
+    let mut mgr = ChatManager::new(Config {
+        auto_trust_on_first_use: true,
+        ..Config::default()
+    });
+    let chat_id = Uuid::new_v4();
+    mgr.create_local_chat_for_test(chat_id, "Sam".into());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_fingerprint_confirm_sender_for_test(chat_id, tx);
+    let fp = "ab".repeat(32);
+    mgr.handle_tofu_verification(chat_id, &fp, "Sam", "");
+    assert!(mgr.get_chat(chat_id).unwrap().key_unconfirmed);
+    let contact = mgr.save_chat_as_contact(chat_id).unwrap();
+    assert_eq!(
+        mgr.get_contact(contact).unwrap().trust_state,
+        TrustState::Unverified
+    );
+
+    let mut mgr = ChatManager::new(Config::default());
+    mgr.create_local_chat_for_test(chat_id, "Sam".into());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_fingerprint_confirm_sender_for_test(chat_id, tx);
+    mgr.handle_tofu_verification(chat_id, &fp, "Sam", "");
+    mgr.confirm_fingerprint(chat_id, true).unwrap();
+    assert!(!mgr.get_chat(chat_id).unwrap().key_unconfirmed);
+    let contact = mgr.save_chat_as_contact(chat_id).unwrap();
+    assert_eq!(
+        mgr.get_contact(contact).unwrap().trust_state,
+        TrustState::Verified
+    );
+}
+
+/// A title that is only the name the peer announced is marked as such; a
+/// rename or a saved contact takes the mark away.
+#[test]
+fn a_title_the_peer_chose_is_marked_until_the_user_stands_behind_it() {
+    let (mut mgr, chat) = manager_with_chat("10.0.0.7:12345");
+    mgr.get_chat_mut(chat).unwrap().peer_fingerprint = Some(PEER_KEY.into());
+    assert!(!mgr.title_is_peer_chosen(chat));
+    mgr.handle_session_event(
+        chat,
+        SessionEvent::MessageReceived(ProtocolMessage::Profile {
+            name: "Maman".into(),
+            seq: 1,
+        }),
+    );
+    assert_eq!(mgr.get_chat(chat).unwrap().title, "Maman");
+    assert!(mgr.title_is_peer_chosen(chat));
+    mgr.save_chat_as_contact(chat).unwrap();
+    assert!(
+        !mgr.title_is_peer_chosen(chat),
+        "a saved contact vouches for it"
+    );
+}
+
+/// History written before `key_unconfirmed` existed loads with it off.
+#[test]
+fn a_chat_from_older_history_loads_without_key_unconfirmed() {
+    let mut value = serde_json::to_value(Chat::new(
+        Uuid::new_v4(),
+        "Old",
+        ChatKind::Dm,
+        Transport::Direct,
+    ))
+    .unwrap();
+    value.as_object_mut().unwrap().remove("key_unconfirmed");
+    let chat: Chat = serde_json::from_value(value).unwrap();
+    assert!(!chat.key_unconfirmed);
+}

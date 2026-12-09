@@ -37,6 +37,7 @@ describe("localizeBackend", () => {
   it("translates the sentences a user meets", () => {
     setLanguage("fr");
     expect(localizeBackend("Maya disconnected")).toBe("Connexion avec Maya terminée");
+    expect(localizeBackend("Connection to Maya lost")).toBe("Connexion avec Maya perdue");
     expect(localizeBackend("Maya disconnected — 2 messages did not get through and will be sent again when you reconnect"))
       .toBe("Connexion avec Maya terminée — 2 messages ne sont pas arrivés ; ils repartiront à la reconnexion");
     // The specific sentence first: "Blocked …" used to swallow it.

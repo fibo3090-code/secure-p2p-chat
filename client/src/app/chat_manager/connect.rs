@@ -38,6 +38,7 @@ impl ChatManager {
             if let Some(chat) = self.chats.get_mut(&target_chat_id) {
                 tracing::debug!("Storing verified fingerprint for chat {}", target_chat_id);
                 chat.peer_fingerprint = Some(fp.clone());
+                chat.key_unconfirmed = false;
             }
             // The user was told this is not the key in the contact's invite,
             // compared the safety code, and accepted it anyway. The contact

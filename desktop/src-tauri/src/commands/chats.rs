@@ -36,6 +36,9 @@ pub(crate) struct ConvSummary {
     contact: bool,
     /// That contact is blocked.
     blocked: bool,
+    /// The title is the name the peer announced for itself — no contact and
+    /// no rename of the user's stands behind it — so the UI marks it as such.
+    name_from_peer: bool,
 }
 
 fn kind_str(k: messenger_core::types::ChatKind) -> &'static str {
@@ -90,6 +93,7 @@ pub(crate) async fn list_conversations(
                 blocked: mgr
                     .contact_for_chat(id)
                     .is_some_and(|c| c.trust_state == messenger_core::types::TrustState::Blocked),
+                name_from_peer: mgr.title_is_peer_chosen(id),
             });
         }
     }

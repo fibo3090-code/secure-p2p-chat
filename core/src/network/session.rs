@@ -1486,6 +1486,13 @@ where
             }
             // Keep-alive only; not surfaced to the app.
             ProtocolMessage::Ping { .. } => tracing::trace!("Keep-alive ping received"),
+            // The peer is leaving on purpose: tell the app (so the end reads as
+            // their choice, not a lost connection) and stop reading.
+            msg @ ProtocolMessage::Bye { .. } => {
+                tracing::info!("Peer ended the session");
+                let _ = self.to_app_tx.send(SessionEvent::MessageReceived(msg));
+                return Ok(Received::Stop);
+            }
             msg => {
                 self.messages_since_rekey += 1;
                 self.to_app_tx
@@ -1648,6 +1655,13 @@ where
                 let err_msg = format!("Receive idle timeout ({}s)", recv_idle_timeout.as_secs());
                 tracing::warn!("{}", err_msg);
                 let _ = to_app_tx.send(SessionEvent::Error(err_msg));
+                break;
+            }
+            // Our side is leaving: the farewell is the last frame written.
+            LoopEvent::Send(msg @ ProtocolMessage::Bye { .. }) => {
+                if let Err(e) = transport.send(msg).await {
+                    tracing::info!("Could not say goodbye: {e}");
+                }
                 break;
             }
             LoopEvent::Send(msg) => {

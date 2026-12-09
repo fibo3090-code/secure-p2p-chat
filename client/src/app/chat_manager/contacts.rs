@@ -308,12 +308,27 @@ impl ChatManager {
             .map(|c| c.name.clone())
     }
 
+    /// The conversation is titled with the name its peer announced for
+    /// itself (`Profile`), with nothing of the user's behind it: no rename,
+    /// and no saved contact for the person. Anyone can announce any name, so
+    /// a shell marks such a title rather than presenting it like a name the
+    /// user chose.
+    pub fn title_is_peer_chosen(&self, chat_id: Uuid) -> bool {
+        self.chats.get(&chat_id).is_some_and(|c| {
+            !c.title_is_custom
+                && c.peer_name.as_deref() == Some(c.title.as_str())
+                && self.contact_for_chat(chat_id).is_none()
+        })
+    }
+
     /// Save the person behind a conversation as a contact (or return the
     /// contact that already holds their key), linked to that conversation.
     ///
-    /// Only for a conversation whose key the user accepted: that acceptance is
-    /// the verification, so the contact starts `Verified` — unlike an invite
-    /// link, which proves nothing. The address is the one the conversation was
+    /// Only for a conversation whose key was accepted. When the user compared
+    /// its safety code that is the verification, so the contact starts
+    /// `Verified` — unlike an invite link, which proves nothing; a key taken
+    /// on by the auto-trust setting (`Chat::key_unconfirmed`) starts it
+    /// `Unverified`. The address is the one the conversation was
     /// dialled at, if any; a peer who called in leaves none.
     pub fn save_chat_as_contact(&mut self, chat_id: Uuid) -> Result<Uuid> {
         let chat = self
@@ -324,6 +339,7 @@ impl ChatManager {
             anyhow::anyhow!("Verify this person first: their key has not been accepted yet.")
         })?;
         let (title, address) = (chat.title.clone(), chat.dial_address.clone());
+        let compared = !chat.key_unconfirmed;
         if let Some(existing) = self
             .contacts
             .values()
@@ -335,7 +351,11 @@ impl ChatManager {
         }
         let id = self.add_contact(title, address, Some(fingerprint.clone()), None);
         self.associate_contact_with_chat(id, chat_id);
-        self.promote_contact_verified(chat_id, &fingerprint);
+        // Only a key whose code the user compared verifies the contact; one
+        // taken on by the auto-trust setting leaves it `Unverified`.
+        if compared {
+            self.promote_contact_verified(chat_id, &fingerprint);
+        }
         Ok(id)
     }
 

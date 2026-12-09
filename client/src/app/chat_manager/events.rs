@@ -220,12 +220,18 @@ impl ChatManager {
                 || self.fingerprint_known_trusted(fingerprint, chat_id) =>
             {
                 tracing::info!(%chat_id, "Fingerprint trusted without a prompt");
+                // Verified elsewhere is verification; the auto-trust setting
+                // alone is not — nobody compared a code.
+                let vouched = self.fingerprint_known_trusted(fingerprint, chat_id);
                 if let Some(chat) = self.chats.get_mut(&chat_id) {
                     chat.peer_fingerprint = Some(fingerprint.to_string());
+                    chat.key_unconfirmed = !vouched;
                 }
                 self.title_conversation_by_contact(chat_id, fingerprint);
                 self.answer_fingerprint_check(session_id, true);
-                self.promote_contact_verified(chat_id, fingerprint);
+                if vouched {
+                    self.promote_contact_verified(chat_id, fingerprint);
+                }
             }
             // First use: the user compares the safety code out of band. Keyed by
             // session id (the answer goes to that task) and queued.
@@ -426,6 +432,10 @@ impl ChatManager {
                 self.flush_queued_messages(chat_id);
             }
 
+            SessionEvent::MessageReceived(ProtocolMessage::Bye { .. }) => {
+                // Their session ends next (`Disconnected`), as their choice.
+                self.said_goodbye.insert(chat_id);
+            }
             SessionEvent::MessageReceived(frame) => {
                 self.heard_from.insert(chat_id);
                 self.handle_peer_frame(chat_id, frame)
@@ -492,6 +502,12 @@ impl ChatManager {
                     .get(&chat_id)
                     .is_some_and(|c| c.is_host_placeholder);
                 let quiet = self.quiet_sessions.remove(&chat_id);
+                // A verified session that ended without the peer's `Bye`: a
+                // dropped network, a reset, a truncated frame, or a peer
+                // older than `Bye`. Not "they left" — that, only the peer
+                // can say, inside the encrypted session.
+                let said_goodbye = self.said_goodbye.remove(&chat_id);
+                let lost = self.ready_sessions.contains(&chat_id) && !said_goodbye;
                 // What left this device without a receipt may never have
                 // arrived — a peer that was still deciding whether to trust
                 // us drops it, and so does a dying socket. Put those texts back
@@ -510,6 +526,7 @@ impl ChatManager {
                     // message that still read "sent".
                     let toast = match (requeued, name.is_empty()) {
                         (0, true) => "Connection lost".to_string(),
+                        (0, false) if lost => format!("Connection to {} lost", name),
                         (0, false) => format!("{} disconnected", name),
                         (1, _) => format!(
                             "{} disconnected — 1 message did not get through and will be sent again when you reconnect",

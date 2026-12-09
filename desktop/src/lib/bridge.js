@@ -697,6 +697,8 @@ export function summaryToConv(s) {
     // The `host:port` the user dialled to start it, for Reconnect.
     dialAddress: s.dial_address || null,
     isContact: !!s.contact, blocked: !!s.blocked,
+    // The title is the name they announced themselves: marked, not trusted.
+    nameFromPeer: !!s.name_from_peer,
   };
 }
 
@@ -718,7 +720,7 @@ export function connState(connected, ready, placeholder) {
   return ready === false ? "connecting" : "connected";
 }
 
-export function chatToContact(chat, connected, ready, awaitingPeer) {
+export function chatToContact(chat, connected, ready, awaitingPeer, nameFromPeer) {
   if (!chat) return null;
   const transport = normalizeTransport(chat.transport);
   return {
@@ -731,6 +733,7 @@ export function chatToContact(chat, connected, ready, awaitingPeer) {
     placeholder: chat.is_host_placeholder,
     // Ready here, but they may still be checking our safety code.
     awaitingPeer: !!awaitingPeer && !chat.is_host_placeholder,
+    nameFromPeer: !!nameFromPeer,
     kind: normalizeKind(chat.kind),
     transport,
     relay: transport === "relay" || transport === "server",
