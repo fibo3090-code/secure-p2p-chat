@@ -22,6 +22,8 @@ pub(crate) struct ConvSummary {
     transport: &'static str,
     /// The peer's fingerprint is confirmed (TOFU-verified).
     verified: bool,
+    /// The key was accepted by the auto-trust setting; nobody compared codes.
+    key_unconfirmed: bool,
     messages: usize,
     /// Unseen peer messages, from the read mark persisted in the history, so
     /// anything that arrived while the app was closed is still badged.
@@ -85,6 +87,7 @@ pub(crate) async fn list_conversations(
                 kind: kind_str(chat.kind),
                 transport: transport_str(chat.transport),
                 verified: chat.peer_fingerprint.is_some(),
+                key_unconfirmed: chat.key_unconfirmed,
                 messages: chat.messages.len(),
                 unread: chat.unread_count(),
                 dial_address: chat.dial_address.clone(),

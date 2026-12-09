@@ -181,7 +181,7 @@ export function rowStatusLabel(c) {
   else if (c.state === "connecting") bits.push(tr("connecting"));
   else bits.push(tr("offline"));
   if (c.nameFromPeer) bits.push(tr("name chosen by them"));
-  if (c.trust === "verified" && c.state !== "hosting") bits.push(tr("verified"));
+  if (c.trust === "verified" && c.state !== "hosting") bits.push(c.codeUnchecked ? tr("safety code not compared") : tr("verified"));
   if (c.trust === "unverified" && c.state !== "hosting") bits.push(tr("not verified"));
   return bits.join(", ");
 }
@@ -746,6 +746,9 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
   // whose every connection is refused.
   const blocked = !!contact && !!contact.blocked;
   const canQueue = !!contact && !blocked && !online && !hosting && contact.state !== "connecting" && contact.trust === "verified";
+  // Verified means someone compared codes; a key the auto-trust setting
+  // accepted is pinned but unchecked, and says so.
+  const codeChecked = !!contact && contact.trust === "verified" && !contact.codeUnchecked;
   const writable = online || canQueue;
   const canRedial = !!(reconnectContact && reconnectContact.reachable && reconnectContact.trust !== "blocked");
   const [redial, setRedial] = useState({ busy: false, failed: "" });
@@ -873,11 +876,13 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
                     </>
                   )}
                   <span className="chat-dot" aria-hidden="true">·</span>
-                  <button className={cx("chat-trust", contact.trust === "verified" ? "is-ok" : "is-pending")}
+                  <button className={cx("chat-trust", codeChecked ? "is-ok" : "is-pending")}
                     onClick={() => onVerify && onVerify(contact)}
-                    title={contact.trust === "verified" ? t("Show fingerprints") : t("How to verify this contact")}>
-                    <Icon name={contact.trust === "verified" ? "shieldCheck" : "shieldAlert"} size={13} />
-                    {contact.trust === "verified" ? t("Verified") : t("Not verified")}
+                    title={codeChecked ? t("Show fingerprints")
+                      : contact.trust === "verified" ? t("Accepted automatically: compare safety codes to be sure it is them")
+                      : t("How to verify this contact")}>
+                    <Icon name={codeChecked ? "shieldCheck" : "shieldAlert"} size={13} />
+                    {codeChecked ? t("Verified") : contact.trust === "verified" ? t("Not compared") : t("Not verified")}
                   </button>
                 </>
               )}
@@ -898,15 +903,17 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
             // Said once, quietly, where the conversation starts: what protects
             // it and whether it has been checked. Nothing else in the thread
             // ever told the user their messages were encrypted.
-            <button className={cx("e2e-note", contact.trust === "verified" ? "is-ok" : "is-warn")}
+            <button className={cx("e2e-note", codeChecked ? "is-ok" : "is-warn")}
               onClick={() => onVerify && onVerify(contact)}>
               <Icon name="lock" size={13} />
               <span>
                 {contact.transport === "relay"
                   ? t("End-to-end encrypted — the relay can't read messages, but sees both IP addresses.")
                   : t("End-to-end encrypted.")}{" "}
-                {contact.trust === "verified"
+                {codeChecked
                   ? <span className="e2e-ok">{t("Safety code verified.")}</span>
+                  : contact.trust === "verified"
+                    ? <span className="e2e-action">{t("Key accepted automatically. Safety code not compared.")}</span>
                   : online
                     ? <span className="e2e-action">{t("Compare safety codes.")}</span>
                     : <span className="e2e-later">{t("You'll verify on the next connection.")}</span>}

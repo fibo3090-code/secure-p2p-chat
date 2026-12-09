@@ -4347,6 +4347,36 @@ fn a_contact_saved_from_an_auto_trusted_key_is_not_verified() {
     );
 }
 
+/// A key the auto-trust setting pinned in one conversation vouches for
+/// nothing in another: the second stays unconfirmed, so saving it cannot
+/// make a Verified contact out of a code nobody compared.
+#[test]
+fn an_auto_trusted_key_does_not_vouch_for_another_conversation() {
+    let mut mgr = ChatManager::new(Config {
+        auto_trust_on_first_use: true,
+        ..Config::default()
+    });
+    let fp = "cd".repeat(32);
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    for id in [first, second] {
+        mgr.create_local_chat_for_test(id, "Sam".into());
+        let (tx, _rx) = mpsc::unbounded_channel();
+        mgr.add_fingerprint_confirm_sender_for_test(id, tx);
+        mgr.handle_tofu_verification(id, &fp, "Sam", "");
+    }
+    assert!(mgr.get_chat(first).unwrap().key_unconfirmed);
+    assert!(
+        mgr.get_chat(second).unwrap().key_unconfirmed,
+        "the first conversation's unchecked key is not verification"
+    );
+    let contact = mgr.save_chat_as_contact(second).unwrap();
+    assert_eq!(
+        mgr.get_contact(contact).unwrap().trust_state,
+        TrustState::Unverified
+    );
+}
+
 /// A title that is only the name the peer announced is marked as such; a
 /// rename or a saved contact takes the mark away.
 #[test]

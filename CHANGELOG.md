@@ -23,8 +23,10 @@ predate tagged releases.
 
 ### Changed
 
-- A contact saved from a conversation whose key was accepted automatically,
-  without anyone comparing the safety code, now starts **Unverified**.
+- A key accepted automatically (the auto-trust setting), without anyone
+  comparing the safety code, no longer shows as **Verified**: the conversation
+  says "Not compared", a contact saved from it starts **Unverified**, and it
+  no longer vouches for the same key in another conversation.
 
 ### Security
 

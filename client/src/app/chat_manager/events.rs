@@ -323,7 +323,13 @@ impl ChatManager {
     fn fingerprint_known_trusted(&self, fingerprint: &str, chat_id: Uuid) -> bool {
         self.chats
             .iter()
-            .any(|(id, c)| *id != chat_id && c.peer_fingerprint.as_deref() == Some(fingerprint))
+            // A key pinned by the auto-trust setting was never compared, so
+            // it vouches for nothing.
+            .any(|(id, c)| {
+                *id != chat_id
+                    && !c.key_unconfirmed
+                    && c.peer_fingerprint.as_deref() == Some(fingerprint)
+            })
             || self.contacts.values().any(|c| {
                 c.fingerprint.as_deref() == Some(fingerprint)
                     && matches!(c.trust_state, TrustState::Verified | TrustState::Trusted)
