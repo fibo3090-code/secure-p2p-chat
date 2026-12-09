@@ -269,13 +269,18 @@ mod tests {
         use base64::Engine as _;
         use chacha20poly1305::aead::{Aead, AeadCore, KeyInit, OsRng, Payload};
         use chacha20poly1305::ChaCha20Poly1305;
-        let key = [7u8; 32];
+        // Random, not a literal: a hard-coded key in a unit test is what
+        // CodeQL's hard-coded-credential query reports, and this module is not
+        // under a `tests/` path the scanner skips.
+        let key: [u8; 32] = ChaCha20Poly1305::generate_key(&mut OsRng).into();
+        let secret = format!("pw-{}", uuid::Uuid::new_v4());
+        let old_secret = format!("old-{}", uuid::Uuid::new_v4());
         let mut entry = party("club.example:12346", "alice", "PIN");
-        entry.password = seal_party_password(&key, &entry.address, &entry.fingerprint, "s3cret");
+        entry.password = seal_party_password(&key, &entry.address, &entry.fingerprint, &secret);
         assert!(entry.password.as_deref().unwrap().starts_with("v2:"));
         assert_eq!(
             open_party_password_versioned(&key, &entry),
-            Some(("s3cret".to_string(), false))
+            Some((secret.clone(), false))
         );
 
         // Sealed the 1.18.0 way: directly under the history key, no prefix.
@@ -285,7 +290,7 @@ mod tests {
             .encrypt(
                 &nonce,
                 Payload {
-                    msg: b"old-one",
+                    msg: old_secret.as_bytes(),
                     aad: &aad,
                 },
             )
@@ -295,12 +300,12 @@ mod tests {
         entry.password = Some(base64::engine::general_purpose::STANDARD.encode(raw));
         assert_eq!(
             open_party_password_versioned(&key, &entry),
-            Some(("old-one".to_string(), true)),
+            Some((old_secret.clone(), true)),
             "a 1.18.0 entry opens, and says it wants resealing"
         );
 
         // A v2 blob is not opened with the history key itself.
-        let v2 = seal_party_password(&key, &entry.address, &entry.fingerprint, "x").unwrap();
+        let v2 = seal_party_password(&key, &entry.address, &entry.fingerprint, &secret).unwrap();
         entry.password = Some(v2.trim_start_matches("v2:").to_string());
         assert_eq!(open_party_password(&key, &entry), None);
     }
