@@ -611,3 +611,27 @@ async fn silent_connections_do_not_lock_a_real_peer_out_of_the_host() {
     host.abort();
     client.abort();
 }
+
+/// A peer that leaves on purpose says so inside the session: the other side
+/// receives `Bye` before `Disconnected`, and the sender's loop ends cleanly
+/// right after writing it. A connection that merely drops carries no `Bye`,
+/// which is how the app tells the two apart.
+#[tokio::test]
+async fn a_peer_that_leaves_says_bye_inside_the_session() {
+    let (mut host, mut client) = connect_pair().await;
+    reach_ready(&mut host, &mut client).await;
+
+    client.send(ProtocolMessage::Bye { seq: 0 });
+    assert!(matches!(
+        next_message(&mut host.events, "host").await,
+        ProtocolMessage::Bye { .. }
+    ));
+    wait_until(&mut host.events, "host", |ev| {
+        matches!(ev, SessionEvent::Disconnected)
+    })
+    .await;
+    finished(client.handle, "client")
+        .await
+        .expect("the leaving side ends cleanly");
+    host.handle.abort();
+}

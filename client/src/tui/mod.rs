@@ -254,6 +254,7 @@ where
 
         if app.should_quit {
             app.shutdown_save();
+            say_goodbye(&mut app).await;
             return Ok(());
         }
 
@@ -275,6 +276,7 @@ where
             }
             if app.should_quit {
                 app.shutdown_save();
+                say_goodbye(&mut app).await;
                 return Ok(());
             }
             handled += 1;
@@ -283,6 +285,15 @@ where
             }
             next = events.next_event(Duration::ZERO)?;
         }
+    }
+}
+
+/// Quitting: tell every verified peer we left (a `Bye` frame), so they see
+/// that rather than a lost connection, and give the sessions a moment to
+/// write it.
+async fn say_goodbye(app: &mut TuiApp) {
+    if app.chat_manager.say_goodbye_to_all() > 0 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }
 

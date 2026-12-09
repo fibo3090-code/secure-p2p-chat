@@ -22,6 +22,8 @@ pub(crate) struct ConvSummary {
     transport: &'static str,
     /// The peer's fingerprint is confirmed (TOFU-verified).
     verified: bool,
+    /// The key was accepted by the auto-trust setting; nobody compared codes.
+    key_unconfirmed: bool,
     messages: usize,
     /// Unseen peer messages, from the read mark persisted in the history, so
     /// anything that arrived while the app was closed is still badged.
@@ -36,6 +38,9 @@ pub(crate) struct ConvSummary {
     contact: bool,
     /// That contact is blocked.
     blocked: bool,
+    /// The title is the name the peer announced for itself — no contact and
+    /// no rename of the user's stands behind it — so the UI marks it as such.
+    name_from_peer: bool,
 }
 
 fn kind_str(k: messenger_core::types::ChatKind) -> &'static str {
@@ -82,6 +87,7 @@ pub(crate) async fn list_conversations(
                 kind: kind_str(chat.kind),
                 transport: transport_str(chat.transport),
                 verified: chat.peer_fingerprint.is_some(),
+                key_unconfirmed: chat.key_unconfirmed,
                 messages: chat.messages.len(),
                 unread: chat.unread_count(),
                 dial_address: chat.dial_address.clone(),
@@ -90,6 +96,7 @@ pub(crate) async fn list_conversations(
                 blocked: mgr
                     .contact_for_chat(id)
                     .is_some_and(|c| c.trust_state == messenger_core::types::TrustState::Blocked),
+                name_from_peer: mgr.title_is_peer_chosen(id),
             });
         }
     }

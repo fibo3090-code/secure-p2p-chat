@@ -262,7 +262,7 @@ function AppShell() {
             // now would put A on screen with B as the recipient.
             if (activeIdRef.current !== cur) return;
             const row = list.find((c) => c.id === cur);
-            setActive(chatToContact(chat, row?.connected, row?.ready, row?.awaiting_peer));
+            setActive(chatToContact(chat, row?.connected, row?.ready, row?.awaiting_peer, row?.name_from_peer));
           }).catch(() => {});
         }
         return cur;
@@ -388,7 +388,7 @@ function AppShell() {
       // A slower response for an earlier click must not replace a later one.
       if (activeIdRef.current !== id) return;
       const row = convs.find((c) => c.id === id);
-      setActive(chatToContact(chat, row?.connected, row?.ready, row?.awaiting_peer));
+      setActive(chatToContact(chat, row?.connected, row?.ready, row?.awaiting_peer, row?.name_from_peer));
     } catch { /* ignore */ }
   }
 

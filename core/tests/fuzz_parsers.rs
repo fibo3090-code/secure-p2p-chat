@@ -64,6 +64,7 @@ fn valid_frames() -> Vec<ProtocolMessage> {
             name: "Zoë".to_string(),
             seq: 13,
         },
+        ProtocolMessage::Bye { seq: 14 },
     ]
 }
 

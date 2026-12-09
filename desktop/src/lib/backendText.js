@@ -59,6 +59,7 @@ const MESSAGES = [
   [/^Connection lost$/, N_("Connection lost"), []],
   [/^(.+) disconnected — 1 message did not get through and will be sent again when you reconnect$/, N_("{name} disconnected — 1 message did not get through and will be sent again when you reconnect"), ["name"]],
   [/^(.+) disconnected — (\d+) messages did not get through and will be sent again when you reconnect$/, N_("{name} disconnected — {n} messages did not get through and will be sent again when you reconnect"), ["name", "n"]],
+  [/^Connection to (.+) lost$/, N_("Connection to {name} lost"), ["name"]],
   [/^(.+) disconnected$/, N_("{name} disconnected"), ["name"]],
   [/^Wrong password\.?$/, N_("Wrong password."), []],
   [/^Wrong password — nothing was deleted$/, N_("Wrong password — nothing was deleted"), []],

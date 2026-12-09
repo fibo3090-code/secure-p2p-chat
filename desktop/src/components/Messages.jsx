@@ -180,7 +180,8 @@ export function rowStatusLabel(c) {
   else if (c.state === "connected") bits.push(tr("connected"));
   else if (c.state === "connecting") bits.push(tr("connecting"));
   else bits.push(tr("offline"));
-  if (c.trust === "verified" && c.state !== "hosting") bits.push(tr("verified"));
+  if (c.nameFromPeer) bits.push(tr("name chosen by them"));
+  if (c.trust === "verified" && c.state !== "hosting") bits.push(c.codeUnchecked ? tr("safety code not compared") : tr("verified"));
   if (c.trust === "unverified" && c.state !== "hosting") bits.push(tr("not verified"));
   return bits.join(", ");
 }
@@ -197,7 +198,7 @@ function convRowsEqual(a, b) {
     x.id === y.id && x.name === y.name && x.last === y.last && x.lastT === y.lastT &&
     x.typing === y.typing && x.kind === y.kind && x.transport === y.transport &&
     x.state === y.state && x.trust === y.trust && x.unread === y.unread &&
-    x.lastFromMe === y.lastFromMe
+    x.lastFromMe === y.lastFromMe && x.nameFromPeer === y.nameFromPeer
   );
 }
 
@@ -220,7 +221,8 @@ const ConvRow = memo(function ConvRow({ c, active, onSelect, paused, tabStop = t
         party={c.trust === "party"} icon={hosting ? "radio" : undefined} />
       <div className="conv-main">
         <div className="conv-line1">
-          <span className="conv-name">{c.name}</span>
+          <span className={cx("conv-name", c.nameFromPeer && "is-claimed")}
+            title={c.nameFromPeer ? tr("They chose this name themselves. Only the safety code shows who they are.") : undefined}>{c.name}</span>
           {/* aria-hidden: every marker here is repeated in the row's aria-label
               above, in words. Leaving them exposed makes a reader announce a
               bare glyph after the name. */}
@@ -744,6 +746,9 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
   // whose every connection is refused.
   const blocked = !!contact && !!contact.blocked;
   const canQueue = !!contact && !blocked && !online && !hosting && contact.state !== "connecting" && contact.trust === "verified";
+  // Verified means someone compared codes; a key the auto-trust setting
+  // accepted is pinned but unchecked, and says so.
+  const codeChecked = !!contact && contact.trust === "verified" && !contact.codeUnchecked;
   const writable = online || canQueue;
   const canRedial = !!(reconnectContact && reconnectContact.reachable && reconnectContact.trust !== "blocked");
   const [redial, setRedial] = useState({ busy: false, failed: "" });
@@ -855,6 +860,15 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
                 : <span className={"chat-state state-txt-" + contact.state}>{STATE_LABEL[contact.state] ? t(STATE_LABEL[contact.state]) : null}</span>}
               {!hosting && (
                 <>
+                  {contact.nameFromPeer && (
+                    <>
+                      <span className="chat-dot" aria-hidden="true">·</span>
+                      <span className="chat-claimed"
+                        title={t("They chose this name themselves. Only the safety code shows who they are.")}>
+                        {t("Name chosen by them")}
+                      </span>
+                    </>
+                  )}
                   {contact.transport && contact.transport !== "direct" && (
                     <>
                       <span className="chat-dot" aria-hidden="true">·</span>
@@ -862,11 +876,13 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
                     </>
                   )}
                   <span className="chat-dot" aria-hidden="true">·</span>
-                  <button className={cx("chat-trust", contact.trust === "verified" ? "is-ok" : "is-pending")}
+                  <button className={cx("chat-trust", codeChecked ? "is-ok" : "is-pending")}
                     onClick={() => onVerify && onVerify(contact)}
-                    title={contact.trust === "verified" ? t("Show fingerprints") : t("How to verify this contact")}>
-                    <Icon name={contact.trust === "verified" ? "shieldCheck" : "shieldAlert"} size={13} />
-                    {contact.trust === "verified" ? t("Verified") : t("Not verified")}
+                    title={codeChecked ? t("Show fingerprints")
+                      : contact.trust === "verified" ? t("Accepted automatically: compare safety codes to be sure it is them")
+                      : t("How to verify this contact")}>
+                    <Icon name={codeChecked ? "shieldCheck" : "shieldAlert"} size={13} />
+                    {codeChecked ? t("Verified") : contact.trust === "verified" ? t("Not compared") : t("Not verified")}
                   </button>
                 </>
               )}
@@ -887,15 +903,17 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
             // Said once, quietly, where the conversation starts: what protects
             // it and whether it has been checked. Nothing else in the thread
             // ever told the user their messages were encrypted.
-            <button className={cx("e2e-note", contact.trust === "verified" ? "is-ok" : "is-warn")}
+            <button className={cx("e2e-note", codeChecked ? "is-ok" : "is-warn")}
               onClick={() => onVerify && onVerify(contact)}>
               <Icon name="lock" size={13} />
               <span>
                 {contact.transport === "relay"
                   ? t("End-to-end encrypted — the relay can't read messages, but sees both IP addresses.")
                   : t("End-to-end encrypted.")}{" "}
-                {contact.trust === "verified"
+                {codeChecked
                   ? <span className="e2e-ok">{t("Safety code verified.")}</span>
+                  : contact.trust === "verified"
+                    ? <span className="e2e-action">{t("Key accepted automatically. Safety code not compared.")}</span>
                   : online
                     ? <span className="e2e-action">{t("Compare safety codes.")}</span>
                     : <span className="e2e-later">{t("You'll verify on the next connection.")}</span>}

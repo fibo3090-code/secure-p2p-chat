@@ -35,6 +35,8 @@ base64 = { workspace = true }
 rsa = { workspace = true }
 rand = { workspace = true }
 chacha20poly1305 = { workspace = true }
+hkdf = { workspace = true }
+sha2 = { workspace = true }
 
 # Logging
 tracing = { workspace = true }

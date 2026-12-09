@@ -694,9 +694,14 @@ export function summaryToConv(s) {
     state: connState(s.connected, s.ready, s.placeholder),
     // Only claim "verified" once the fingerprint was actually confirmed.
     trust: s.verified ? "verified" : "unverified", unread: s.unread ?? 0, placeholder: s.placeholder,
+    // Accepted by the auto-trust setting: the key is pinned, but nobody
+    // compared safety codes, so it must not read as verified.
+    codeUnchecked: !!s.key_unconfirmed,
     // The `host:port` the user dialled to start it, for Reconnect.
     dialAddress: s.dial_address || null,
     isContact: !!s.contact, blocked: !!s.blocked,
+    // The title is the name they announced themselves: marked, not trusted.
+    nameFromPeer: !!s.name_from_peer,
   };
 }
 
@@ -718,7 +723,7 @@ export function connState(connected, ready, placeholder) {
   return ready === false ? "connecting" : "connected";
 }
 
-export function chatToContact(chat, connected, ready, awaitingPeer) {
+export function chatToContact(chat, connected, ready, awaitingPeer, nameFromPeer) {
   if (!chat) return null;
   const transport = normalizeTransport(chat.transport);
   return {
@@ -726,11 +731,13 @@ export function chatToContact(chat, connected, ready, awaitingPeer) {
     state: chat.is_host_placeholder ? (connected ? "connected" : "hosting") : connState(connected, ready, false),
     // A stored peer fingerprint means TOFU verification has completed.
     trust: chat.peer_fingerprint ? "verified" : "unverified",
+    codeUnchecked: !!chat.key_unconfirmed,
     fingerprint: chat.peer_fingerprint || "",
     address: chat.peer_fingerprint ? chat.peer_fingerprint.slice(0, 16) + "…" : "",
     placeholder: chat.is_host_placeholder,
     // Ready here, but they may still be checking our safety code.
     awaitingPeer: !!awaitingPeer && !chat.is_host_placeholder,
+    nameFromPeer: !!nameFromPeer,
     kind: normalizeKind(chat.kind),
     transport,
     relay: transport === "relay" || transport === "server",

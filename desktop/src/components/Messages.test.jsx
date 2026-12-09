@@ -213,6 +213,22 @@ describe("ChatPane composer", () => {
     expect(onSendQueued).toHaveBeenCalledWith(m);
   });
 
+  it("does not call a key the auto-trust setting accepted verified", () => {
+    render(<ChatPane {...base} contact={contactFixture({ codeUnchecked: true })} />);
+    expect(screen.getByText("Not compared")).toBeTruthy();
+    expect(screen.queryByText("Verified")).toBeNull();
+    expect(screen.getByText("Key accepted automatically. Safety code not compared.")).toBeTruthy();
+    const label = rowStatusLabel(convFixture({ trust: "verified", codeUnchecked: true }));
+    expect(label).toContain("safety code not compared");
+    expect(label).not.toMatch(/(^|, )verified/);
+  });
+
+  it("marks a name the peer chose for itself", () => {
+    render(<ChatPane {...base} contact={contactFixture({ name: "Maman", nameFromPeer: true })} />);
+    expect(screen.getByText("Name chosen by them")).toBeTruthy();
+    expect(rowStatusLabel(convFixture({ nameFromPeer: true }))).toContain("name chosen by them");
+  });
+
   it("says when only this side has accepted the safety code, and still lets you write", () => {
     render(<ChatPane {...base} contact={contactFixture({ awaitingPeer: true, messages: [] })} />);
     expect(screen.getByRole("status").textContent).toMatch(/Waiting for .+ to check your safety code/);

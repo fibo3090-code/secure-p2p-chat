@@ -74,6 +74,14 @@ pub enum ProtocolMessage {
     /// never decides trust. Older peers drop the unknown tag (seq gaps are
     /// tolerated), so it needs no version bump.
     Profile { name: String, seq: u64 },
+
+    /// The sender is ending the conversation on purpose (closed it, or quit
+    /// the app). Inside the AEAD and under the sequence numbers like every
+    /// other frame, so only the peer can send it: a connection that ends
+    /// without one — a dropped network, an injected reset, a truncated frame
+    /// — is reported as lost, not as the peer leaving. Older peers drop the
+    /// unknown tag and see the close that follows.
+    Bye { seq: u64 },
 }
 
 impl std::fmt::Debug for ProtocolMessage {
@@ -129,6 +137,7 @@ impl std::fmt::Debug for ProtocolMessage {
                 .finish(),
             Self::FileEnd { seq } => f.debug_struct("FileEnd").field("seq", seq).finish(),
             Self::FileCancel { seq } => f.debug_struct("FileCancel").field("seq", seq).finish(),
+            Self::Bye { seq } => f.debug_struct("Bye").field("seq", seq).finish(),
             Self::Ping { seq } => f.debug_struct("Ping").field("seq", seq).finish(),
             Self::TypingStart { seq } => f.debug_struct("TypingStart").field("seq", seq).finish(),
             Self::TypingStop { seq } => f.debug_struct("TypingStop").field("seq", seq).finish(),
@@ -283,7 +292,8 @@ impl ProtocolMessage {
             | Self::TypingStop { seq }
             | Self::Rekey { seq, .. }
             | Self::Ack { seq, .. }
-            | Self::Profile { seq, .. } => Some(*seq),
+            | Self::Profile { seq, .. }
+            | Self::Bye { seq } => Some(*seq),
             Self::Version { .. }
             | Self::EphemeralKey { .. }
             | Self::SupportedSignatureSchemes { .. } => None,
@@ -305,7 +315,8 @@ impl ProtocolMessage {
             | Self::TypingStop { seq }
             | Self::Rekey { seq, .. }
             | Self::Ack { seq, .. }
-            | Self::Profile { seq, .. } => *seq = new_seq,
+            | Self::Profile { seq, .. }
+            | Self::Bye { seq } => *seq = new_seq,
             Self::Version { .. }
             | Self::EphemeralKey { .. }
             | Self::SupportedSignatureSchemes { .. } => {}
@@ -405,6 +416,10 @@ impl ProtocolMessage {
                 v.push(14u8);
                 v.extend_from_slice(&seq.to_be_bytes());
                 put_len_prefixed(&mut v, name.as_bytes());
+            }
+            Self::Bye { seq } => {
+                v.push(15u8);
+                v.extend_from_slice(&seq.to_be_bytes());
             }
         }
         v
@@ -568,6 +583,7 @@ impl ProtocolMessage {
             }
             5 => Self::FileEnd { seq: r.u64()? },
             12 => Self::FileCancel { seq: r.u64()? },
+            15 => Self::Bye { seq: r.u64()? },
             6 => Self::Ping { seq: r.u64()? },
             7 => Self::TypingStart { seq: r.u64()? },
             8 => Self::TypingStop { seq: r.u64()? },
@@ -677,6 +693,15 @@ mod tests {
             name: "Zoë 🌍".to_string(),
             seq: 9,
         });
+    }
+
+    /// `Bye` is a tag and a sequence number, nothing else.
+    #[test]
+    fn bye_frame_layout() {
+        let bytes = ProtocolMessage::Bye { seq: 5 }.to_plain_bytes();
+        assert_eq!(bytes, [15, 0, 0, 0, 0, 0, 0, 0, 5]);
+        assert_roundtrip(ProtocolMessage::Bye { seq: 5 });
+        assert!(ProtocolMessage::from_plain_bytes(&bytes[..8]).is_none());
     }
 
     /// The wire layout is pinned: an older or newer peer must read the same

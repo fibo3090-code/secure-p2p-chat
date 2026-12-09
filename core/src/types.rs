@@ -49,6 +49,14 @@ pub struct Chat {
     /// the conversation when nothing better does, never decides trust.
     #[serde(default)]
     pub peer_name: Option<String>,
+    /// `peer_fingerprint` was accepted without the user comparing a safety
+    /// code — by the `auto_trust_on_first_use` setting, with nothing else
+    /// vouching for the key. Such a key is pinned (a later change still
+    /// warns), but it is not verification: a contact saved from this
+    /// conversation starts `Unverified`. Cleared once the user accepts a code
+    /// for it. Absent in older history, which predates the distinction.
+    #[serde(default)]
+    pub key_unconfirmed: bool,
 }
 
 impl Chat {
@@ -74,6 +82,7 @@ impl Chat {
             title_is_custom: false,
             dial_address: None,
             peer_name: None,
+            key_unconfirmed: false,
         }
     }
 

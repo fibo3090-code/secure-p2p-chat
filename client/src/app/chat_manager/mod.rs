@@ -35,6 +35,10 @@ pub struct SessionHandle {
 /// is a timer and would otherwise retry a taken port forever).
 pub(crate) const MAX_CONSECUTIVE_REHOST_FAILURES: u32 = 3;
 
+/// How long a session that is saying goodbye gets to write its `Bye` before
+/// it is aborted. One frame on a live connection takes milliseconds.
+pub const GOODBYE_GRACE: Duration = Duration::from_millis(500);
+
 /// Capacity (in chunks) of the bounded outgoing file-data lane.
 pub(crate) const FILE_LANE_CAPACITY: usize = 8;
 
@@ -216,6 +220,9 @@ pub struct ChatManager {
     /// Sessions whose peer key the user accepted at a safety-code prompt (as
     /// opposed to one already trusted), for `awaiting_peer_verification`.
     pub(super) accepted_at_prompt: std::collections::HashSet<Uuid>,
+    /// Sessions whose peer sent `Bye`: their end is the peer leaving, not a
+    /// lost connection. Consumed by `Disconnected`, cleared on teardown.
+    pub(super) said_goodbye: std::collections::HashSet<Uuid>,
     /// Bumped whenever a session starts or ends, so a shell that diffs state
     /// sees a dial that started and failed between two of its polls (the
     /// connected flag was false before and after, and the conversation kept
@@ -840,6 +847,7 @@ impl ChatManager {
         // (stop hosting, block, delete) would otherwise leave it behind.
         self.quiet_sessions.remove(&session_id);
         self.accepted_at_prompt.remove(&session_id);
+        self.said_goodbye.remove(&session_id);
         self.session_epoch = self.session_epoch.wrapping_add(1);
         self.pending_text_sends.remove(&session_id);
         self.pending_file_sends.remove(&session_id);
@@ -858,9 +866,62 @@ impl ChatManager {
         }
         // The user hung up: no "X disconnected" for it.
         self.quiet_sessions.insert(session);
-        self.abort_session_task(session);
+        // Tell the peer it was on purpose. The session writes the `Bye` and
+        // ends on its own; it is cut loose from this manager now, and only
+        // aborted if it has not finished shortly.
+        if self.say_goodbye(session) {
+            self.release_session_task(session);
+        } else {
+            self.abort_session_task(session);
+        }
         self.handle_session_event(session, SessionEvent::Disconnected);
         true
+    }
+
+    /// Queue a `Bye` on a verified session. Returns whether it was queued.
+    fn say_goodbye(&self, session: Uuid) -> bool {
+        self.ready_sessions.contains(&session)
+            && self
+                .sessions
+                .get(&session)
+                .is_some_and(|s| s.from_app_tx.send(ProtocolMessage::Bye { seq: 0 }).is_ok())
+    }
+
+    /// Say goodbye on every verified session, for the app closing: each peer
+    /// sees that we left rather than a lost connection. The sessions end by
+    /// themselves once their `Bye` is written; a shell gives them a moment
+    /// (see [`GOODBYE_GRACE`]) before the process exits.
+    pub fn say_goodbye_to_all(&mut self) -> usize {
+        let sessions: Vec<Uuid> = self.ready_sessions.iter().copied().collect();
+        sessions
+            .into_iter()
+            .filter(|s| {
+                let said = self.say_goodbye(*s);
+                if said {
+                    self.quiet_sessions.insert(*s);
+                }
+                said
+            })
+            .count()
+    }
+
+    /// Detach a session task from the manager so a teardown does not abort it
+    /// mid-goodbye, and abort it after [`GOODBYE_GRACE`] if it is still
+    /// running (a peer that stopped reading). Without a runtime there is no
+    /// timer, so it is aborted at once.
+    fn release_session_task(&mut self, session: Uuid) {
+        let Some(task) = self.session_tasks.remove(&session) else {
+            return;
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(rt) => {
+                rt.spawn(async move {
+                    tokio::time::sleep(GOODBYE_GRACE).await;
+                    task.abort();
+                });
+            }
+            Err(_) => task.abort(),
+        }
     }
 
     /// Remove a listening placeholder chat together with its session.

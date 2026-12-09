@@ -11,6 +11,30 @@ predate tagged releases.
 
 ## [Unreleased]
 
+### Added
+
+- Ending a conversation is now told apart from losing it. Hanging up,
+  **Disconnect** and quitting the app send an authenticated goodbye inside the
+  encrypted session (`Bye`, tag 15), so the other side says "Bob
+  disconnected"; a session that ends without one (a crash, a dropped network,
+  an older version) says "Connection to Bob lost".
+- A name a peer chose for themselves is marked as such ("Name chosen by them")
+  until a saved contact confirms it.
+
+### Changed
+
+- A key accepted automatically (the auto-trust setting), without anyone
+  comparing the safety code, no longer shows as **Verified**: the conversation
+  says "Not compared", a contact saved from it starts **Unverified**, and it
+  no longer vouches for the same key in another conversation.
+
+### Security
+
+- Remembered community passwords are sealed under a key derived for that
+  purpose alone (HKDF-SHA256 from the history key) instead of the history key
+  itself. Existing entries are resealed at the next launch; nothing has to be
+  typed again.
+
 ### Fixed
 
 - A safety-code warning about a changed key now names the conversation it is
