@@ -73,6 +73,7 @@ impl ChatManager {
             }
             // A user-confirmed fingerprint also verifies the matching contact.
             self.promote_contact_verified(target_chat_id, &fp);
+            self.accepted_at_prompt.insert(chat_id);
         }
 
         if !accept {

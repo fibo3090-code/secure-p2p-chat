@@ -4207,8 +4207,9 @@ fn refusing_and_blocking_a_caller_who_already_left_still_blocks() {
     assert!(mgr.pending_fingerprint().is_none());
 }
 
-/// Ready on our side is only half: until the peer shows it accepted us (any
-/// frame, or a receipt for our message), the UI says it is waiting for them.
+/// Ready on our side is only half: after the user accepted the peer's code,
+/// until the peer shows it accepted us (any frame on this session), the UI
+/// says it is waiting for them — whatever older sessions left in the history.
 #[test]
 fn a_ready_session_waits_for_the_peer_until_it_hears_from_them() {
     let mut mgr = ChatManager::new(Config::default());
@@ -4219,6 +4220,11 @@ fn a_ready_session_waits_for_the_peer_until_it_hears_from_them() {
     assert!(!mgr.awaiting_peer_verification(&chat), "not ready yet");
 
     mgr.handle_session_event(chat, SessionEvent::Ready);
+    assert!(
+        !mgr.awaiting_peer_verification(&chat),
+        "a key already trusted here: the peer had ours too"
+    );
+    mgr.accepted_at_prompt.insert(chat);
     assert!(mgr.awaiting_peer_verification(&chat));
 
     mgr.handle_session_event(

@@ -213,6 +213,9 @@ pub struct ChatManager {
     /// `Error`/`Disconnected` that follow are not news, and toasting them said
     /// "you refused their safety code" to a user who had blocked someone.
     pub(super) quiet_sessions: std::collections::HashSet<Uuid>,
+    /// Sessions whose peer key the user accepted at a safety-code prompt (as
+    /// opposed to one already trusted), for `awaiting_peer_verification`.
+    pub(super) accepted_at_prompt: std::collections::HashSet<Uuid>,
     /// Bumped whenever a session starts or ends, so a shell that diffs state
     /// sees a dial that started and failed between two of its polls (the
     /// connected flag was false before and after, and the conversation kept
@@ -767,21 +770,23 @@ impl ChatManager {
         self.sessions.contains_key(&session) && self.ready_sessions.contains(&session)
     }
 
-    /// Ready on this side, but nothing yet shows the peer accepted *us*: it
-    /// has sent no frame on this session (a 1.18+ peer announces its name the
-    /// moment it accepts), never wrote in this conversation, and acknowledged
-    /// none of our messages. `is_ready` alone is only our half — the peer may
+    /// Ready on this side after the user accepted the peer's code, but
+    /// nothing yet shows the peer accepted *us*: it has sent no frame on this
+    /// session — not its name (a 1.18+ peer announces it the moment it
+    /// accepts), not a message, not a receipt. `is_ready` alone is only our half — the peer may
     /// still be at its own safety-code prompt, reading nothing. What is
     /// written meanwhile is not lost (a refusal puts it back in the queue),
     /// but the UI should not claim both sides verified.
     pub fn awaiting_peer_verification(&self, chat_id: &Uuid) -> bool {
         let session = self.session_for_chat(*chat_id);
+        // Session-scoped evidence only: messages from an earlier session say
+        // nothing about a key accepted in this one (a changed key, say).
+        // Only a session whose key the user accepted at a prompt can be
+        // waiting — a returning peer whose key was already trusted here had
+        // ours already too.
         self.is_ready(chat_id)
+            && self.accepted_at_prompt.contains(&session)
             && !self.heard_from.contains(&session)
-            && self
-                .chats
-                .get(chat_id)
-                .is_some_and(|c| !c.messages.iter().any(|m| !m.from_me || m.delivered))
     }
 
     /// Changes every time a session starts or ends (see `session_epoch`).
@@ -834,6 +839,7 @@ impl ChatManager {
         // Usually consumed by `Disconnected`; teardowns that send none
         // (stop hosting, block, delete) would otherwise leave it behind.
         self.quiet_sessions.remove(&session_id);
+        self.accepted_at_prompt.remove(&session_id);
         self.session_epoch = self.session_epoch.wrapping_add(1);
         self.pending_text_sends.remove(&session_id);
         self.pending_file_sends.remove(&session_id);
