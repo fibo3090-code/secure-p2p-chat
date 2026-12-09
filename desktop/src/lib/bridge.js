@@ -718,7 +718,7 @@ export function connState(connected, ready, placeholder) {
   return ready === false ? "connecting" : "connected";
 }
 
-export function chatToContact(chat, connected, ready) {
+export function chatToContact(chat, connected, ready, awaitingPeer) {
   if (!chat) return null;
   const transport = normalizeTransport(chat.transport);
   return {
@@ -729,6 +729,8 @@ export function chatToContact(chat, connected, ready) {
     fingerprint: chat.peer_fingerprint || "",
     address: chat.peer_fingerprint ? chat.peer_fingerprint.slice(0, 16) + "…" : "",
     placeholder: chat.is_host_placeholder,
+    // Ready here, but they may still be checking our safety code.
+    awaitingPeer: !!awaitingPeer && !chat.is_host_placeholder,
     kind: normalizeKind(chat.kind),
     transport,
     relay: transport === "relay" || transport === "server",

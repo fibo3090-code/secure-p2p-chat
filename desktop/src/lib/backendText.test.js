@@ -29,6 +29,9 @@ describe("localizeBackend", () => {
       .toMatch(/^Could not listen on port 12345: that port is already used/);
     expect(localizeBackend("Stopped hosting — Could not listen on port 9: Address already in use (os error 98)"))
       .toMatch(/^Stopped listening: Could not listen on port 9: that port is already used/);
+    // Unlocking reopens the door even when the listener cannot come back.
+    expect(localizeBackend("Accepting new peers, but could not listen on port 9: Could not listen on port 9: Address already in use (os error 98)"))
+      .toMatch(/^Accepting new peers again, but listening on port 9 failed: that port is already used/);
   });
 
   it("translates the sentences a user meets", () => {

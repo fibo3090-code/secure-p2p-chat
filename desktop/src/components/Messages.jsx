@@ -934,6 +934,19 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
 
       <TransferBar transfers={transfers} onAccept={onAcceptTransfer} onDecline={onDeclineTransfer} onCancel={onCancelTransfer} />
 
+      {online && !blocked && contact.awaitingPeer && (
+        // Accepted on this side only: they may still be comparing the code.
+        // Writing is fine — a refusal puts the text back in the queue — but
+        // the conversation must not read as both sides verified.
+        <div className="composer has-composer">
+          <div className="composer-notice" role="status">
+            <span className="composer-notice-txt">
+              {t("Waiting for {name} to check your safety code. What you write is delivered once they accept.", { name: contact.name })}
+            </span>
+          </div>
+        </div>
+      )}
+
       {blocked && !online && !hosting && (
         <div className="composer">
           <div className="composer-notice" role="status">

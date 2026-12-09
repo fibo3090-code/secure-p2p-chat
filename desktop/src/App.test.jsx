@@ -314,8 +314,10 @@ describe("App — getting in", () => {
 describe("App — shell controls", () => {
   it("the new-peers switch closes the door, and a refused change does not claim to have happened", async () => {
     let fail = false;
+    let backendLocked = false;
     const api = readyApi({
-      setLocked: vi.fn(async () => { if (fail) throw "listener could not be stopped"; }),
+      setLocked: vi.fn(async (locked) => { if (fail) throw "listener could not be stopped"; backendLocked = locked; }),
+      lockState: vi.fn(async () => backendLocked),
     });
     render(<App />);
     await userEvent.click(await screen.findByRole("button", { name: /Show how others can reach you/ }));
@@ -331,6 +333,23 @@ describe("App — shell controls", () => {
     expect(screen.getByRole("switch", { name: /Accept new peers/ }).checked).toBe(false);
     expect(screen.getByRole("button", { name: /Closed to new peers. Show how/ })).toBeTruthy();
     expect((await toasts()).some((t) => t.level === "error" && /could not be stopped/.test(t.message))).toBe(true);
+  });
+
+  it("an unlock that opened the door but could not listen shows the door open", async () => {
+    let backendLocked = true;
+    const api = readyApi({
+      lockState: vi.fn(async () => backendLocked),
+      setLocked: vi.fn(async (locked) => {
+        backendLocked = locked;
+        if (!locked) throw "Accepting new peers, but could not listen on port 9: Address already in use (os error 98)";
+      }),
+    });
+    render(<App />);
+    await userEvent.click(await screen.findByRole("button", { name: /Show how others can reach you/ }));
+    await waitFor(() => expect(screen.getByRole("switch", { name: /Accept new peers/ }).checked).toBe(false));
+    await userEvent.click(screen.getByRole("switch", { name: /Accept new peers/ }));
+    await waitFor(() => expect(api.setLocked).toHaveBeenLastCalledWith(false));
+    await waitFor(() => expect(screen.getByRole("switch", { name: /Accept new peers/ }).checked).toBe(true));
   });
 
   it("an unreadable history raises the banner, and starting over moves the file aside", async () => {

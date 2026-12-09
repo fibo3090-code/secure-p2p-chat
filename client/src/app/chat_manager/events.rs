@@ -90,17 +90,13 @@ impl ChatManager {
             return;
         }
 
-        // A saved contact holding exactly this key names the conversation
-        // (unless the user named it), so "Alice" is not shown as an address or
-        // a key prefix. Display only: whether to trust it is decided below.
+        // A saved contact holding exactly this key names the prompt, so
+        // "Alice" is not shown as an address or a key prefix. The
+        // conversation itself is only retitled once the key is accepted (see
+        // `title_conversation_by_contact`): renaming here, before the checks
+        // below, put another contact's name on a key-changed warning and kept
+        // it after the user rejected the key.
         let contact_name = self.contact_name_for_fingerprint(fingerprint);
-        if let Some(name) = &contact_name {
-            if let Some(chat) = self.chats.get_mut(&chat_id) {
-                if !chat.title_is_custom {
-                    chat.title = name.clone();
-                }
-            }
-        }
         let peer_name = contact_name.as_deref().unwrap_or(peer_name);
 
         let Some(stored) = self.chats.get(&chat_id).map(|c| c.peer_fingerprint.clone()) else {
@@ -191,8 +187,22 @@ impl ChatManager {
                     )
                 }
             };
+            // The warning is about *this conversation's* person: name it by
+            // the conversation, never by whoever the presented key belongs to
+            // ("Bob's safety code changed" on Alice's conversation misframes
+            // the one decision the warning exists for).
+            let peer_name = match &warning {
+                FingerprintWarning::KeyChanged { .. }
+                | FingerprintWarning::InviteMismatch { .. } => self
+                    .chats
+                    .get(&chat_id)
+                    .map(|c| c.title.clone())
+                    .unwrap_or_else(|| prompt.peer_name.clone()),
+                FingerprintWarning::ContactAddressMismatch { .. } => prompt.peer_name.clone(),
+            };
             self.queue_fingerprint_request(PendingFingerprint {
                 warning: Some(warning),
+                peer_name,
                 ..prompt
             });
             self.add_toast(ToastLevel::Warning, toast);
@@ -202,6 +212,7 @@ impl ChatManager {
         match stored {
             Some(_) => {
                 tracing::debug!(%chat_id, "Fingerprint matches stored value; proceeding");
+                self.title_conversation_by_contact(chat_id, fingerprint);
                 self.answer_fingerprint_check(session_id, true);
             }
             // Auto-trust opted in, or a peer already verified elsewhere.
@@ -212,6 +223,7 @@ impl ChatManager {
                 if let Some(chat) = self.chats.get_mut(&chat_id) {
                     chat.peer_fingerprint = Some(fingerprint.to_string());
                 }
+                self.title_conversation_by_contact(chat_id, fingerprint);
                 self.answer_fingerprint_check(session_id, true);
                 self.promote_contact_verified(chat_id, fingerprint);
             }
@@ -229,6 +241,21 @@ impl ChatManager {
                         "Fingerprint verification required".to_string()
                     },
                 );
+            }
+        }
+    }
+
+    /// Title a conversation after the saved contact holding `fingerprint`,
+    /// unless the user named it. Only for a key that has been *accepted* —
+    /// with no warning standing against it — so a rejected key, or one the
+    /// user was warned about, never renames the conversation it reached.
+    pub(super) fn title_conversation_by_contact(&mut self, chat_id: Uuid, fingerprint: &str) {
+        let Some(name) = self.contact_name_for_fingerprint(fingerprint) else {
+            return;
+        };
+        if let Some(chat) = self.chats.get_mut(&chat_id) {
+            if !chat.title_is_custom {
+                chat.title = name;
             }
         }
     }

@@ -157,6 +157,19 @@ pub struct PartyServerConn {
     /// not when it was the one-time owner claim token: the server consumed it,
     /// so the owner has to type the community password next time.
     rejoin_known: bool,
+    /// `rejoin_password` came from memory — it got us in before (a
+    /// reconnect, a launch rejoin or an empty password field filled from the
+    /// saved list) — or a member list after joining with it settled that it
+    /// is not the one-time claim token. So: never forgotten for its shape
+    /// (deciding by shape alone forgot a real 32-hex-character password after
+    /// every join), and a refusal of it means the *saved* password went bad —
+    /// whereas a refusal of a password typed by hand leaves the saved one be.
+    password_proven: bool,
+    /// This server accepted us before — on this connection, the one it
+    /// replaced, or (for a community from the saved list) on an earlier
+    /// launch. Only such a connection is rejoined on its own: a first join
+    /// that never got in (a typo'd address, a wrong password) is not.
+    was_joined: bool,
     /// Automatic reconnection after a drop (see [`PartyManager::due_reconnects`]).
     reconnect: ReconnectState,
 }
@@ -186,11 +199,17 @@ fn looks_like_claim_token(password: &str) -> bool {
 /// refused). The shape alone is not enough — a community password can be 32
 /// hex characters too — so this waits for the member list to say Owner.
 fn forget_spent_claim_token(conn: &mut PartyServerConn) {
+    if conn.password_proven {
+        return;
+    }
     let Some(me) = conn.member_id else { return };
-    let owner = conn
-        .members
-        .iter()
-        .any(|m| m.id == me && m.role == Role::Owner);
+    let Some(mine) = conn.members.iter().find(|m| m.id == me) else {
+        return;
+    };
+    let owner = mine.role == Role::Owner;
+    // Decided once per connection: the first member list that names us
+    // settles what the password was.
+    conn.password_proven = true;
     if owner
         && conn
             .rejoin_password
@@ -249,6 +268,8 @@ impl PartyServerConn {
             chunked_downloads: HashMap::new(),
             rejoin_password: None,
             rejoin_known: false,
+            password_proven: false,
+            was_joined: false,
             reconnect: ReconnectState::default(),
         }
     }
@@ -262,6 +283,12 @@ impl PartyServerConn {
         } else {
             None
         }
+    }
+
+    /// See `password_proven`: whether the password this connection joined
+    /// with is the remembered one.
+    pub fn joined_with_remembered_password(&self) -> bool {
+        self.password_proven
     }
 
     /// Dropped, and a rejoin is scheduled or running.
@@ -281,7 +308,7 @@ impl PartyServerConn {
         self.status = PartyStatus::Disconnected;
         fail_pending_downloads(self, "connection closed");
         if was_live
-            && self.member_id.is_some()
+            && self.was_joined
             && self.rejoin_known
             && self.reconnect.next_at.is_none()
             && !self.reconnect.in_flight
@@ -513,9 +540,27 @@ impl PartyManager {
         use messenger_core::party::PartyClient;
 
         let (host, port) = parse_host_port(address, Some(messenger_core::PARTY_PORT_DEFAULT))?;
+        // An address with no port meant 12345 before 1.18 (the community
+        // default moved to 12346 then), and saved communities keep the
+        // address as typed: a server still on the old default must not stop
+        // being reachable on upgrade. Only a *refused* connection falls back,
+        // and the key is checked against the pin either way.
+        let legacy_port = parse_host_port(address, None)
+            .is_err()
+            .then_some(messenger_core::PORT_DEFAULT)
+            .filter(|legacy| *legacy != port);
         // Bounded: callers hold their UI loop or the party lock (TUI-08, APP-10).
         let client = tokio::time::timeout(PARTY_CONNECT_TIMEOUT, async {
-            let stream = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
+            let stream = match tokio::net::TcpStream::connect((host.as_str(), port)).await {
+                Ok(stream) => stream,
+                Err(e) => match legacy_port {
+                    Some(legacy) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                        tracing::info!(%address, legacy, "community refused on the default port; trying the pre-1.18 one");
+                        tokio::net::TcpStream::connect((host.as_str(), legacy)).await?
+                    }
+                    _ => return Err(e.into()),
+                },
+            };
             // Frames are small and latency-bound: no Nagle (audit NET-04).
             stream.set_nodelay(true).ok();
             PartyClient::connect(stream, privkey, Uuid::new_v4()).await
@@ -595,6 +640,54 @@ impl PartyManager {
         })
     }
 
+    /// The password `server_id` joined with came from the saved list, where
+    /// only a password that already got us in is ever written — never the
+    /// one-time claim token, which is forgotten as soon as it is spent.
+    /// Must be called before the server answers (under the same lock as
+    /// `attach`), so a refusal is attributed to the saved password.
+    pub fn mark_password_proven(&mut self, server_id: Uuid) {
+        if let Some(conn) = self.servers.get_mut(&server_id) {
+            conn.password_proven = true;
+        }
+    }
+
+    /// A community from the saved list, before any connection to it: shown
+    /// as reconnecting, and dialled by the ordinary reconnect machinery
+    /// ([`Self::due_reconnects`] → [`Self::reattach`]) against its pin, with
+    /// its remembered password. Being in the manager from the start is what
+    /// lets the user see it while it is unreachable, leave it, and read a
+    /// changed server key (`reconnect_failed` keeps a `SECURITY` error on it
+    /// and stops) — a launch rejoin run beside the manager did none of that.
+    pub fn add_saved(
+        &mut self,
+        address: &str,
+        username: &str,
+        name: &str,
+        fingerprint: &str,
+        password: Option<String>,
+    ) -> Uuid {
+        // No connection yet: both channel ends are closed.
+        let (outgoing_tx, _) = mpsc::unbounded_channel();
+        let (_, incoming_rx) = mpsc::unbounded_channel();
+        let mut conn = PartyServerConn::new(
+            address,
+            username,
+            fingerprint.to_string(),
+            outgoing_tx,
+            incoming_rx,
+        );
+        conn.server_name = name.to_string();
+        conn.status = PartyStatus::Disconnected;
+        conn.rejoin_password = password;
+        conn.rejoin_known = true;
+        conn.password_proven = true;
+        conn.was_joined = true;
+        conn.reconnect.next_at = Some(std::time::Instant::now());
+        let server_id = Uuid::new_v4();
+        self.servers.insert(server_id, conn);
+        server_id
+    }
+
     /// Dropped connections whose next reconnect attempt is due, marked as in
     /// flight. The shell dials each (with no lock held — see [`Self::dial`])
     /// against the pinned fingerprint, then calls [`Self::reattach`] or
@@ -635,10 +728,7 @@ impl PartyManager {
         let Some(conn) = self.servers.get_mut(&server_id) else {
             return false;
         };
-        if conn.status != PartyStatus::Disconnected
-            || conn.member_id.is_none()
-            || !conn.rejoin_known
-        {
+        if conn.status != PartyStatus::Disconnected || !conn.was_joined || !conn.rejoin_known {
             return false;
         }
         if !conn.reconnect.in_flight {
@@ -694,14 +784,36 @@ impl PartyManager {
         }
         conn.rejoin_password = old.rejoin_password.clone();
         conn.rejoin_known = old.rejoin_known;
-        conn.send(PartyRequest::Join {
+        // Who we were on this server. A fresh connection learns its member
+        // id only at `Joined`, and both auto-reconnect and Rejoin used to
+        // require one: a drop between this handshake and `Joined` (a
+        // restart, a flap, the pre-join deadline) ended reconnecting for
+        // good, and Rejoin asked for a password it still had.
+        conn.member_id = old.member_id;
+        conn.was_joined = old.was_joined;
+        conn.reconnect.attempts = old.reconnect.attempts;
+        // It got us in on the connection that dropped.
+        conn.password_proven = old.rejoin_password.is_some();
+        // In the manager *before* anything is sent: a send failing on pumps
+        // that already died used to drop the community, and its remembered
+        // password, from the manager altogether.
+        let join = PartyRequest::Join {
             username: old.username,
             password: old.rejoin_password,
-        })?;
-        conn.send(PartyRequest::ListChannels)?;
-        conn.send(PartyRequest::ListMembers)?;
+        };
         self.servers.insert(server_id, conn);
-        Ok(())
+        let conn = self
+            .servers
+            .get_mut(&server_id)
+            .expect("inserted just above");
+        let sent = conn
+            .send(join)
+            .and_then(|()| conn.send(PartyRequest::ListChannels))
+            .and_then(|()| conn.send(PartyRequest::ListMembers));
+        if sent.is_err() {
+            conn.status = PartyStatus::Disconnected;
+        }
+        sent
     }
 }
 
@@ -1122,6 +1234,8 @@ impl PartyManager {
             chunked_downloads: HashMap::new(),
             rejoin_password: None,
             rejoin_known: false,
+            password_proven: false,
+            was_joined: false,
             reconnect: ReconnectState::default(),
         };
         let id = Uuid::new_v4();
@@ -1232,6 +1346,7 @@ fn apply(conn: &mut PartyServerConn, resp: PartyResponse) {
             conn.member_id = Some(member_id);
             conn.server_name = server_name;
             conn.status = PartyStatus::Joined;
+            conn.was_joined = true;
             conn.reconnect = ReconnectState::default();
             seed_history(conn);
         }
@@ -1447,7 +1562,9 @@ mod tests {
         fn joined() -> (Self, Uuid) {
             let mut fx = Self::new();
             let me = Uuid::new_v4();
-            fx.mgr.servers.get_mut(&fx.id).unwrap().member_id = Some(me);
+            let conn = fx.mgr.servers.get_mut(&fx.id).unwrap();
+            conn.member_id = Some(me);
+            conn.was_joined = true;
             (fx, me)
         }
 
@@ -2149,6 +2266,78 @@ mod tests {
         fx.tx.send(Incoming::Disconnected).unwrap();
         fx.mgr.poll_events();
         assert!(fx.conn().reconnect_pending());
+    }
+
+    /// A rejoin whose connection drops between the handshake and `Joined`
+    /// (a server restart, a flap) keeps reconnecting: the new connection has
+    /// no member id yet, but it is still a community we were in.
+    #[test]
+    fn a_rejoin_that_drops_before_joined_keeps_reconnecting() {
+        let mut fx = Fx::new();
+        fx.conn_mut().was_joined = true;
+        fx.conn_mut().rejoin_known = true;
+        fx.conn_mut().rejoin_password = Some("club-password".into());
+        assert_eq!(fx.conn().member_id, None);
+        fx.tx.send(Incoming::Disconnected).unwrap();
+        fx.mgr.poll_events();
+        assert!(fx.conn().reconnect_pending());
+        assert!(fx.mgr.reconnect_now(fx.id), "Rejoin needs no password");
+    }
+
+    /// A first join that never got in is not retried on its own (a typo'd
+    /// address would be dialled forever).
+    #[test]
+    fn a_first_join_that_never_got_in_is_not_retried() {
+        let mut fx = Fx::new();
+        fx.conn_mut().rejoin_known = true;
+        fx.tx.send(Incoming::Disconnected).unwrap();
+        fx.mgr.poll_events();
+        assert!(!fx.conn().reconnect_pending());
+    }
+
+    /// A saved community is in the manager from launch: dialled at once,
+    /// visible while unreachable, removable, and a changed key stays on it.
+    #[test]
+    fn a_saved_community_is_listed_and_dialled_by_the_reconnect_path() {
+        let mut mgr = PartyManager::new();
+        let id = mgr.add_saved("club.example", "alice", "Club", "PIN", Some("pw".into()));
+        mgr.poll_events();
+        let conn = mgr.server(id).unwrap();
+        assert_eq!(conn.status, PartyStatus::Disconnected);
+        assert_eq!(conn.server_name, "Club");
+        assert!(conn.reconnect_pending());
+        assert!(conn.joined_with_remembered_password());
+        let plans = mgr.due_reconnects(std::time::Instant::now());
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].fingerprint, "PIN");
+        mgr.reconnect_failed(id, "SECURITY: the server's key changed (expected PIN…)");
+        let conn = mgr.server(id).unwrap();
+        assert!(
+            !conn.reconnect_pending(),
+            "never retried into a changed key"
+        );
+        assert!(conn.last_error.as_deref().unwrap().starts_with("SECURITY"));
+        assert!(
+            mgr.remove_server(id),
+            "an unreachable community can be left"
+        );
+    }
+
+    /// A password that already got us in is never forgotten for its shape,
+    /// even by an Owner.
+    #[test]
+    fn a_remembered_hex_password_of_an_owner_is_kept() {
+        let (mut fx, me) = Fx::joined();
+        fx.conn_mut().rejoin_password = Some("0123456789abcdef0123456789abcdef".into());
+        fx.conn_mut().rejoin_known = true;
+        fx.mgr.mark_password_proven(fx.id);
+        fx.respond(PartyResponse::Members(vec![MemberInfo {
+            id: me,
+            username: "alice".into(),
+            online: true,
+            role: Role::Owner,
+        }]));
+        assert!(fx.conn().rejoin_password.is_some());
     }
 
     #[test]

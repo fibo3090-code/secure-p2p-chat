@@ -321,7 +321,9 @@ pub(crate) async fn party_join(
     // Left empty for a saved community, the password is the one kept for it
     // (sealed to that address and pin, so it can only go to that server).
     let key = state.manager.lock().await.history_key;
+    let typed_by_hand = typed.is_some();
     let password = typed.or_else(|| open_party_password(&key?, saved.as_ref()?));
+    let remembered = !typed_by_hand && password.is_some();
     let pinned = saved
         .map(|p| p.fingerprint)
         .or_else(|| fingerprint.filter(|f| !f.trim().is_empty()));
@@ -357,6 +359,11 @@ pub(crate) async fn party_join(
             fingerprint,
         } => (server_id, fingerprint),
     };
+    // Filled in from the saved list: a refusal of it is a refusal of the
+    // saved password (see the poll loop), and it is not a claim token.
+    if remembered {
+        party.mark_password_proven(sid);
+    }
 
     // Rejoin replaces any older entry for the same address.
     let stale: Vec<Uuid> = party
@@ -551,12 +558,16 @@ pub(crate) async fn party_leave(
     if !party.remove_server(sid) {
         return Err("unknown server".to_string());
     }
-    drop(party);
+    // Rewritten with the community lock still held: the poll loop upserts
+    // entries and seals passwords under that lock, and a read-modify-write
+    // racing it could put back the entry just left or drop another
+    // community's pin.
     if let Some(addr) = address {
         let mut list = load_saved_parties(&state.parties_path)?;
         list.retain(|p| !p.address.eq_ignore_ascii_case(&addr));
         save_saved_parties(&state.parties_path, &list);
     }
+    drop(party);
     Ok(())
 }
 

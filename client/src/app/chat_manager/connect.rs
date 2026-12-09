@@ -65,6 +65,12 @@ impl ChatManager {
             if let Some(contact_id) = rebind {
                 self.rebind_contact_fingerprint(contact_id, &fp);
             }
+            // Accepted with nothing against it: now the conversation may take
+            // the name of the contact holding this key. After a warning it
+            // keeps the name it had — the user accepted a key, not a rename.
+            if warning.is_none() {
+                self.title_conversation_by_contact(target_chat_id, &fp);
+            }
             // A user-confirmed fingerprint also verifies the matching contact.
             self.promote_contact_verified(target_chat_id, &fp);
         }
@@ -104,9 +110,16 @@ impl ChatManager {
             .find(|p| p.session_id == session_id)
             .map(|p| (p.fingerprint.clone(), p.peer_name.clone()))
             .ok_or_else(|| anyhow!("No connection is waiting for that answer"))?;
-        let answered = self.reject_fingerprint(session_id);
-        self.block_fingerprint(&prompt.0, &prompt.1)?;
-        answered
+        // The block is what the user asked for, and it must not depend on the
+        // session still being alive: one that already hung up has nothing to
+        // refuse, so that "failure" is not reported as the command failing
+        // (it left the prompt queued and the block unsaved until the next
+        // poll).
+        if let Err(e) = self.reject_fingerprint(session_id) {
+            tracing::info!(%session_id, "Session already gone when refused: {e}");
+            self.take_fingerprint_request(session_id);
+        }
+        self.block_fingerprint(&prompt.0, &prompt.1).map(|_| ())
     }
 
     /// Wire up a session and spawn the task that runs it (`run` gets the task's

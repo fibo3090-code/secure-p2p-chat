@@ -213,6 +213,12 @@ describe("ChatPane composer", () => {
     expect(onSendQueued).toHaveBeenCalledWith(m);
   });
 
+  it("says when only this side has accepted the safety code, and still lets you write", () => {
+    render(<ChatPane {...base} contact={contactFixture({ awaitingPeer: true, messages: [] })} />);
+    expect(screen.getByRole("status").textContent).toMatch(/Waiting for .+ to check your safety code/);
+    expect(screen.getByRole("textbox")).toBeTruthy();
+  });
+
   it("sends on Enter when connected, and not on Shift+Enter", async () => {
     const onSend = vi.fn();
     render(<ChatPane {...base} draft="hi" onSend={onSend} contact={contactFixture()} />);
