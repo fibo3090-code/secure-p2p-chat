@@ -692,79 +692,6 @@ impl PollContext {
     }
 }
 
-/// Rejoin one saved community at launch, retrying with the reconnect backoff
-/// while it is unreachable (a laptop that starts before its network does, a
-/// server that is restarting), and stopping for good once it is open, once the
-/// user leaves it, or when the server presents another key.
-async fn rejoin_saved_party(
-    party: Arc<Mutex<PartyManager>>,
-    parties_path: PathBuf,
-    identity: Arc<StdMutex<Identity>>,
-    entry: SavedParty,
-    password: Option<String>,
-) {
-    const STEPS: [u64; 6] = [2, 4, 8, 15, 30, 60];
-    let open_here = |p: &PartyManager| {
-        p.server_ids().into_iter().any(|id| {
-            p.server(id)
-                .is_some_and(|c| c.address.eq_ignore_ascii_case(&entry.address))
-        })
-    };
-    let still_saved = || {
-        load_saved_parties(&parties_path).is_ok_and(|list| {
-            list.iter()
-                .any(|p| p.address.eq_ignore_ascii_case(&entry.address))
-        })
-    };
-    for attempt in 0usize.. {
-        if attempt > 0 {
-            tokio::time::sleep(Duration::from_secs(
-                STEPS[(attempt - 1).min(STEPS.len() - 1)],
-            ))
-            .await;
-        }
-        if open_here(&*party.lock().await) || !still_saved() {
-            return;
-        }
-        // Locked again (or never unlocked): nothing to dial with.
-        let pk = {
-            let id = lock_identity(&identity);
-            if id.is_locked() {
-                return;
-            }
-            match id.private_key() {
-                Ok(pk) => pk,
-                Err(_) => return,
-            }
-        };
-        let dialled =
-            PartyManager::dial(&entry.address, &pk, Some(entry.fingerprint.as_str())).await;
-        let mut p = party.lock().await;
-        if open_here(&p) {
-            return;
-        }
-        match dialled {
-            Ok(PartyDial::Verified(verified)) => {
-                if let Err(e) =
-                    p.attach(&entry.address, &entry.username, password.clone(), *verified)
-                {
-                    tracing::warn!(address = %entry.address, error = %e, "rejoining a saved community failed");
-                }
-                return;
-            }
-            Ok(PartyDial::NeedsVerification { .. }) => return,
-            Err(e) => {
-                let e = e.to_string();
-                tracing::info!(address = %entry.address, error = %e, "saved community unreachable");
-                // A changed key is not a network blip: never retry into it.
-                if e.contains("SECURITY") {
-                    return;
-                }
-            }
-        }
-    }
-}
-
 /// How often the auto-rehost check runs.
 const REHOST_CHECK_INTERVAL: Duration = Duration::from_millis(1500);
 
@@ -995,8 +922,14 @@ impl PollContext {
                     set_saved_party_password(&self.parties_path, &conn.address, sealed);
                     memory.passwords_recorded.insert(sid, wanted);
                 }
-                // A refused password is not tried again at the next launch.
-                PartyStatus::Rejected(_) if memory.passwords_recorded.get(&sid) != Some(&None) => {
+                // A refused password is not tried again at the next launch —
+                // when it *is* the saved one. A password typed by hand and
+                // refused (a typo) says nothing about the saved one, and
+                // erasing it turned one typo into retyping at every launch.
+                PartyStatus::Rejected(_)
+                    if conn.joined_with_remembered_password()
+                        && memory.passwords_recorded.get(&sid) != Some(&None) =>
+                {
                     memory.passwords_recorded.insert(sid, None);
                     set_saved_party_password(&self.parties_path, &conn.address, None);
                 }
@@ -1008,9 +941,12 @@ impl PollContext {
 
     /// Rejoin every saved community once the identity is unlocked, with its
     /// pinned fingerprint and its sealed password, so a restart asks for
-    /// nothing. Runs once per launch; each dial runs on its own task with no
-    /// lock held, like `party_join`. A community already open (joined by hand
-    /// meanwhile) is skipped.
+    /// nothing. Runs once per launch. Each one is put in the community
+    /// manager as a dropped connection due for a reconnect, so the ordinary
+    /// reconnect path dials it (no lock held, with backoff) — and meanwhile
+    /// it is on screen: the user can leave one that is unreachable, and a
+    /// server that answers with another key shows its `SECURITY` error
+    /// instead of the community silently never appearing.
     async fn join_saved_parties(&self, memory: &mut PollMemory) {
         if memory.saved_parties_joined || lock_identity(&self.identity).is_locked() {
             return;
@@ -1026,20 +962,29 @@ impl PollContext {
                 return;
             }
         };
+        let mut p = self.party.lock().await;
         for entry in saved {
             // Never a first contact: without a pin there is nothing to verify
             // the server against, so that one waits for the user.
             if entry.fingerprint.is_empty() {
                 continue;
             }
+            // Joined by hand meanwhile.
+            let open = p.server_ids().into_iter().any(|id| {
+                p.server(id)
+                    .is_some_and(|c| c.address.eq_ignore_ascii_case(&entry.address))
+            });
+            if open {
+                continue;
+            }
             let password = open_party_password(&key, &entry);
-            tokio::spawn(rejoin_saved_party(
-                self.party.clone(),
-                self.parties_path.clone(),
-                self.identity.clone(),
-                entry,
+            p.add_saved(
+                &entry.address,
+                &entry.username,
+                &entry.name,
+                &entry.fingerprint,
                 password,
-            ));
+            );
         }
     }
 

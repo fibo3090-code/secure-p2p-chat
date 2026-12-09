@@ -1650,7 +1650,12 @@ impl Harness {
     fn join_saved_parties_once(&self) {
         let ctx = crate::PollContext::from_bridge(&self.bridge());
         let mut memory = crate::PollMemory::default();
-        tauri::async_runtime::block_on(ctx.join_saved_parties(&mut memory));
+        // As one poll tick does: saved communities enter the manager as due
+        // reconnects, and the reconnect pass dials them.
+        tauri::async_runtime::block_on(async {
+            ctx.join_saved_parties(&mut memory).await;
+            ctx.auto_reconnect_parties().await;
+        });
     }
 }
 
@@ -3577,4 +3582,106 @@ fn get_conversation_follows_a_session_id_to_its_conversation() {
         .expect("the session id did not resolve");
     assert_eq!(conv["id"], offered.to_string());
     assert_eq!(conv["peer_fingerprint"], "ee".repeat(32));
+}
+
+/// A password typed by hand and refused (a typo) leaves the saved one alone;
+/// only a refusal of the *saved* password forgets it.
+#[test]
+fn a_mistyped_manual_join_keeps_the_saved_community_password() {
+    let h = ready_harness();
+    let srv = start_party_server(Some("community-pass"));
+    let step1 = h
+        .ipc_binds(
+            "party_join",
+            json!({ "address": srv.address, "username": "alice",
+                    "password": "community-pass", "fingerprint": null }),
+        )
+        .unwrap();
+    let fingerprint = step1["fingerprint"].as_str().unwrap().to_string();
+    let join = |password: &str| {
+        h.ipc_binds(
+            "party_join",
+            json!({ "address": srv.address, "username": "alice",
+                    "password": password, "fingerprint": fingerprint }),
+        )
+        .unwrap()["server"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let sid = join("community-pass");
+    h.pump_party("joined", |h| {
+        h.party_server(&sid)
+            .is_some_and(|s| s["status"] == "joined")
+    });
+    h.poll_parties_once();
+    assert_eq!(
+        h.ipc("party_saved", json!({})).unwrap()[0]["hasPassword"],
+        true
+    );
+
+    let typo = join("community-pas");
+    h.pump_party("refused", |h| {
+        h.party_server(&typo)
+            .is_some_and(|s| s["status"] == "rejected")
+    });
+    h.poll_parties_once();
+    assert_eq!(
+        h.ipc("party_saved", json!({})).unwrap()[0]["hasPassword"],
+        true,
+        "one typo erased the saved password"
+    );
+}
+
+/// At launch, a saved community whose server now answers with another key is
+/// listed with the SECURITY error instead of silently never appearing — and
+/// it can be left.
+#[test]
+fn a_changed_server_key_at_launch_is_shown_not_swallowed() {
+    use p2pem_classic::app::saved_parties::{upsert_saved_party, SavedParty};
+    let h = ready_harness();
+    let srv = start_party_server(Some("community-pass"));
+    upsert_saved_party(
+        &h.bridge().parties_path,
+        SavedParty {
+            address: srv.address.clone(),
+            username: "alice".into(),
+            name: "Club".into(),
+            password: None,
+            fingerprint: "00".repeat(32),
+        },
+    );
+    h.join_saved_parties_once();
+    let listed = |h: &Harness| -> Option<Value> {
+        h.ipc("party_list", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["address"] == srv.address.as_str())
+            .cloned()
+    };
+    h.pump_party("security error shown", |h| {
+        listed(h).is_some_and(|s| {
+            s["last_error"]
+                .as_str()
+                .is_some_and(|e| e.starts_with("SECURITY"))
+        })
+    });
+    let server = listed(&h).unwrap();
+    assert_eq!(
+        server["reconnecting"], false,
+        "never retried into a new key"
+    );
+    h.ipc_binds("party_leave", json!({ "server": server["id"] }))
+        .expect("leave");
+    assert!(listed(&h).is_none());
+    assert_eq!(
+        h.ipc("party_saved", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
 }

@@ -212,8 +212,9 @@ function AppShell() {
       // conversation the user is looking at right now reads as zero immediately,
       // instead of flashing a badge until `mark_read` round-trips.
       const cur = activeIdRef.current;
-      // A conversation that just became ready (both safety codes accepted
-      // here, or a known peer reconnecting through a relay) is opened when
+      // A conversation that just became ready (its safety code accepted
+      // here — the peer may still be checking ours, which ChatPane says —
+      // or a known peer reconnecting through a relay) is opened when
       // nothing else is: after accepting the code the user was left on
       // "Select a conversation", and a relay session that connected changed
       // nothing on screen at all, the dialog still showing the token.
@@ -261,7 +262,7 @@ function AppShell() {
             // now would put A on screen with B as the recipient.
             if (activeIdRef.current !== cur) return;
             const row = list.find((c) => c.id === cur);
-            setActive(chatToContact(chat, row?.connected, row?.ready));
+            setActive(chatToContact(chat, row?.connected, row?.ready, row?.awaiting_peer));
           }).catch(() => {});
         }
         return cur;
@@ -387,7 +388,7 @@ function AppShell() {
       // A slower response for an earlier click must not replace a later one.
       if (activeIdRef.current !== id) return;
       const row = convs.find((c) => c.id === id);
-      setActive(chatToContact(chat, row?.connected, row?.ready));
+      setActive(chatToContact(chat, row?.connected, row?.ready, row?.awaiting_peer));
     } catch { /* ignore */ }
   }
 
@@ -566,7 +567,12 @@ function AppShell() {
                     onChanged={refresh}
                     onToggleLock={async () => {
                       try { await api.setLocked(!locked); setLockedState(!locked); toast(!locked ? t("Closed to new peers") : t("Accepting new peers"), "info"); }
-                      catch (e) { toast(friendlyError(e), "error"); }
+                      catch (e) {
+                        toast(friendlyError(e), "error");
+                        // An unlock whose listener failed still unlocked:
+                        // show the state the backend is in, not the one asked for.
+                        api.lockState().then(setLockedState).catch(() => {});
+                      }
                     }}
                     onStopListening={(l) => stopListening(l.id)} />
                 } />

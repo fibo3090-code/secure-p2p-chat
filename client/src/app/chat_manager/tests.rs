@@ -4117,3 +4117,147 @@ fn a_chat_saved_without_peer_name_loads() {
     let chat: Chat = serde_json::from_value(old).expect("old chat loads");
     assert_eq!(chat.peer_name, None);
 }
+
+/// Alice's conversation is redialled, and whoever answers presents the key of
+/// another saved contact, Bob. The warning is about Alice's conversation, so
+/// it must say Alice — and the conversation must still be Alice's after the
+/// user rejects the key. Renaming before the checks titled it "Bob", the
+/// warning read "Bob's safety code changed", and the rename stuck.
+#[test]
+fn a_key_changed_warning_never_renames_the_conversation_to_the_keys_contact() {
+    let mut mgr = ChatManager::new(Config::default());
+    let bob_fp = "bb".repeat(32);
+    mgr.import_contact(contact_with("Bob", &bob_fp, TrustState::Verified))
+        .unwrap();
+    let chat_id = Uuid::new_v4();
+    mgr.create_local_chat_for_test(chat_id, "Alice".into());
+    mgr.get_chat_mut(chat_id).unwrap().peer_fingerprint = Some("aa".repeat(32));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    mgr.add_fingerprint_confirm_sender_for_test(chat_id, tx);
+
+    mgr.handle_tofu_verification(chat_id, &bob_fp, "192.168.1.20:12345", "");
+
+    let prompt = mgr.pending_fingerprint().unwrap();
+    assert!(matches!(
+        prompt.warning,
+        Some(FingerprintWarning::KeyChanged { .. })
+    ));
+    assert_eq!(
+        prompt.peer_name, "Alice",
+        "the warning names the conversation"
+    );
+    assert_eq!(mgr.get_chat(chat_id).unwrap().title, "Alice");
+
+    mgr.confirm_fingerprint(chat_id, false).unwrap();
+    assert_eq!(rx.try_recv(), Ok(false));
+    assert_eq!(
+        mgr.get_chat(chat_id).unwrap().title,
+        "Alice",
+        "a rejected key renamed it"
+    );
+
+    // Even accepted, a key the user was warned about does not rename it: they
+    // accepted a key, not "this is Bob now".
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_fingerprint_confirm_sender_for_test(chat_id, tx);
+    mgr.handle_tofu_verification(chat_id, &bob_fp, "192.168.1.20:12345", "");
+    mgr.confirm_fingerprint(chat_id, true).unwrap();
+    assert_eq!(mgr.get_chat(chat_id).unwrap().title, "Alice");
+}
+
+/// A first-contact prompt for a key a saved (not yet verified) contact holds
+/// names the contact in the prompt, and titles the conversation only once
+/// the user accepts.
+#[test]
+fn a_contacts_name_titles_the_conversation_only_on_accept() {
+    let mut mgr = ChatManager::new(Config::default());
+    let fp = "cd".repeat(32);
+    mgr.import_contact(contact_with("Maya", &fp, TrustState::Unverified))
+        .unwrap();
+    let chat_id = Uuid::new_v4();
+    mgr.create_local_chat_for_test(chat_id, "10.0.0.7:12345".into());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_fingerprint_confirm_sender_for_test(chat_id, tx);
+
+    mgr.handle_tofu_verification(chat_id, &fp, "10.0.0.7:12345", "");
+    assert_eq!(mgr.pending_fingerprint().unwrap().peer_name, "Maya");
+    assert_eq!(mgr.get_chat(chat_id).unwrap().title, "10.0.0.7:12345");
+
+    mgr.confirm_fingerprint(chat_id, true).unwrap();
+    assert_eq!(mgr.get_chat(chat_id).unwrap().title, "Maya");
+}
+
+/// "Refuse and block" on a prompt whose caller already hung up still blocks,
+/// clears the prompt, and reports success: the block is what was asked for.
+#[test]
+fn refusing_and_blocking_a_caller_who_already_left_still_blocks() {
+    let mut mgr = ChatManager::new(Config::default());
+    let session = Uuid::new_v4();
+    let fp = "ef".repeat(32);
+    mgr.queue_fingerprint_prompt_for_test(PendingFingerprint {
+        fingerprint: fp.clone(),
+        peer_name: "Caller".into(),
+        sas: String::new(),
+        session_id: session,
+        warning: None,
+    });
+    // No confirmation channel: the session is gone.
+    mgr.reject_and_block_fingerprint(session).unwrap();
+    assert!(mgr.is_fingerprint_blocked(&fp));
+    assert!(mgr.pending_fingerprint().is_none());
+}
+
+/// Ready on our side is only half: after the user accepted the peer's code,
+/// until the peer shows it accepted us (any frame on this session), the UI
+/// says it is waiting for them — whatever older sessions left in the history.
+#[test]
+fn a_ready_session_waits_for_the_peer_until_it_hears_from_them() {
+    let mut mgr = ChatManager::new(Config::default());
+    let chat = Uuid::new_v4();
+    mgr.create_local_chat_for_test(chat, "Sam".into());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));
+    assert!(!mgr.awaiting_peer_verification(&chat), "not ready yet");
+
+    mgr.handle_session_event(chat, SessionEvent::Ready);
+    assert!(
+        !mgr.awaiting_peer_verification(&chat),
+        "a key already trusted here: the peer had ours too"
+    );
+    mgr.accepted_at_prompt.insert(chat);
+    assert!(mgr.awaiting_peer_verification(&chat));
+
+    mgr.handle_session_event(
+        chat,
+        SessionEvent::MessageReceived(ProtocolMessage::Profile {
+            name: "Sam".into(),
+            seq: 1,
+        }),
+    );
+    assert!(!mgr.awaiting_peer_verification(&chat));
+}
+
+/// Teardowns that send no `Disconnected` (stop hosting, block, delete) must
+/// not leave their session in `quiet_sessions`.
+#[test]
+fn a_teardown_forgets_the_quiet_session() {
+    let mut mgr = ChatManager::new(Config::default());
+    let session = Uuid::new_v4();
+    mgr.quiet_sessions.insert(session);
+    mgr.teardown_session(session);
+    assert!(mgr.quiet_sessions.is_empty());
+}
+
+/// Unlocking re-opens the door even when the listener cannot come back; the
+/// port is kept so the next toggle retries instead of never listening again.
+#[test]
+fn a_failed_resume_keeps_the_port_for_the_next_unlock() {
+    let mut mgr = ChatManager::default();
+    mgr.is_hosting = true;
+    mgr.hosting_port = Some(23456);
+    mgr.pause_listening();
+    let port = mgr.resume_listening_port().unwrap();
+    assert!(!mgr.is_conversation_locked());
+    mgr.resume_listening_failed(port);
+    assert_eq!(mgr.resume_listening_port(), Some(23456));
+}

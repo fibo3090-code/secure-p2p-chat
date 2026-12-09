@@ -11,6 +11,34 @@ predate tagged releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- A safety-code warning about a changed key now names the conversation it is
+  about. A conversation used to be renamed to whichever saved contact held the
+  presented key *before* the key check, so Alice's conversation could warn
+  "Bob's safety code changed" and stay renamed after you rejected the key. A
+  conversation now takes a contact's name only once its key is accepted with
+  no warning against it.
+- After you accept a new person's safety code, the conversation says it is
+  waiting for them to check yours, until they do. It used to look verified on
+  both sides while they were still at their prompt.
+- Turning **Accept new peers** back on when the port has been taken meanwhile
+  now says what happened (the door is open, listening failed), shows the
+  switch as on, and tries the port again next time. Before, it reported the
+  unlock as failed and never listened on that port again.
+- **Refuse and block** on a caller who already hung up now blocks them
+  without an error.
+- Saved communities: one that cannot be reached at launch is listed (and can
+  be left) instead of being retried invisibly until restart; one whose server
+  key changed shows the security warning instead of never appearing; a
+  reconnect that drops before the server answers keeps retrying, and
+  **Rejoin** no longer asks for a password it still has; a password mistyped
+  in a manual join no longer erases the saved one; a remembered password that
+  happens to be 32 hex characters is no longer forgotten after each join.
+- A community saved before 1.18 as a bare address (no port) still reaches a
+  server that stayed on the old default port 12345.
+- Windows: password fields no longer show two "eye" buttons.
+
 ## [1.18.0] - 2026-12-08
 
 > **Hosts that use a connection password: update them first.** The client now

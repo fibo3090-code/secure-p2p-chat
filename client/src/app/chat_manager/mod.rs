@@ -213,6 +213,9 @@ pub struct ChatManager {
     /// `Error`/`Disconnected` that follow are not news, and toasting them said
     /// "you refused their safety code" to a user who had blocked someone.
     pub(super) quiet_sessions: std::collections::HashSet<Uuid>,
+    /// Sessions whose peer key the user accepted at a safety-code prompt (as
+    /// opposed to one already trusted), for `awaiting_peer_verification`.
+    pub(super) accepted_at_prompt: std::collections::HashSet<Uuid>,
     /// Bumped whenever a session starts or ends, so a shell that diffs state
     /// sees a dial that started and failed between two of its polls (the
     /// connected flag was false before and after, and the conversation kept
@@ -525,6 +528,28 @@ impl ChatManager {
         self.relisten_port.take()
     }
 
+    /// Reopen the listener [`Self::pause_listening`] closed, on `port`. One
+    /// attempt the user asked for, not an auto-rehost tick: it does not count
+    /// toward giving up on hosting, whose "Stopped listening" toast repeated
+    /// the error the unlock itself reports.
+    pub async fn resume_listening(&mut self, port: u16, privkey: RsaPrivateKey) -> Result<Uuid> {
+        let failures = std::mem::take(&mut self.rehost_failures);
+        let started = self.start_host(port, privkey).await;
+        if started.is_err() {
+            self.rehost_failures = failures;
+        }
+        started
+    }
+
+    /// Reopening the port [`Self::resume_listening_port`] returned failed
+    /// (taken by something else while paused): keep it, so the next unlock
+    /// retries instead of silently never listening again.
+    pub fn resume_listening_failed(&mut self, port: u16) {
+        if self.hosting_port.is_none() {
+            self.relisten_port = Some(port);
+        }
+    }
+
     /// Stop hosting (user action). Drops the UPnP mapping and aborts the
     /// listener task, which otherwise holds the port.
     ///
@@ -745,6 +770,25 @@ impl ChatManager {
         self.sessions.contains_key(&session) && self.ready_sessions.contains(&session)
     }
 
+    /// Ready on this side after the user accepted the peer's code, but
+    /// nothing yet shows the peer accepted *us*: it has sent no frame on this
+    /// session — not its name (a 1.18+ peer announces it the moment it
+    /// accepts), not a message, not a receipt. `is_ready` alone is only our half — the peer may
+    /// still be at its own safety-code prompt, reading nothing. What is
+    /// written meanwhile is not lost (a refusal puts it back in the queue),
+    /// but the UI should not claim both sides verified.
+    pub fn awaiting_peer_verification(&self, chat_id: &Uuid) -> bool {
+        let session = self.session_for_chat(*chat_id);
+        // Session-scoped evidence only: messages from an earlier session say
+        // nothing about a key accepted in this one (a changed key, say).
+        // Only a session whose key the user accepted at a prompt can be
+        // waiting — a returning peer whose key was already trusted here had
+        // ours already too.
+        self.is_ready(chat_id)
+            && self.accepted_at_prompt.contains(&session)
+            && !self.heard_from.contains(&session)
+    }
+
     /// Changes every time a session starts or ends (see `session_epoch`).
     pub fn session_epoch(&self) -> u64 {
         self.session_epoch
@@ -792,6 +836,10 @@ impl ChatManager {
         self.expected_fingerprints.remove(&session_id);
         self.ready_sessions.remove(&session_id);
         self.heard_from.remove(&session_id);
+        // Usually consumed by `Disconnected`; teardowns that send none
+        // (stop hosting, block, delete) would otherwise leave it behind.
+        self.quiet_sessions.remove(&session_id);
+        self.accepted_at_prompt.remove(&session_id);
         self.session_epoch = self.session_epoch.wrapping_add(1);
         self.pending_text_sends.remove(&session_id);
         self.pending_file_sends.remove(&session_id);

@@ -51,6 +51,7 @@ export function humanizeOsError(raw) {
 // [pattern, translated template, names of the captured groups]
 const MESSAGES = [
   [/^Connection error: (.+)$/s, N_("Connection failed: {reason}"), ["reason"], { reason: humanizeOsError }],
+  [/^Accepting new peers, but could not listen on port (\d+): (.+)$/s, N_("Accepting new peers again, but listening on port {port} failed: {reason}"), ["port", "reason"], { reason: humanizeOsError }],
   [/^Could not listen on port (\d+)(?:: (.+))?\.?$/s, N_("Could not listen on port {port}: {reason}"), ["port", "reason"], { reason: humanizeOsError }],
   [/^Stopped hosting — (.+)$/s, N_("Stopped listening: {reason}"), ["reason"], { reason: (r) => translateKnown(r) ?? humanizeOsError(r) }],
   [/^Already listening on port (\d+)$/, N_("Already listening on port {port}"), ["port"]],

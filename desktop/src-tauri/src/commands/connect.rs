@@ -145,14 +145,22 @@ pub(crate) async fn set_locked(
         let mut attempt = 0;
         let enable_mdns = loop {
             let mut mgr = state.manager.lock().await;
-            match mgr.start_host(port, pk.clone()).await {
+            match mgr.resume_listening(port, pk.clone()).await {
                 Ok(_) => break mgr.config.enable_mdns,
                 Err(e) if attempt < 20 && is_port_busy(&e.to_string()) => {
                     drop(mgr);
                     attempt += 1;
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 }
-                Err(e) => return Err(e.to_string()),
+                Err(e) => {
+                    // The door *is* open again — only the listener failed.
+                    // Keep the port so the next toggle retries, and say what
+                    // actually went wrong rather than "unlock failed".
+                    mgr.resume_listening_failed(port);
+                    return Err(format!(
+                        "Accepting new peers, but could not listen on port {port}: {e}"
+                    ));
+                }
             }
         };
         if enable_mdns {

@@ -664,3 +664,50 @@ async fn a_dropped_community_rejoins_on_its_own_with_the_same_password() {
     })
     .await;
 }
+
+/// A community saved before 1.18 as a bare host (no port) was dialled on
+/// 12345; the default is 12346 now. A server still on the old default must
+/// stay reachable: a refused default port falls back to the old one, and the
+/// key is still checked against the pin. Skipped when either port is in use
+/// on this machine, since the test needs 12345 to answer and 12346 to refuse.
+#[tokio::test]
+async fn a_bare_host_saved_before_1_18_still_reaches_a_server_on_12345() {
+    use p2pem_classic::app::party_manager::PartyDial;
+    use std::sync::Arc;
+
+    let Ok(listener) =
+        tokio::net::TcpListener::bind(("127.0.0.1", messenger_core::PORT_DEFAULT)).await
+    else {
+        eprintln!("skipped: 12345 is in use here");
+        return;
+    };
+    if std::net::TcpListener::bind(("127.0.0.1", messenger_core::PARTY_PORT_DEFAULT)).is_err() {
+        eprintln!("skipped: 12346 is in use here");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let state = messenger_server::state::PartyState::load("Old", None, dir.path()).unwrap();
+    let state = Arc::new(tokio::sync::Mutex::new(state));
+    let privkey = Arc::new(rsa_key());
+    tokio::spawn(async move {
+        let _ = messenger_server::run_accept_loop(
+            listener,
+            state,
+            privkey,
+            Arc::new(messenger_server::hub::Hub::new()),
+        )
+        .await;
+    });
+
+    let key = rsa_key();
+    let pin = learn_fingerprint("127.0.0.1:12345", &key).await;
+    let dialled = PartyManager::dial("127.0.0.1", &key, Some(&pin))
+        .await
+        .expect("a bare host falls back to the pre-1.18 port");
+    assert!(matches!(dialled, PartyDial::Verified(_)));
+    // The pin still decides: another key on the fallback port is refused.
+    let wrong = "00".repeat(32);
+    assert!(PartyManager::dial("127.0.0.1", &key, Some(&wrong))
+        .await
+        .is_err());
+}
