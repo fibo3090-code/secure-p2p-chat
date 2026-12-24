@@ -180,11 +180,6 @@ The Tauri 2 desktop app (`p2pem-desktop`) adds a system-webview + IPC surface:
     shipped binary. The input is neither peer-controlled nor present at
     runtime. The app's *own* Tauri path resolves `quick-xml` 0.41.0, which is
     already fixed.
-  - **`proc-macro-error` 1.0.4 unmaintained** (RUSTSEC-2024-0370): a proc
-    macro of `glib-macros`, reached through Tauri's Linux GTK3 backend
-    (`muda`/`tao` → `gtk` → `glib`). Build-time only, never linked into the
-    binary. (The GTK3 bindings' own unmaintained advisories were withdrawn
-    upstream in August 2026; this one was not.)
   - **`paste` 1.0.15 unmaintained** (RUSTSEC-2024-0436): a proc macro, reached
     via `natpmp → netdev → netlink-packet-utils` (Linux NAT-PMP). Build-time
     only.
