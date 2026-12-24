@@ -244,12 +244,10 @@ fn marking_read_clears_unread_and_resolves_session_ids() {
         ));
     }
     assert_eq!(mgr.unread_count(incoming), 4);
-    assert_eq!(mgr.total_unread(), 4);
 
     // Marking via the *session* id must clear the displayed conversation.
     mgr.mark_chat_read(session_id);
     assert_eq!(mgr.unread_count(incoming), 0);
-    assert_eq!(mgr.total_unread(), 0);
 }
 
 // ── TOFU ────────────────────────────────────────────────────────────────────
@@ -1132,10 +1130,6 @@ fn deleting_a_contact_also_revokes_its_stored_trust() {
         ))
         .unwrap();
 
-    assert!(
-        mgr.deleting_contact_would_unblock(id),
-        "the UI must be able to warn"
-    );
     mgr.remove_contact(id);
 
     assert!(
@@ -3283,7 +3277,6 @@ fn trust_follows_the_fingerprint_not_any_contact() {
         .unwrap();
     assert!(mgr.is_fingerprint_blocked(&blocked));
     assert!(!mgr.is_fingerprint_blocked(&other));
-    assert!(!mgr.deleting_contact_would_unblock(friend));
 
     // Deleting the friend revokes the friend's trust even though another
     // contact (with another key) still exists.

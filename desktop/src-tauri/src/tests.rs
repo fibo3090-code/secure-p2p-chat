@@ -751,7 +751,6 @@ fn frontend_payload_keys_bind_to_command_args() {
         "list_contacts",
         "list_discovered_peers",
         "my_addresses",
-        "my_identity",
         "my_invite_link",
         "lock_state",
         "pending_fingerprint",
@@ -1036,14 +1035,14 @@ fn display_name_changes_are_persisted_and_validated() {
         .ipc("set_display_name", json!({ "name": "  Alice  " }))
         .expect("set_display_name");
     assert_eq!(status["name"], "Alice", "name should be trimmed");
-    assert_eq!(h.ipc("my_identity", json!({})).unwrap()["name"], "Alice");
+    assert_eq!(h.ipc("auth_status", json!({})).unwrap()["name"], "Alice");
 
     // Whitespace-only names are refused and leave the identity untouched.
     let err = h
         .ipc("set_display_name", json!({ "name": "   " }))
         .expect_err("blank name accepted");
     assert!(!err_text(&err).is_empty());
-    assert_eq!(h.ipc("my_identity", json!({})).unwrap()["name"], "Alice");
+    assert_eq!(h.ipc("auth_status", json!({})).unwrap()["name"], "Alice");
 }
 
 #[test]
@@ -1756,6 +1755,15 @@ impl Harness {
             .cloned()
     }
 
+    /// Joined *and* the channel list has arrived: it follows in its own frame,
+    /// so a test that reads `channels[0]` as soon as the status says "joined"
+    /// fails now and then.
+    fn has_channels(&self, sid: &str) -> bool {
+        self.party_server(sid).is_some_and(|s| {
+            s["status"] == "joined" && s["channels"].as_array().is_some_and(|c| !c.is_empty())
+        })
+    }
+
     /// What the poll loop does on a tick: record a community once it is joined.
     fn poll_parties_once(&self) {
         let ctx = crate::PollContext::from_bridge(&self.bridge());
@@ -1824,10 +1832,7 @@ fn party_join_is_two_steps_and_pins_only_after_a_real_join() {
         "pinned before joining"
     );
 
-    h.pump_party("joined", |h| {
-        h.party_server(&sid)
-            .is_some_and(|s| s["status"] == "joined")
-    });
+    h.pump_party("joined", |h| h.has_channels(&sid));
     h.poll_parties_once();
     let saved = h.ipc("party_saved", json!({})).unwrap();
     assert_eq!(
@@ -2141,10 +2146,7 @@ fn community_file_upload_and_download_cores() {
         .as_str()
         .unwrap()
         .to_string();
-    h.pump_party("joined", |h| {
-        h.party_server(&sid)
-            .is_some_and(|s| s["status"] == "joined")
-    });
+    h.pump_party("joined", |h| h.has_channels(&sid));
     let channel = h.party_server(&sid).unwrap()["channels"][0]["id"]
         .as_str()
         .unwrap()
@@ -3359,10 +3361,7 @@ fn a_community_file_is_shared_and_saved_under_a_name_that_shows_what_it_is() {
         .as_str()
         .unwrap()
         .to_string();
-    h.pump_party("joined", |h| {
-        h.party_server(&sid)
-            .is_some_and(|s| s["status"] == "joined")
-    });
+    h.pump_party("joined", |h| h.has_channels(&sid));
     let channel = h.party_server(&sid).unwrap()["channels"][0]["id"]
         .as_str()
         .unwrap()
@@ -3739,10 +3738,7 @@ fn a_mistyped_manual_join_keeps_the_saved_community_password() {
             .to_string()
     };
     let sid = join("community-pass");
-    h.pump_party("joined", |h| {
-        h.party_server(&sid)
-            .is_some_and(|s| s["status"] == "joined")
-    });
+    h.pump_party("joined", |h| h.has_channels(&sid));
     h.poll_parties_once();
     assert_eq!(
         h.ipc("party_saved", json!({})).unwrap()[0]["hasPassword"],

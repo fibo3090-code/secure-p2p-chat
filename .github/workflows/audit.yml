@@ -172,6 +172,23 @@ jobs:
               --title "$TITLE" --body "$body"
           fi
 
+      # The other half of "one issue": left open once everything passes again, it
+      # says "failing" for weeks and teaches people to skip it.
+      - name: Close the report once everything passes
+        if: steps.audit.outputs.failed == '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TITLE: 'Scheduled audit is failing'
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+              --search "$TITLE in:title author:app/github-actions" \
+              --json number -q '.[].number' |
+            while read -r number; do
+              gh issue close "$number" --repo "$GITHUB_REPOSITORY" \
+                --comment "Every check passed in [this run]($RUN_URL)."
+            done
+
       - name: Fail the run if anything was found
         if: steps.audit.outputs.failed == '1'
         run: |

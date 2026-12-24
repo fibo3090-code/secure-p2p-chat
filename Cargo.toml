@@ -84,7 +84,7 @@ ratatui-crossterm = { version = "0.1.0", features = ["crossterm_0_29"] }
 # the unstable `cfg_select`. That stopped being true — 0.38.2 defines its own
 # `cfg_select!` macro, "Just to keep MSRV low" — and was doubly stale once the
 # floor moved to 1.89.
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 # Utilities
 anyhow = "1"
@@ -103,21 +103,18 @@ rfd = "0.18.0"
 # Desktop notifications
 notify-rust = "4"
 
-# QR code generation and scanning
-qrcode = { version = "0.14.0", default-features = false, features = ["image"] }
-image = { version = "0.25.9", default-features = false, features = ["png"] }
+# Clipboard
 arboard = "3"
 chacha20poly1305 = "0.10.1"
 
 # Local peer discovery (mDNS/Bonjour)
-mdns-sd = "0.21"
+mdns-sd = "0.22"
 igd-next = { version = "0.18", features = ["aio_tokio"] }
 natpmp = "0.5"
 hostname = "0.4"
 unicode-width = "0.2"
 
 # Dev / testing
-tokio-test = "0.4"
 tempfile = "3"
 proptest = "1"
 

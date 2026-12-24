@@ -23,7 +23,6 @@ ignore = [
     # crypto-bigint and is listed as patched, so the entry was removed.
     "RUSTSEC-2024-0436", # paste unmaintained (proc-macro, build-time). Reached
                          # via natpmp -> netdev -> netlink-packet-utils (Linux).
-                         # `image` no longer pulls it: it is built PNG-only.
     "RUSTSEC-2025-0141", # bincode unmaintained (direct in core, migration pending)
     # chrono unmaintained (announced upstream, chronotope/chrono#1768; no
     # release is affected by a known vulnerability). A direct dependency of
@@ -33,10 +32,6 @@ ignore = [
     # `time`/`jiff` is a format-compatibility migration, not a bump.
     # Unmaintained, not vulnerable (accepted 2026-11-23).
     "RUSTSEC-2026-0543",
-    # glib 0.18 `VariantStrIter` unsoundness, fixed in 0.20. Pinned by Tauri's
-    # Linux GTK3 backend (tao / muda / wry -> gtk 0.18); nothing here iterates
-    # GVariant strings. Goes when Tauri moves off GTK3.
-    "RUSTSEC-2024-0429",
     # RUSTSEC-2024-0411 through -0420 (the gtk-rs GTK3 binding family: gtk,
     # gdk, atk, gtk-sys, gdk-sys, atk-sys, gdkx11, gdkx11-sys, gdkwayland-sys,
     # gtk3-macros) were accepted here as unmaintained. All ten were **withdrawn
@@ -49,7 +44,6 @@ ignore = [
     # reinstate them, they will fire again and want a fresh entry with a reason
     # written at that time, which is the whole point of not leaving dead ones
     # here.
-    "RUSTSEC-2024-0370", # proc-macro-error unmaintained (transitive, build-time only)
     # RUSTSEC-2025-0075/-0080/-0081/-0098/-0100 (the unic-* family) were
     # accepted here as unmaintained and transitive. The October 2026 Tauri
     # minor bumps dropped the chain that reached them, so they stopped firing

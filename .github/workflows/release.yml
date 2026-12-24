@@ -62,9 +62,11 @@ jobs:
   create-release:
     name: Draft the release
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Mostly the wait for CI below.
+    timeout-minutes: 100
     permissions:
       contents: write # create the draft
+      checks: read # the CI verdict on this commit
     steps:
       - name: Checkout
         # actions/checkout v4
@@ -84,6 +86,38 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME does not match the workspace version $manifest_version"
             exit 1
           fi
+
+      # A tag can name any commit, tested or not, and nothing here used to look.
+      # Asks for the same aggregate check that protects `main`. Waits, because a
+      # tag is usually pushed right after the merge, while CI on `main` is still
+      # running.
+      - name: CI must be green on this commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          verdict() {
+            gh api -X GET "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" \
+              -f check_name='All checks passed' -f filter=latest \
+              --jq '[.check_runs[] | select(.app.slug == "github-actions")]
+                    | sort_by(.started_at) | last
+                    | if . == null then "missing" else (.conclusion // "running") end'
+          }
+          for _ in $(seq 1 90); do
+            result="$(verdict)" || result="unreadable"
+            case "$result" in
+              success)
+                echo "CI passed on $GITHUB_SHA"
+                exit 0 ;;
+              missing|running|unreadable)
+                echo "CI verdict: $result; waiting"
+                sleep 60 ;;
+              *)
+                echo "::error::CI ended with '$result' on $GITHUB_SHA. Fix it and tag a commit that passes."
+                exit 1 ;;
+            esac
+          done
+          echo "::error::no CI verdict on $GITHUB_SHA after 90 minutes. Tag a commit of main, or run CI on this one and re-run this job."
+          exit 1
 
       - name: Compose release notes
         run: |
@@ -178,35 +212,9 @@ jobs:
         # actions/checkout v4
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 
-      # Bounded and retried, like every other apt call in this repository. This
-      # was the one left bare: `timeout-minutes` eventually stops it, but a
-      # ninety-minute hang that reports nothing is a worse failure than a
-      # four-minute one that says which mirror stalled. `-k 30` because apt
-      # ignores SIGTERM mid-transaction, and `dpkg --configure -a` repairs the
-      # lock the kill leaves behind.
       - name: Install Linux dependencies
         if: startsWith(matrix.platform, 'ubuntu')
-        run: |
-          export DEBIAN_FRONTEND=noninteractive
-          for attempt in 1 2 3; do
-            echo "::group::apt attempt $attempt"
-            if [ "$attempt" -gt 1 ]; then
-              sudo dpkg --configure -a || true
-            fi
-            if timeout -k 30 240 sudo -E apt-get update \
-               && timeout -k 30 420 sudo -E apt-get install -y \
-                 libgtk-3-dev libwayland-dev libxkbcommon-dev \
-                 libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev \
-                 libayatana-appindicator3-dev patchelf; then
-              echo "::endgroup::"
-              exit 0
-            fi
-            echo "::endgroup::"
-            echo "apt attempt $attempt failed or timed out"
-            sleep $((attempt * 15))
-          done
-          echo "::error::apt-get failed three times; this is an infrastructure problem, not the diff"
-          exit 1
+        run: ./scripts/install-linux-deps.sh libwayland-dev libxkbcommon-dev patchelf
 
       - name: Install Node
         # actions/setup-node v4

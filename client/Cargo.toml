@@ -61,10 +61,6 @@ directories = { workspace = true }
 # Desktop notifications (the manager raises them; the shell decides when)
 notify-rust = { workspace = true }
 
-# QR codes for invite links, rendered to a PNG
-qrcode = { workspace = true }
-image = { workspace = true }
-
 # Terminal clipboard + width-correct rendering
 arboard = { workspace = true }
 unicode-width = { workspace = true }
@@ -82,6 +78,7 @@ p2pem-classic = { path = ".", features = ["test-support"] }
 # The Community server, so `tests/it/party.rs` can stand a real one up in
 # process. Acyclic: the server depends only on messenger-core.
 messenger-server = { workspace = true }
-tokio-test = { workspace = true }
+# Paused time in tests.
+tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
 proptest = { workspace = true }

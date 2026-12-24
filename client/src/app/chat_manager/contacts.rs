@@ -203,13 +203,6 @@ impl ChatManager {
         tracing::debug!(remaining_contacts = %self.contacts.len(), "Contact removed");
     }
 
-    /// Whether deleting this contact would also lift a block (for the dialog).
-    pub fn deleting_contact_would_unblock(&self, contact_id: Uuid) -> bool {
-        self.contacts
-            .get(&contact_id)
-            .is_some_and(|c| c.trust_state == TrustState::Blocked)
-    }
-
     /// Get a contact
     pub fn get_contact(&self, contact_id: Uuid) -> Option<&Contact> {
         self.contacts.get(&contact_id)
