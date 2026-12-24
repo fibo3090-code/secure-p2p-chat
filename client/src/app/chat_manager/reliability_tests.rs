@@ -44,6 +44,9 @@ fn reload(dir: &Path, path: &Path) -> ChatManager {
     let mut mgr = manager_in(dir, false);
     mgr.set_history_key(KEY);
     mgr.load_history_auto(path, &KEY).unwrap();
+    // macOS temp folders are under /var, which loading refuses as a download
+    // folder and replaces with the user's own.
+    mgr.config.download_dir = dir.join("downloads");
     mgr
 }
 
