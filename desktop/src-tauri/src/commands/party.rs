@@ -585,20 +585,21 @@ pub(crate) async fn party_leave(
     ensure_ready(&state)?;
     let sid = parse_id(&server)?;
     let mut party = state.party.lock().await;
-    let address = party.server(sid).map(|c| c.address.clone());
-    if !party.remove_server(sid) {
-        return Err("unknown server".to_string());
-    }
+    let address = party
+        .server(sid)
+        .map(|c| c.address.clone())
+        .ok_or("unknown server")?;
     // Rewritten with the community lock still held: the poll loop upserts
     // entries and seals passwords under that lock, and a read-modify-write
     // racing it could put back the entry just left or drop another
     // community's pin.
-    if let Some(addr) = address {
-        let mut list = load_saved_parties(&state.parties_path)?;
-        list.retain(|p| !p.address.eq_ignore_ascii_case(&addr));
-        save_saved_parties(&state.parties_path, &list);
-    }
-    drop(party);
+    //
+    // The file goes first: leaving on screen while the entry stays on disk is a
+    // community that comes back at the next launch.
+    let mut list = load_saved_parties(&state.parties_path)?;
+    list.retain(|p| !p.address.eq_ignore_ascii_case(&address));
+    save_saved_parties(&state.parties_path, &list)?;
+    party.remove_server(sid);
     Ok(())
 }
 

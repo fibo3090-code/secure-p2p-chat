@@ -1010,8 +1010,15 @@ impl TuiApp {
             TuiOverlay::ConfirmClearHistory => match key.code {
                 KeyCode::Char('y') | KeyCode::Enter => {
                     let path = self.history_path.clone();
-                    self.chat_manager.clear_history(&path);
-                    self.toast(ToastLevel::Info, "History cleared".to_string());
+                    match self.chat_manager.clear_history(&path) {
+                        Ok(()) => self.toast(ToastLevel::Info, "History cleared".to_string()),
+                        Err(e) => self.toast(
+                            ToastLevel::Error,
+                            format!(
+                                "Cleared on screen only; the saved history is still on disk: {e}"
+                            ),
+                        ),
+                    }
                     self.overlay = TuiOverlay::None;
                 }
                 _ => self.overlay = TuiOverlay::None,
@@ -1488,12 +1495,22 @@ impl TuiApp {
         // `confirm_fingerprint` stores an accepted fingerprint on the right
         // conversation itself (on the host that is not `chat_id`, which names
         // the session).
-        if accept {
-            let _ = self.chat_manager.confirm_fingerprint(chat_id, true);
-            self.toast(ToastLevel::Success, "Fingerprint accepted".to_string());
+        let answered = if accept {
+            self.chat_manager.confirm_fingerprint(chat_id, true)
         } else {
-            let _ = self.chat_manager.reject_fingerprint(chat_id);
-            self.toast(ToastLevel::Warning, "Fingerprint rejected".to_string());
+            self.chat_manager.reject_fingerprint(chat_id)
+        };
+        match answered {
+            Ok(()) if accept => self.toast(ToastLevel::Success, "Fingerprint accepted".to_string()),
+            Ok(()) => self.toast(ToastLevel::Warning, "Fingerprint rejected".to_string()),
+            // The peer hung up while the prompt was on screen.
+            Err(e) => {
+                tracing::warn!("fingerprint answer not delivered: {e}");
+                self.toast(
+                    ToastLevel::Error,
+                    "That connection has already ended; your answer did not reach it.".to_string(),
+                );
+            }
         }
         self.overlay = TuiOverlay::None;
         self.save_history_now();
@@ -2356,7 +2373,8 @@ mod tests {
                 fingerprint: "00".repeat(32),
                 password: None,
             }],
-        );
+        )
+        .unwrap();
         app.execute_command(TuiCommand::PartyConnect {
             address: address.clone(),
             username: "tui".into(),
@@ -2616,14 +2634,34 @@ mod tests {
         assert!(app.history_path.exists());
     }
 
-    /// JOURNEY-03: `:wipe` checks the password, asks once more (Ctrl+Y only),
-    /// then deletes everything and quits.
     fn last_toast(app: &TuiApp) -> String {
         app.chat_manager
             .toasts
             .last()
             .map(|t| t.message.clone())
             .unwrap_or_default()
+    }
+
+    /// "Fingerprint accepted" and "History cleared" were shown whatever
+    /// happened: for a peer that had already hung up, and for a file still
+    /// holding every message.
+    #[test]
+    fn a_failed_answer_or_clear_is_not_announced_as_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new_in(Some(dir.path().to_path_buf()), LogBuffer::new()).unwrap();
+        app.resolve_fingerprint(Uuid::new_v4(), true);
+        assert!(last_toast(&app).contains("already ended"));
+
+        app.chat_manager.set_history_key(rand::random());
+        let _ = std::fs::remove_file(&app.history_path);
+        std::fs::create_dir_all(app.history_path.join("in the way")).unwrap();
+        app.overlay = TuiOverlay::ConfirmClearHistory;
+        app.handle_overlay_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(
+            last_toast(&app).contains("still on disk"),
+            "{}",
+            last_toast(&app)
+        );
     }
 
     /// The contact commands act on the contact the user named — by list
@@ -3240,6 +3278,8 @@ mod tests {
         drop(other);
     }
 
+    /// JOURNEY-03: `:wipe` checks the password, asks once more (Ctrl+Y only),
+    /// then deletes everything and quits.
     #[tokio::test]
     async fn wipe_checks_the_password_confirms_then_deletes_everything() {
         let dir = tempfile::tempdir().unwrap();

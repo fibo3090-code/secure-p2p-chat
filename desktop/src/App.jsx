@@ -190,14 +190,21 @@ function AppShell() {
 
   const ready = auth?.state === "ready";
 
-  // An unreadable history file blocks saving until the user decides; ask once
-  // per unlock and keep the banner up until it is resolved.
+  // The history cannot be read, or can no longer be written: the banner stays
+  // up until it is resolved. Asked at unlock, and again whenever the bridge
+  // says that saving started or stopped failing, or held back a close.
   const [historyIssue, setHistoryIssue] = useState(null);
   useEffect(() => {
-    if (!ready) return;
-    api.historyStatus()
-      .then((s) => setHistoryIssue(s && s.error ? s : null))
-      .catch(() => {});
+    if (!ready) return undefined;
+    let live = true;
+    const check = () => {
+      api.historyStatus()
+        .then((s) => { if (live) setHistoryIssue(s && (s.error || s.save_error) ? s : null); })
+        .catch(() => {});
+    };
+    const un = onBridge("history-status", check);
+    check();
+    return () => { live = false; un.then((f) => f()); };
   }, [ready]);
 
   // Tell the bridge what is on screen. ChatManager owns no window handle, so

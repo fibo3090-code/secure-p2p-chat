@@ -9,6 +9,7 @@
 //! [`PartyState::load`] opens the database, imports a legacy `party_state.json`
 //! snapshot once, and rebuilds the model from the tables.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -390,6 +391,11 @@ pub struct PartyState {
     owner_claim: Option<String>,
     /// When present, mutations are mirrored to this database.
     db: Option<Connection>,
+    /// Set when a mirrored write fails (see [`Self::with_tx_or_undo`]).
+    write_failed: Cell<bool>,
+    /// Blobs whose last reference went during the open transaction. Their bytes
+    /// are deleted once it commits: a rollback brings the reference back.
+    released_blobs: Vec<String>,
     /// When present, blob bytes are mirrored to files under this directory.
     blob_dir: Option<PathBuf>,
     /// Recent channel creations per member, for the burst limit. In memory
@@ -437,6 +443,8 @@ impl PartyState {
             // A fresh server has no members, so no Owner: it needs a claim.
             owner_claim: Some(new_owner_claim_token()),
             db: None,
+            write_failed: Cell::new(false),
+            released_blobs: Vec::new(),
             blob_dir: None,
             channel_creations: HashMap::new(),
             write_rate: WriteBuckets::default(),
@@ -775,7 +783,7 @@ impl PartyState {
     /// strictly below your own), and always refuses to change the owner's — an
     /// admin who could demote the owner would own the server.
     pub fn set_role(&mut self, actor: Uuid, target: Uuid, role: Role) -> Result<String, String> {
-        self.with_tx(|s| s.set_role_in_tx(actor, target, role))
+        self.with_tx_or_undo(|s| s.set_role_in_tx(actor, target, role))
     }
 
     fn set_role_in_tx(&mut self, actor: Uuid, target: Uuid, role: Role) -> Result<String, String> {
@@ -1013,7 +1021,7 @@ impl PartyState {
         members: Vec<Uuid>,
         now: Instant,
     ) -> Result<ChannelInfo, String> {
-        self.with_tx(|s| s.create_channel_of_kind_in_tx(creator, name, kind, members, now))
+        self.with_tx_or_undo(|s| s.create_channel_of_kind_in_tx(creator, name, kind, members, now))
     }
 
     fn create_channel_of_kind_in_tx(
@@ -1085,7 +1093,7 @@ impl PartyState {
         kind: ChannelKind,
         members: Vec<Uuid>,
     ) -> Result<String, String> {
-        self.with_tx(|s| s.set_channel_access_in_tx(actor, channel, kind, members))
+        self.with_tx_or_undo(|s| s.set_channel_access_in_tx(actor, channel, kind, members))
     }
 
     fn set_channel_access_in_tx(
@@ -1119,7 +1127,7 @@ impl PartyState {
     pub fn delete_channel(&mut self, actor: Uuid, channel: Uuid) -> Result<String, String> {
         // One transaction: the blob refcounts released below and the rows
         // removed with the channel must not be able to disagree after a crash.
-        self.with_tx(|s| s.delete_channel_in_tx(actor, channel))
+        self.with_tx_or_undo(|s| s.delete_channel_in_tx(actor, channel))
     }
 
     fn delete_channel_in_tx(&mut self, actor: Uuid, channel: Uuid) -> Result<String, String> {

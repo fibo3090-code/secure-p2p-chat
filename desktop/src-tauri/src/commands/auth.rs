@@ -240,6 +240,12 @@ pub(crate) struct HistoryStatus {
     /// `Some(reason)` when the file exists but could not be read; saving is
     /// blocked until [`set_aside_history`].
     error: Option<String>,
+    /// `Some(reason)` while saving fails (a full disk, a folder made
+    /// read-only): what was said since the last good save is only in memory.
+    save_error: Option<String>,
+    /// A close was held back because of `save_error`; the next one goes
+    /// through and loses it.
+    close_warned: bool,
     path: String,
 }
 
@@ -248,9 +254,17 @@ pub(crate) async fn history_status(
     state: tauri::State<'_, Bridge>,
 ) -> Result<HistoryStatus, String> {
     ensure_ready(&state)?;
-    let mgr = state.manager.lock().await;
+    let error = state
+        .manager
+        .lock()
+        .await
+        .history_load_error()
+        .map(str::to_string);
+    let saved = lock_or_recover(&state.saved_sig);
     Ok(HistoryStatus {
-        error: mgr.history_load_error().map(str::to_string),
+        error,
+        save_error: saved.error.clone(),
+        close_warned: saved.close_warned,
         path: state.history_path.display().to_string(),
     })
 }

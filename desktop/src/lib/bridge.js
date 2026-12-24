@@ -395,10 +395,14 @@ function makeMock() {
     },
     setDisplayName: async (name) => ({ state: authState, name, fingerprint: "A1B2C3D4E5F6A1B2C3D4E5F6A1B2C3D4E5F6A1B2C3D4E5F6A1B2C3D4E5F6A1B2" }),
     exportIdentity: async () => "C:\\Users\\you\\p2pem-identity-backup.json",
-    // `?mockHistory=error` previews the unreadable-history banner.
+    // `?mockHistory=error` previews the unreadable-history banner,
+    // `?mockHistory=unsaved` the one for a history that cannot be written.
     historyStatus: async () => ({
       error: new URLSearchParams(location.search).get("mockHistory") === "error"
         ? "Unsupported history version: 9.0" : null,
+      save_error: new URLSearchParams(location.search).get("mockHistory") === "unsaved"
+        ? "No space left on device (os error 28)" : null,
+      close_warned: false,
       path: "C:\\Users\\you\\AppData\\Roaming\\chat-p2p\\P2PEM\\data\\history.json.enc",
     }),
     setAsideHistory: async () => "C:\\Users\\you\\…\\history.json.enc.unreadable-20261103T120000Z",

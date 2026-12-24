@@ -334,6 +334,83 @@ fn an_unreadable_history_survives_unlock_and_can_be_set_aside() {
     assert!(h.ipc("history_status", json!({})).unwrap()["error"].is_null());
 }
 
+/// Make `path` impossible to write, the way a failed rename over it is (a
+/// permission bit would not stop a test running as root).
+fn block_writes(path: &std::path::Path) {
+    let _ = std::fs::remove_file(path);
+    std::fs::create_dir_all(path.join("in the way")).unwrap();
+}
+
+/// A history that can no longer be written was only logged: the user went on
+/// talking, and lost all of it at the next restart. The failure is reported,
+/// announced once, retried even when nothing changes, and cleared by the first
+/// save that works.
+#[test]
+fn a_history_that_stops_saving_is_reported_until_it_saves_again() {
+    use tauri::Listener;
+    let h = ready_harness();
+    let chat = h.seed_chat_with_incoming("Peer", 0);
+    let history = h.bridge_history_path();
+    let ctx = crate::PollContext::from_bridge(&h.bridge());
+    let handle = h._app.handle().clone();
+    let told: Arc<StdMutex<usize>> = Arc::default();
+    let count = told.clone();
+    handle.listen_any("history-status", move |_| *count.lock().unwrap() += 1);
+    let mut state = crate::PollState::new();
+    let mut tick = || {
+        state.last_save = std::time::Instant::now() - crate::HISTORY_SAVE_MIN_INTERVAL;
+        tauri::async_runtime::block_on(ctx.tick(&handle, &mut state));
+        std::mem::take(&mut *told.lock().unwrap())
+    };
+    let status = || h.ipc("history_status", json!({})).unwrap();
+
+    assert_eq!(tick(), 0, "a working save raised an alarm");
+    assert!(status()["save_error"].is_null());
+
+    block_writes(&history);
+    h.ipc("rename_chat", json!({ "id": chat, "title": "Renamed" }))
+        .unwrap();
+    assert!(status()["save_error"].is_string(), "{}", status());
+    assert_eq!(tick(), 1, "the interface was not told");
+    assert_eq!(tick(), 0, "told again with nothing new to say");
+
+    std::fs::remove_dir_all(&history).unwrap();
+    assert_eq!(tick(), 1, "the interface was not told it works again");
+    assert!(status()["save_error"].is_null());
+    assert!(history.is_file(), "nothing was written on the retry");
+}
+
+/// Closing while the history cannot be saved destroys it, so the first attempt
+/// is held back and explained. The second goes through: a user who cannot fix
+/// the disk must still be able to quit.
+#[test]
+fn closing_with_an_unsaved_history_is_held_back_once() {
+    let h = ready_harness();
+    h.seed_chat_with_incoming("Peer", 1);
+    let close = || {
+        let b = h.bridge();
+        tauri::async_runtime::block_on(crate::flush_before_close(
+            &b.manager,
+            &b.history_path,
+            &b.saved_sig,
+        ))
+    };
+    let warned = || h.ipc("history_status", json!({})).unwrap()["close_warned"] == true;
+
+    assert!(close(), "a saved history held the window open");
+    block_writes(&h.bridge_history_path());
+    assert!(!close(), "closed over an unsaved history without a word");
+    assert!(warned());
+    assert!(close(), "the second close was refused too");
+
+    // Saving works again, then breaks again: a new outage is a new warning.
+    std::fs::remove_dir_all(h.bridge_history_path()).unwrap();
+    assert!(close());
+    assert!(!warned());
+    block_writes(&h.bridge_history_path());
+    assert!(!close());
+}
+
 /// JOURNEY-03 / DOC-02: deleting everything needs the password and the typed
 /// word, removes the files, and nothing written afterwards brings them back.
 #[test]
@@ -1744,6 +1821,17 @@ fn party_join_is_two_steps_and_pins_only_after_a_real_join() {
         .any(|m| m["text"] == "hello")
     });
 
+    // A list that cannot be rewritten keeps the community on screen: gone from
+    // the screen only, it would be back at the next launch.
+    let parties = h.bridge().parties_path.clone();
+    let kept = std::fs::read(&parties).unwrap();
+    std::fs::remove_file(&parties).unwrap();
+    block_writes(&parties);
+    assert!(h.ipc("party_leave", json!({ "server": sid })).is_err());
+    assert!(h.party_server(&sid).is_some());
+    std::fs::remove_dir_all(&parties).unwrap();
+    std::fs::write(&parties, kept).unwrap();
+
     // Leaving removes the server and its saved entry.
     h.ipc_binds("party_leave", json!({ "server": sid }))
         .expect("leave");
@@ -1862,7 +1950,8 @@ fn a_saved_community_is_rejoined_after_a_restart_without_its_password() {
             ),
             fingerprint: other_fp,
         },
-    );
+    )
+    .unwrap();
     h.join_saved_parties_once();
     h.pump_party("refused", |h| {
         h.ipc("party_list", json!({}))
@@ -3687,7 +3776,8 @@ fn a_changed_server_key_at_launch_is_shown_not_swallowed() {
             password: None,
             fingerprint: "00".repeat(32),
         },
-    );
+    )
+    .unwrap();
     h.join_saved_parties_once();
     let listed = |h: &Harness| -> Option<Value> {
         h.ipc("party_list", json!({}))
