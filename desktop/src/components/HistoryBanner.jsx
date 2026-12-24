@@ -36,7 +36,7 @@ export function HistoryBanner({ issue, onSetAside }) {
         {t("It has not been changed, and nothing is being saved over it — new messages from this session will not be kept until you decide.")}
         {" "}{t("This usually means the file was written by a newer version of the app, or it was not fully downloaded from a cloud folder. Installing the newer version again, or making the file available offline, will bring it back.")}
         <div className="history-banner-detail">
-          <code>{issue.path}</code> — {issue.error}
+          <code>{issue.path}</code> — {friendlyError(issue.error)}
         </div>
         {err && <div className="history-banner-err">{err}</div>}
       </div>

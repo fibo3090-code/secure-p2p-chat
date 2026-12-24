@@ -1,8 +1,7 @@
 // Fingerprint (TOFU) verification — colored safety grid + the hex code, with
 // accept/reject. Driven by the bridge's `fingerprint-request` event.
 import { useState, useEffect, useRef } from "react";
-import { Modal, Button } from "./ui.jsx";
-import { Icon } from "../lib/Icon.jsx";
+import { FormError, Modal, Button } from "./ui.jsx";
 import { SafetyGrid } from "./SafetyGrid.jsx";
 import { api, friendlyError, normalizeTransport } from "../lib/bridge.js";
 import { useT } from "../i18n/I18n.jsx";
@@ -82,7 +81,7 @@ function subtitle(changed, warning, unknown, first) {
 
 function trustLabel(busy, alarm) {
   if (busy) return t("Working…");
-  return alarm ? t("Codes match — trust this new key") : t("Codes match — trust");
+  return alarm ? t("The codes match — trust this new key") : t("The codes match");
 }
 
 const LOOKUP_TIMEOUT_MS = 400;
@@ -250,7 +249,7 @@ export function Verify({ req, onClose }) {
               onChange={(e) => setName(e.target.value)} />
           </label>
         )}
-        {err && <div className="onb-err"><Icon name="alert" size={13} /> {err}</div>}
+        <FormError>{err}</FormError>
         {/* Both outcomes are real choices, so neither is an afterthought —
             rejecting a connection you could not verify is the correct action,
             not an edge case. Reject is the tinted danger button rather than a

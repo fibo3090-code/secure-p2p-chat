@@ -156,7 +156,7 @@ describe("Contacts", () => {
 
     await userEvent.type(box, "chat-p2p://invite/v1");
     await userEvent.click(add);
-    await vi.waitFor(() => expect(shown().some((t) => /unsigned invite link/.test(t.message) && t.level === "error")).toBe(true));
+    await vi.waitFor(() => expect(shown().some((t) => /unsigned invite link/.test(t.message) && t.level === "warning")).toBe(true));
 
     shown().forEach((t) => dismiss(t.id));
     await userEvent.type(box, "chat-p2p://invite/v2");

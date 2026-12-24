@@ -179,19 +179,19 @@ describe("Parties — a joined community", () => {
       partyList: [joinedServer], partySaved: [], partyHistory: [], partyDmHistory: [],
     });
     render(<Parties />);
-    await screen.findByLabelText(/^Message # general/);
+    await screen.findByLabelText(/^Message #general/);
     await userEvent.click(screen.getByTitle("Direct message nova"));
-    const dmBox = await screen.findByLabelText(/^Message ✉ nova/);
+    const dmBox = await screen.findByLabelText(/^Message nova/);
     await userEvent.type(dmBox, "only for nova");
 
     await userEvent.click(screen.getByTitle("#general"));
-    const channelBox = await screen.findByLabelText(/^Message # general/);
+    const channelBox = await screen.findByLabelText(/^Message #general/);
     expect(channelBox.value).toBe("");
     await userEvent.type(channelBox, "{Enter}");
     expect(api.partyPost).not.toHaveBeenCalled();
 
     await userEvent.click(screen.getByTitle("Direct message nova"));
-    expect((await screen.findByLabelText(/^Message ✉ nova/)).value).toBe("only for nova");
+    expect((await screen.findByLabelText(/^Message nova/)).value).toBe("only for nova");
   });
 
   // UI-04: every selection change and every `party-updated` tick starts a
@@ -237,10 +237,46 @@ describe("Parties — a joined community", () => {
     expect(await screen.findByText("Operator can read messages")).toBeTruthy();
   });
 
+  it("separates days, opens links, and says who wrote what", async () => {
+    const at = (iso, text, from_me = false) =>
+      ({ sender_name: from_me ? "you" : "nova", from_me, kind: "text", text, size: null, timestamp: new Date(iso).getTime() });
+    installApi({
+      partyList: [joinedServer], partySaved: [],
+      partyHistory: [at("2026-01-01T10:00:00", "see https://example.org/a"), at("2026-01-01T11:00:00", "same day", true), at("2026-01-02T09:00:00", "next day")],
+    });
+    render(<Parties />);
+    const log = await screen.findByRole("log");
+    await within(log).findByText("same day");
+    expect(within(log).getByRole("link", { name: /example\.org/ })).toBeTruthy();
+    expect(within(log).getAllByRole("separator")).toHaveLength(2);
+    expect(within(log).getByText("same day").closest(".msg-bubble").textContent).toMatch(/^You: /);
+  });
+
+  // Joining swaps the form for the community; without this the keyboard was
+  // left on a button that no longer existed, at the top of the page.
+  it("moves focus to what replaced the form", async () => {
+    let list = [];
+    const partyJoin = vi.fn(async (_a, _u, _p, fp) => {
+      if (!fp) return { status: "verify", fingerprint: "aa".repeat(32) };
+      list = [joinedServer];
+      return { status: "joined", id: "s1" };
+    });
+    installApi({ partyList: async () => list, partySaved: [], partyHistory: [], partyJoin });
+    render(<Parties />);
+    await userEvent.type(await screen.findByLabelText("Server address"), "10.0.0.5:12345");
+    await userEvent.type(screen.getByLabelText("Username"), "me");
+    await userEvent.click(screen.getByRole("button", { name: /Connect & join/ }));
+    const card = await screen.findByText("Verify this community server");
+    expect(document.activeElement).toBe(card);
+    await userEvent.click(screen.getByRole("button", { name: /The fingerprint matches/ }));
+    const title = await screen.findByRole("heading", { level: 1, name: "#general" });
+    await waitFor(() => expect(document.activeElement).toBe(title));
+  });
+
   it("posts to the active channel and clears the composer", async () => {
     const api = installApi({ partyList: [joinedServer], partySaved: [], partyHistory: [] });
     render(<Parties />);
-    const box = await screen.findByLabelText(/^Message/);
+    const box = await screen.findByLabelText(/^Message #/);
     await userEvent.type(box, "hello");
     await userEvent.keyboard("{Enter}");
     await waitFor(() => expect(api.partyPost).toHaveBeenCalledWith("s1", "ch1", "hello"));
@@ -253,7 +289,7 @@ describe("Parties — a joined community", () => {
       partyPost: async () => { throw new Error("this channel is locked"); },
     });
     render(<Parties />);
-    const box = await screen.findByLabelText(/^Message/);
+    const box = await screen.findByLabelText(/^Message #/);
     await userEvent.type(box, "hello");
     await userEvent.keyboard("{Enter}");
     // The user's text is the one thing that must survive a failure.
@@ -299,13 +335,14 @@ describe("Parties — managing a community", () => {
     await waitFor(() => expect(api.partyLeave).toHaveBeenCalledWith("s1"));
   });
 
-  it("deletes a channel and its history only on a second click", async () => {
+  it("deletes a channel and its history only once confirmed", async () => {
     const api = installApi({ partyList: [joinedServer], partySaved: [], partyHistory: [] });
     render(<Parties />);
     const del = await screen.findByTitle("Delete #general");
     await userEvent.click(del);
     expect(api.partyDeleteChannel).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByTitle(/Click again to delete #general/));
+    const dialog = screen.getByRole("dialog", { name: "Delete #general" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete the channel" }));
     await waitFor(() => expect(api.partyDeleteChannel).toHaveBeenCalledWith("s1", "ch1"));
   });
 
@@ -517,8 +554,9 @@ describe("Parties — governance wiring", () => {
     await waitFor(() => expect(refreshes()).toBe(before + 1));
     before = refreshes();
 
-    await userEvent.click(screen.getByTitle("Delete this file"));
-    await userEvent.click(screen.getByTitle(/Click again to delete/));
+    await userEvent.click(screen.getByRole("button", { name: "Delete roadmap.pdf" }));
+    dialog = screen.getByRole("dialog", { name: "Delete this file" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(api.partyDeleteFile).toHaveBeenCalledWith("s1", "h1", "ch2"));
     await waitFor(() => expect(refreshes()).toBe(before + 1));
   });

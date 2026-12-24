@@ -1,11 +1,13 @@
 // Communities (Party servers) — administered, multi-channel, persistent rooms
 // served by the `messenger-server` crate, driven live through the Tauri bridge
 // (party_* commands) and refreshed on the `party-updated` event.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
-import { cx, Avatar, Button, Input, PasswordInput, Page } from "./ui.jsx";
-import { api, onBridge, fmtTime, friendlyError } from "../lib/bridge.js";
+import { cx, Avatar, Button, ConfirmDialog, FormError, Input, PasswordInput, Page } from "./ui.jsx";
+import { DaySeparator, LinkifiedText } from "./Messages.jsx";
+import { api, onBridge, fmtDay, fmtTime, friendlyError } from "../lib/bridge.js";
 import { localizeBackend, humanizeOsError } from "../lib/backendText.js";
+import { fmtBytes } from "../lib/format.js";
 import { toast } from "../lib/toast.js";
 import { SafetyGrid } from "./SafetyGrid.jsx";
 import { markRead, computeUnread, pruneTo } from "../lib/partyUnread.js";
@@ -121,8 +123,20 @@ function JoinForm({ onJoined, onCancel, initial }) {
     : err === t("Choose a username.") || err === t("Username must be {n} characters or fewer.", { n: MAX_USERNAME_CHARS })
       ? "user" : null;
   const fieldErr = (id) => errField === id && (
-    <div className="onb-err" id={`party-${id}-err`}><Icon name="alert" size={13} /> {err}</div>
+    <FormError id={`party-${id}-err`}>{err}</FormError>
   );
+
+  // The form and the check replace each other whole, so the button just pressed
+  // is gone and focus would fall to the top of the page with nothing said.
+  // Focusing the new title moves the keyboard there and has it read out.
+  const titleRef = useRef(null);
+  const verifying = !!verify;
+  const wasVerifying = useRef(false);
+  useEffect(() => {
+    if (verifying === wasVerifying.current) return;
+    wasVerifying.current = verifying;
+    titleRef.current?.focus();
+  }, [verifying]);
 
   // Said once, as a calm callout rather than a bold clause buried in the middle
   // of a paragraph: what a community is, and the one thing it is not.
@@ -141,7 +155,7 @@ function JoinForm({ onJoined, onCancel, initial }) {
       <Page title={t("Communities")} sub={t("Check the server before anything is sent to it.")}>
         <section className="card is-focus">
           <div className="card-ic"><Icon name="fingerprint" size={22} /></div>
-          <h2 className="card-title">{t("Verify this community server")}</h2>
+          <h2 className="card-title" ref={titleRef} tabIndex={-1}>{t("Verify this community server")}</h2>
           <p className="card-lead">
             {tj("You have never joined {address} before. Your username and password have {not} been sent yet. Check that this fingerprint matches the one the operator gave you — their server prints it every time it starts:", {
               address: <code>{verify.address}</code>,
@@ -214,7 +228,7 @@ function JoinForm({ onJoined, onCancel, initial }) {
         </div>
       )}
       {showForm && <form className="card" onSubmit={(e) => { e.preventDefault(); void join(); }}>
-        <h2 className="card-title">{pickedSaved ? t("Rejoin {name}", { name: pickedSaved.name || pickedSaved.address }) : t("Join a community")}</h2>
+        <h2 className="card-title" ref={titleRef} tabIndex={-1}>{pickedSaved ? t("Rejoin {name}", { name: pickedSaved.name || pickedSaved.address }) : t("Join a community")}</h2>
         <p className="card-lead">
           {pickedSaved
             ? pickedSaved.hasPassword
@@ -260,7 +274,7 @@ function JoinForm({ onJoined, onCancel, initial }) {
             onChange={(e) => setPassword(e.target.value)} />
           <span className="field-hint">{t("Running this server yourself? Paste the owner claim token it printed at startup here, once, to become its owner.")}</span>
         </div>
-        {err && !errField && <div className="onb-err"><Icon name="alert" size={13} /> {err}</div>}
+        <FormError>{errField ? "" : err}</FormError>
         <div className="card-actions">
           <Button icon="users" type="submit" disabled={busy}>{t("Connect & join")}</Button>
         </div>
@@ -269,11 +283,8 @@ function JoinForm({ onJoined, onCancel, initial }) {
   );
 }
 
-function fmtBytes(n) {
-  if (n == null) return "";
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+function sameDay(a, b) {
+  return a != null && new Date(a).toDateString() === new Date(b).toDateString();
 }
 
 function MessageRow({ m, onDownload, downloading }) {
@@ -283,7 +294,8 @@ function MessageRow({ m, onDownload, downloading }) {
   return (
     <div className={cx("msg-row", mine ? "is-mine" : "is-them")}>
       <div className="msg-bubble">
-        {!mine && <span className="msg-author">{m.sender_name}</span>}
+        {/* Left/right is a visual cue only; say who wrote it. */}
+        {mine ? <span className="sr-only">{t("You: ")}</span> : <span className="msg-author">{m.sender_name}</span>}
         {isFile ? (
           // A download is a round trip to the community server, so the click
           // must visibly do something — without this the button looked inert
@@ -297,9 +309,12 @@ function MessageRow({ m, onDownload, downloading }) {
             <Icon name={downloading ? "clock" : "download"} size={14} />
           </button>
         ) : (
-          <span className="msg-text">{m.text}</span>
+          <>
+            <span className="msg-text"><LinkifiedText text={m.text} /></span>
+            <span className="msg-meta-spacer" aria-hidden="true" />
+          </>
         )}
-        <span className="msg-time">{fmtTime(m.timestamp)}</span>
+        <span className={cx("msg-meta", isFile && "is-below")}><time>{fmtTime(m.timestamp)}</time></span>
       </div>
     </div>
   );
@@ -329,13 +344,13 @@ export function Parties() {
   const [downloading, setDownloading] = useState({}); // content hash -> in-flight download
   const [view, setView] = useState("chat");          // chat | drive | audit
   const [accessFor, setAccessFor] = useState(null);  // channel being edited, or "new"
-  const [confirmDelCh, setConfirmDelCh] = useState(null); // channel id armed for deletion
+  const [deleteCh, setDeleteCh] = useState(null);    // channel whose deletion is being confirmed
   const [permsFor, setPermsFor] = useState(null);    // file whose grants are being edited
   const [shareFor, setShareFor] = useState(null);    // file being re-shared elsewhere
   const scrollRef = useRef(null);
   useEffect(() => setShown(150), [sid, cid, dm]);
   // Leaving a community must not strand you on its Drive.
-  useEffect(() => { setView("chat"); setConfirmDelCh(null); }, [sid]);
+  useEffect(() => { setView("chat"); setDeleteCh(null); }, [sid]);
 
   const server = useMemo(() => servers.find((s) => s.id === sid) || null, [servers, sid]);
 
@@ -387,7 +402,8 @@ export function Parties() {
   // re-toast on every poll.
   useEffect(() => {
     if (!server?.last_notice) return;
-    toast(server.last_notice, "success");
+    const notice = localizeBackend(server.last_notice);
+    if (notice) toast(notice, "success");
     api.partyClearNotice(server.id).catch(() => {});
   }, [server?.last_notice, server?.id]);
 
@@ -417,17 +433,28 @@ export function Parties() {
     // back mounts a fresh node at scrollTop 0 and the thread looks scrolled up.
   }, [msgs.length, cid, dm, view]);
 
+  // Joining replaces the form with the community: move to its title, which says
+  // where the user now is (see the same move in `JoinForm`).
+  const headRef = useRef(null);
+  const enter = useRef(false);
+  useEffect(() => {
+    if (!enter.current || !headRef.current) return;
+    enter.current = false;
+    headRef.current.focus();
+  }, [servers, adding]);
+
   if (!servers.length || adding) {
     return (
       <JoinForm initial={prefill}
-        onJoined={() => { setAdding(false); setPrefill(null); loadServers(); }}
+        onJoined={() => { enter.current = true; setAdding(false); setPrefill(null); loadServers(); }}
         onCancel={servers.length ? () => { setAdding(false); setPrefill(null); } : null} />
     );
   }
 
   const peer = dm ? server?.members.find((m) => m.id === dm) : null;
   const channel = !dm ? server?.channels.find((c) => c.id === cid) : null;
-  const threadName = dm ? `✉ ${peer?.username || t("member")}` : `# ${channel?.name || ""}`;
+  const peerName = peer?.username || t("member");
+  const threadName = dm ? peerName : `#${channel?.name || ""}`;
   const connected = server?.status === "joined";
   const isAdmin = server?.my_role === "admin" || server?.my_role === "owner";
   // A guest is read-only everywhere; a channel's kind can also refuse an
@@ -443,7 +470,7 @@ export function Parties() {
         ? channel.kind === "announce"
           ? t("Only admins can post to an announcement channel")
           : t("This channel is locked")
-        : t("Message {name}", { name: threadName });
+        : dm ? t("Message {name}", { name: peerName }) : t("Message #{name}", { name: channel?.name || "" });
 
   async function send() {
     const text = draft.trim();
@@ -517,11 +544,9 @@ export function Parties() {
     } catch (e) { toast(friendlyError(e), "error"); }
   }
 
-  // Delete a channel and its history (two-click, admins only).
+  // Delete a channel and its history, once confirmed (admins only).
   async function deleteChannel(channel) {
     if (!server) return;
-    if (confirmDelCh !== channel.id) { setConfirmDelCh(channel.id); return; }
-    setConfirmDelCh(null);
     try {
       await api.partyDeleteChannel(server.id, channel.id);
       if (cid === channel.id) setCid(null);
@@ -655,13 +680,8 @@ export function Parties() {
                   <button title={t("Change who can use #{name}", { name: c.name })} aria-label={t("Change who can use #{name}", { name: c.name })} onClick={() => setAccessFor(c)}>
                     <Icon name="settings" size={13} />
                   </button>
-                  <button
-                    className={cx(confirmDelCh === c.id && "is-confirm")}
-                    title={confirmDelCh === c.id
-                      ? t("Click again to delete #{name} and all of its history.", { name: c.name })
-                      : t("Delete #{name}", { name: c.name })}
-                    onBlur={() => setConfirmDelCh(null)}
-                    onClick={() => deleteChannel(c)}>
+                  <button title={t("Delete #{name}", { name: c.name })} aria-label={t("Delete #{name}", { name: c.name })}
+                    onClick={() => setDeleteCh(c)}>
                     <Icon name="trash" size={13} />
                   </button>
                 </span>
@@ -693,9 +713,11 @@ export function Parties() {
                   markRead(server, `dm-${m.id}`, m.dm_messages);
                 }}
                 title={m.is_me ? t("You") : t("Direct message {name}", { name: m.username })}>
-                <span className={cx("party-dot", m.online ? "is-online" : "is-offline")} />
+                <span className={cx("party-dot", m.online ? "is-online" : "is-offline")} title={m.online ? t("Online") : t("Offline")}>
+                  <span className="sr-only">{m.online ? t("Online") : t("Offline")}</span>
+                </span>
                 {m.is_me ? <>{m.username} <span className="party-you">{t("you")}</span></> : <><Icon name="user" size={12} /> {m.username}</>}
-                {m.role !== "member" && (
+                {m.role !== "member" && assignableRoles(server?.my_role, m).length === 0 && (
                   <span className={cx("party-role", "role-" + m.role)}>{ROLE_LABEL[m.role] ? t(ROLE_LABEL[m.role]) : m.role}</span>
                 )}
                 {!m.is_me && unread[`${server.id}|dm-${m.id}`] > 0 && (
@@ -719,28 +741,29 @@ export function Parties() {
         </div>
       </aside>
 
-      <main className="party-main">
+      <div className="party-main">
         <header className="party-head">
           <div className="party-head-l">
             <Avatar name={server?.name || server?.address} size={34} party />
             <div>
-              <div className="party-head-name">{threadName}</div>
+              <h1 className="party-head-name" ref={headRef} tabIndex={-1}>{dm && <Icon name="user" size={14} />}{threadName}</h1>
               <div className="party-head-sub mono">
                 {server?.name || server?.address}
                 <span className="chat-dot">·</span>
-                <span className={cx("party-status", "st-" + (server?.status || ""))}>
+                <span role="status" className={cx("party-status", "st-" + (server?.status || ""))}>
                   {STATUS_LABEL[server?.status] ? t(STATUS_LABEL[server.status]) : server?.status}
                   {/* The banner below spells out why; repeating the reason here
                       wrapped it into a red column beside the name. */}
                 </span>
-                {/* Always on screen, not only at join time: community traffic is
-                    stored readable by the operator, and a DM here looks like
-                    any other DM (audit JOURNEY-04 / PRIV-01). */}
-                <span className="set-badge is-warn party-operator-badge"
-                  title={t("Messages, DMs and files in this community are stored on the server unencrypted. Whoever runs it — or gets into it — can read them.")}>
-                  {t("Operator can read messages")}
-                </span>
               </div>
+              {/* Always on screen, not only at join time: community traffic is
+                  stored readable by the operator, and a DM here looks like
+                  any other DM (audit JOURNEY-04 / PRIV-01). On its own line, or
+                  the header's buttons cover it in a narrow window. */}
+              <span className="set-badge is-warn party-operator-badge"
+                title={t("Messages, DMs and files in this community are stored on the server unencrypted. Whoever runs it — or gets into it — can read them.")}>
+                {t("Operator can read messages")}
+              </span>
             </div>
           </div>
           <div className="party-head-r">
@@ -766,7 +789,7 @@ export function Parties() {
             {/* A truncated fingerprint can't be checked; the button reveals and
                 copies the whole pinned key. */}
             {connected && <button className="party-fp" title={t("Server key pinned. Full fingerprint: {fp}", { fp: server?.fingerprint || "" })}
-              aria-label={t("Copy the server's pinned fingerprint")}
+              aria-label={t("Key pinned. Copy the server's fingerprint")}
               onClick={() => navigator.clipboard?.writeText(server?.fingerprint || "")
                 .then(() => toast(t("Server fingerprint copied"), "success"))
                 .catch(() => toast(t("Could not copy"), "error"))}>
@@ -817,7 +840,8 @@ export function Parties() {
 
         {view === "chat" && (
           <>
-            <div className="chat-scroll" ref={scrollRef}>
+            <div className="chat-scroll" ref={scrollRef} role="log" aria-live="polite" tabIndex={0}
+              aria-label={t("Messages with {name}", { name: threadName })}>
               <div className="chat-thread">
                 {msgs.length === 0 && <div className="conv-empty">{t("No messages yet.")}</div>}
                 {msgs.length > shown && (
@@ -825,9 +849,12 @@ export function Parties() {
                     {t("Show earlier messages ({n} more)", { n: msgs.length - shown })}
                   </button>
                 )}
-                {msgs.slice(-shown).map((m, i) => (
-                  <MessageRow key={i} m={m} onDownload={downloadFile}
-                    downloading={!!(m.hash && downloading[m.hash])} />
+                {msgs.slice(-shown).map((m, i, all) => (
+                  <Fragment key={i}>
+                    {!sameDay(all[i - 1]?.timestamp, m.timestamp) && <DaySeparator day={fmtDay(m.timestamp)} />}
+                    <MessageRow m={m} onDownload={downloadFile}
+                      downloading={!!(m.hash && downloading[m.hash])} />
+                  </Fragment>
                 ))}
               </div>
             </div>
@@ -857,7 +884,14 @@ export function Parties() {
             </div>
           </>
         )}
-      </main>
+      </div>
+
+      {deleteCh && (
+        <ConfirmDialog title={t("Delete #{name}", { name: deleteCh.name })} confirmLabel={t("Delete the channel")}
+          onClose={() => setDeleteCh(null)} onConfirm={() => deleteChannel(deleteCh)}>
+          {t("The channel, its messages and its files are deleted for every member. This can't be undone.")}
+        </ConfirmDialog>
+      )}
 
       {permsFor && (
         <FilePermissionsDialog server={server} file={permsFor}
