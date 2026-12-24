@@ -199,6 +199,8 @@ Runtime messages include:
   [Display names](#display-names).
 - `Bye` (binary tag 15) — the sender is ending the session on purpose; see
   [Ending a session](#ending-a-session).
+- `Presence` (binary tag 16) — "still here", with the interval it repeats at;
+  see [Presence](#presence).
 
 ## Replay Protection
 
@@ -243,12 +245,24 @@ reproduce. See `decode_text` in `core/src/core/protocol.rs`.
 ## Delivery receipts
 
 `Ack { acked_seq, seq }` acknowledges that the frame the peer sent with
-transport sequence `acked_seq` was received and processed: a text message
-recorded in history (the single `Text` frame, or the final `TextChunk` of a
+transport sequence `acked_seq` was received and **saved**: a text message
+written to the history file (the single `Text` frame, or the final `TextChunk` of a
 large one), or a file finalized on disk (`FileEnd` — for a gated transfer the
 receipt is sent only when the user accepts it). The sender correlates the
 receipt via the wire seq its session loop stamped on the outgoing frame and
 marks the message `delivered`.
+
+The receipt waits for the history to be written, not only updated in memory:
+sent on arrival, it was false for any message lost in a crash before the next
+save, and the sender had no reason to send it again.
+
+A text with no receipt when the session ends (or when the app next starts) is
+sent again on the next session with the same key, with the **same
+`timestamp`**. That timestamp, in milliseconds, is unique within a sender's
+side of a conversation, so the receiver recognises a text it already holds
+(same non-zero `timestamp`, same content): it acknowledges the new frame and
+shows nothing. A peer that has written to us and never sent `Ack`, `Profile`,
+`Bye` or `Presence` predates receipts and gets no resends.
 
 `Ack` carries its own `seq` and shares the session sequence namespace, so it
 is replay-protected like every other frame. Peers that predate the variant
@@ -297,6 +311,30 @@ for a verified session that ended without it.
 A peer that predates it (1.18 and earlier) never sends it, so its quitting
 reads as a lost connection; it drops the unknown tag harmlessly when it
 receives one. No protocol version bump is needed.
+
+## Presence
+
+`Presence { seq, interval_secs }` (binary tag 16: a `u64 seq`, then a
+`u32 interval_secs`, big-endian) is the first frame each side sends once the
+session is verified. It announces how often the sender writes *something* while
+idle (15 seconds). From then on the receiver ends the session, as a lost one,
+after four of those intervals of silence, never less than one minute nor more
+than the 300 seconds granted to a peer that announces nothing. The same silence
+ends a session whose own write is stuck, which TCP alone would keep retrying
+for a quarter of an hour.
+
+Peers that predate it drop the unknown tag and keep the 300-second window.
+The app also reads it as proof that the peer's user accepted this session.
+
+## One session per peer
+
+When a peer proves a key another live session already proved, one of the two
+ends quietly. The newer one stays: a peer that connects again has lost the old
+connection, noticed here or not. If the two were dialled in opposite directions
+within 15 seconds, both users dialled at once; both sides then keep the session
+dialled by the peer with the lexicographically lower fingerprint, so they agree
+without a message. This decides only which connection carries the conversation:
+the one kept goes through the ordinary key checks and warnings.
 
 ## Rekeying
 
@@ -445,6 +483,10 @@ Flow:
    closes the control connection after a two-sided success, which a client
    reads the same way.
 
+The relay drops a registration after its own wait limit (five minutes). A
+host that is still waiting registers the same token again, so a code the user
+shared keeps working for as long as they host.
+
 The punch hello tag is rendezvous pairing, not authentication: whichever
 socket wins carries the full v3 handshake (ECDH, identity proof, TOFU).
 Compatibility: a legacy peer simply gets the bridged path (the server never
@@ -515,7 +557,10 @@ server's `Message` broadcast — and both ends would accept it as new.
   server's one-time owner claim token in `Join.password` (printed at startup
   while there is no Owner, consumed on use), or the one named by the server's
   `--owner <fingerprint>`. A role may only be granted strictly below the granter's
-  own, the owner is never demoted, and a second owner is never created.
+  own, the owner is never demoted, and a second owner is never created. The
+  current Owner, recognised by the fingerprint proven in the handshake, may
+  `Join` without the password (they joined with a one-time token, so their app
+  has none to keep); everyone else, a former Owner included, needs it.
 - **`ChannelKind`** — `Public` (all read/write), `Locked` and `Announce` (all
   read, admins write), `Private` (only the channel's `members` list, plus admins).
   `ListChannels` is filtered per member, so a private channel does not reveal its

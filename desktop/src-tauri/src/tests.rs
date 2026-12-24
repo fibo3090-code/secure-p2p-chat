@@ -2017,7 +2017,7 @@ fn community_file_upload_and_download_cores() {
         .to_string();
     h.pump_party("joined", |h| {
         h.party_server(&sid)
-            .is_some_and(|s| s["status"] == "joined")
+            .is_some_and(|s| s["status"] == "joined" && s["channels"][0]["id"].is_string())
     });
     let channel = h.party_server(&sid).unwrap()["channels"][0]["id"]
         .as_str()
@@ -2658,16 +2658,19 @@ fn the_diagnostics_bundle_carries_the_app_log() {
 // ── The core flow, over IPC ─────────────────────────────────────────────────
 
 impl Harness {
-    /// One poll-loop tick for the P2P side: drain session events, then
-    /// publish the head fingerprint prompt the way the loop does.
+    /// One poll-loop tick for the P2P side: drain session events, save what
+    /// changed (a receipt waits for that), then publish the head fingerprint
+    /// prompt the way the loop does.
     fn tick(&self) {
         let ctx = crate::PollContext::from_bridge(&self.bridge());
         let manager = self.bridge().manager.clone();
-        let prompt = tauri::async_runtime::block_on(async move {
+        let (prompt, sig) = tauri::async_runtime::block_on(async move {
             let mut m = manager.lock().await;
             m.poll_session_events();
-            m.pending_fingerprint().cloned()
+            (m.pending_fingerprint().cloned(), crate::state_signature(&m))
         });
+        let long_ago = std::time::Instant::now() - crate::HISTORY_SAVE_MIN_INTERVAL;
+        tauri::async_runtime::block_on(ctx.save_history_if_changed(sig, long_ago));
         let handle = self._app.handle().clone();
         ctx.publish_fingerprint_prompt(&handle, prompt, &mut self.last_prompt.borrow_mut());
     }
@@ -3238,7 +3241,7 @@ fn a_community_file_is_shared_and_saved_under_a_name_that_shows_what_it_is() {
         .to_string();
     h.pump_party("joined", |h| {
         h.party_server(&sid)
-            .is_some_and(|s| s["status"] == "joined")
+            .is_some_and(|s| s["status"] == "joined" && s["channels"][0]["id"].is_string())
     });
     let channel = h.party_server(&sid).unwrap()["channels"][0]["id"]
         .as_str()
