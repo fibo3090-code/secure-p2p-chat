@@ -6,7 +6,8 @@ use super::*;
 use std::time::Instant;
 use tempfile::tempdir;
 
-const KEY: [u8; 32] = [3; 32];
+/// The history key, the same before and after a "restart".
+static KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(rand::random);
 
 fn peer_key() -> String {
     "ab".repeat(32)
@@ -16,7 +17,7 @@ fn peer_key() -> String {
 fn saving_manager(dir: &Path) -> (ChatManager, Uuid, mpsc::UnboundedReceiver<ProtocolMessage>) {
     let mut mgr = manager_in(dir, false);
     std::fs::create_dir_all(&mgr.config.download_dir).unwrap();
-    mgr.set_history_key(KEY);
+    mgr.set_history_key(*KEY);
     let (chat, rx) = chat_with_session(&mut mgr, "Bob");
     mgr.chats.get_mut(&chat).unwrap().peer_fingerprint = Some(peer_key());
     mgr.ready_sessions.insert(chat);
@@ -42,7 +43,7 @@ fn acks(rx: &mut mpsc::UnboundedReceiver<ProtocolMessage>) -> Vec<u64> {
 
 fn reload(dir: &Path, path: &Path) -> ChatManager {
     let mut mgr = manager_in(dir, false);
-    mgr.set_history_key(KEY);
+    mgr.set_history_key(*KEY);
     mgr.load_history_auto(path, &KEY).unwrap();
     // macOS temp folders are under /var, which loading refuses as a download
     // folder and replaces with the user's own.
