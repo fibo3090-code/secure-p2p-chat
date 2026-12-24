@@ -326,6 +326,7 @@ fn only_a_lost_connection_is_dialled_again() {
     let start = || {
         let (mut mgr, chat, rx) = saving_manager(dir.path());
         mgr.chats.get_mut(&chat).unwrap().dial_address = Some("127.0.0.1:9".into());
+        mgr.heard_from.insert(chat);
         (mgr, chat, rx)
     };
     let (mut mgr, chat, _rx) = start();
@@ -357,6 +358,14 @@ fn only_a_lost_connection_is_dialled_again() {
     );
     assert!(!mgr.is_reconnecting(&chat));
 
+    // They blocked us: our side was ready, theirs hung up without a word.
+    let (mut mgr, chat, _rx) = start();
+    mgr.heard_from.clear();
+    mgr.meta_mut(chat).automatic = true;
+    lost(&mut mgr, chat);
+    assert!(!mgr.is_reconnecting(&chat), "ringing at a closed door");
+    assert!(mgr.toasts.is_empty());
+
     // Never verified: a first contact is never dialled by the app itself.
     let (mut mgr, chat, _rx) = start();
     mgr.ready_sessions.clear();
@@ -370,6 +379,7 @@ fn failed_attempts_back_off_quietly_and_stop() {
     let dir = tempdir().unwrap();
     let (mut mgr, chat, _rx) = saving_manager(dir.path());
     mgr.chats.get_mut(&chat).unwrap().dial_address = Some("127.0.0.1:9".into());
+    mgr.heard_from.insert(chat);
     lost(&mut mgr, chat);
     mgr.toasts.clear();
     let runtime = tokio::runtime::Builder::new_current_thread()

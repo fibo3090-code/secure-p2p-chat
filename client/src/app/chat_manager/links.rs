@@ -61,7 +61,7 @@ impl ChatManager {
         self.session_meta.entry(session_id).or_default()
     }
 
-    fn is_automatic(&self, session_id: Uuid) -> bool {
+    pub(super) fn is_automatic(&self, session_id: Uuid) -> bool {
         self.session_meta
             .get(&session_id)
             .is_some_and(|m| m.automatic)

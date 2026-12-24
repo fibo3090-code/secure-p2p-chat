@@ -545,8 +545,13 @@ impl ChatManager {
                 }
                 // The peer is still reached: this was the older of two sessions.
                 let replaced = self.reached_otherwise(chat_id);
-                let retrying = self.is_quiet_attempt(chat_id);
-                if lost && !quiet && !replaced {
+                // A peer that blocked or refused us lets our side get as far as
+                // ready, then hangs up without a word. Dialling that again
+                // would only ring at their door for an hour.
+                let heard = self.heard_from.contains(&chat_id);
+                let retrying =
+                    self.is_quiet_attempt(chat_id) || (self.is_automatic(chat_id) && !heard);
+                if lost && !quiet && !replaced && heard {
                     self.remember_lost_link(chat_id);
                 }
                 self.automatic_attempt_failed(chat_id);
