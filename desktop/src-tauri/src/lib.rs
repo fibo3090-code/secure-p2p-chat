@@ -318,7 +318,6 @@ fn invoke_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool
         commands::auth::unlock,
         commands::auth::set_password,
         commands::auth::change_password,
-        commands::auth::my_identity,
         commands::auth::set_display_name,
         commands::auth::export_identity,
         commands::auth::history_status,

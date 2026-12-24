@@ -221,6 +221,7 @@ impl ChatManager {
         let port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
 
         let password = self.connection_password.clone();
+        let limiter = self.host_limiter.clone();
         self.spawn_session(chat_id, "Hosting stopped", move |ch| {
             run_host_session(
                 listener,
@@ -231,6 +232,7 @@ impl ChatManager {
                 ch.confirm_rx,
                 chat_id,
                 password,
+                limiter,
             )
         });
         self.insert_host_placeholder(chat_id, format!("Host on :{}", port), Transport::Direct);

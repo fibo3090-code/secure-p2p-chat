@@ -275,6 +275,8 @@ pub struct ChatManager {
         Option<tokio::sync::oneshot::Receiver<anyhow::Result<crate::network::nat::MappedAddress>>>,
     /// Dropping this cancels the port-mapping renewal task (which unmaps).
     upnp_cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Per-address limit on incoming connections, kept across rehosts.
+    host_limiter: crate::network::HostRateLimiter,
     /// What the user can see, pushed down by the UI shell (the manager owns no
     /// window), so notifications skip the conversation on screen.
     presence: UiPresence,
@@ -379,11 +381,6 @@ impl ChatManager {
             .get(&self.resolve_display_chat_id(chat_id))
             .map(|c| c.unread_count())
             .unwrap_or(0)
-    }
-
-    /// Total unseen messages across every conversation.
-    pub fn total_unread(&self) -> usize {
-        self.chats.values().map(|c| c.unread_count()).sum()
     }
 
     /// Map a session id back to the chat the UI displays. An id that already

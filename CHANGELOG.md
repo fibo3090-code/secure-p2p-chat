@@ -75,6 +75,7 @@ predate tagged releases.
   of confirming something the next restart would reverse.
 - Leaving a community, or remembering one, is no longer reported as done when
   the list could not be written.
+- The terminal client says when removing a contact also unblocks them.
 - The terminal client no longer says "Fingerprint accepted" for a connection
   that had already ended, or "History cleared" when the saved file is still
   there.

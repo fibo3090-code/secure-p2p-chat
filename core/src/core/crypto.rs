@@ -42,13 +42,6 @@ pub fn generate_rsa_keypair(bits: usize) -> Result<RsaPrivateKey> {
     RsaPrivateKey::new(&mut rsa_rng(), bits).map_err(|e| anyhow!("RSA keygen failed: {}", e))
 }
 
-/// Generate RSA keypair asynchronously (non-blocking for GUI)
-pub async fn generate_rsa_keypair_async(bits: usize) -> Result<RsaPrivateKey> {
-    tokio::task::spawn_blocking(move || generate_rsa_keypair(bits))
-        .await
-        .map_err(|e| anyhow!("Task join error: {}", e))?
-}
-
 /// Export RSA public key to PEM format
 pub fn pem_encode_public(pubkey: &RsaPublicKey) -> Result<String> {
     pubkey

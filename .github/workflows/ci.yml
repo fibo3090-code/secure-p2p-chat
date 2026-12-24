@@ -55,6 +55,7 @@ jobs:
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
       frontend: ${{ steps.filter.outputs.frontend }}
+      deps: ${{ steps.filter.outputs.deps }}
     steps:
       - name: Checkout
         # actions/checkout v4
@@ -75,8 +76,11 @@ jobs:
 
           everything() {
             echo "$1"
-            echo "rust=true" >> "$GITHUB_OUTPUT"
-            echo "frontend=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "rust=true"
+              echo "frontend=true"
+              echo "deps=true"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           }
 
@@ -105,9 +109,18 @@ jobs:
 
           rust=false
           frontend=false
+          deps=false
 
           while IFS= read -r f; do
             [ -z "$f" ] && continue
+            # Whether the diff can change what we depend on, or how that is
+            # judged. It decides if a published advisory blocks this change: one
+            # that landed overnight against a crate the diff does not touch says
+            # nothing about the diff, and the daily audit reports it anyway.
+            case "$f" in
+              Cargo.toml|Cargo.lock|*/Cargo.toml|deny.toml|SECURITY.md|desktop/package.json|desktop/package-lock.json|.github/*|scripts/*)
+                deps=true ;;
+            esac
             case "$f" in
               # Documentation. Nothing here can change a build. Note that the
               # secret scan below is *not* gated on this — a credential pasted
@@ -140,9 +153,12 @@ jobs:
             esac
           done <<< "$files"
 
-          echo "rust=$rust"         >> "$GITHUB_OUTPUT"
-          echo "frontend=$frontend" >> "$GITHUB_OUTPUT"
-          echo "rust=$rust frontend=$frontend"
+          {
+            echo "rust=$rust"
+            echo "frontend=$frontend"
+            echo "deps=$deps"
+          } >> "$GITHUB_OUTPUT"
+          echo "rust=$rust frontend=$frontend deps=$deps"
 
   check:
     name: Fast Checks
@@ -161,43 +177,7 @@ jobs:
           persist-credentials: false
 
       - name: Install dependencies
-        run: |
-          # WebKitGTK for the Tauri desktop crate. The winit/wayland/xkb
-          # packages the egui GUI needed went away with it.
-          #
-          # Wrapped in a bounded retry because this step has hung outright: on
-          # 2026-08-19 four Linux jobs sat in `apt-get` for six hours each while
-          # the identical step on a sibling runner finished in five minutes.
-          # apt has no timeout of its own, so a stalled mirror burns the whole
-          # job budget and reports nothing.
-          #
-          # noninteractive so a package that wants to ask something fails rather
-          # than waiting forever for an answer nobody can give.
-          # `timeout` alone sends SIGTERM, which apt installs a handler for and
-          # ignores while it is mid-transaction — so attempt 1 "times out"
-          # without actually dying, keeps the dpkg lock, and attempts 2 and 3
-          # then fail deterministically on that lock rather than retrying
-          # anything. `-k 30` follows with SIGKILL, and `dpkg --configure -a`
-          # repairs whatever the kill interrupted before the next attempt.
-          export DEBIAN_FRONTEND=noninteractive
-          for attempt in 1 2 3; do
-            echo "::group::apt attempt $attempt"
-            if [ "$attempt" -gt 1 ]; then
-              sudo dpkg --configure -a || true
-            fi
-            if timeout -k 30 240 sudo -E apt-get update \
-               && timeout -k 30 420 sudo -E apt-get install -y \
-                 libgtk-3-dev libwebkit2gtk-4.1-dev \
-                 libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev; then
-              echo "::endgroup::"
-              exit 0
-            fi
-            echo "::endgroup::"
-            echo "apt attempt $attempt failed or timed out"
-            sleep $((attempt * 15))
-          done
-          echo "::error::apt-get failed three times; this is an infrastructure problem, not the diff"
-          exit 1
+        run: ./scripts/install-linux-deps.sh
 
       - name: Install Rust
         # dtolnay/rust-toolchain, stable branch
@@ -262,26 +242,7 @@ jobs:
           echo "declared MSRV: $version"
 
       - name: Install dependencies
-        run: |
-          export DEBIAN_FRONTEND=noninteractive
-          for attempt in 1 2 3; do
-            echo "::group::apt attempt $attempt"
-            if [ "$attempt" -gt 1 ]; then
-              sudo dpkg --configure -a || true
-            fi
-            if timeout -k 30 240 sudo -E apt-get update \
-               && timeout -k 30 420 sudo -E apt-get install -y \
-                 libgtk-3-dev libwebkit2gtk-4.1-dev \
-                 libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev; then
-              echo "::endgroup::"
-              exit 0
-            fi
-            echo "::endgroup::"
-            echo "apt attempt $attempt failed or timed out"
-            sleep $((attempt * 15))
-          done
-          echo "::error::apt-get failed three times; this is an infrastructure problem, not the diff"
-          exit 1
+        run: ./scripts/install-linux-deps.sh
 
       - name: Install Rust ${{ steps.msrv.outputs.version }}
         # dtolnay/rust-toolchain, stable branch
@@ -322,43 +283,7 @@ jobs:
 
       - name: Install dependencies (Linux)
         if: matrix.os == 'ubuntu-latest'
-        run: |
-          # WebKitGTK for the Tauri desktop crate. The winit/wayland/xkb
-          # packages the egui GUI needed went away with it.
-          #
-          # Wrapped in a bounded retry because this step has hung outright: on
-          # 2026-08-19 four Linux jobs sat in `apt-get` for six hours each while
-          # the identical step on a sibling runner finished in five minutes.
-          # apt has no timeout of its own, so a stalled mirror burns the whole
-          # job budget and reports nothing.
-          #
-          # noninteractive so a package that wants to ask something fails rather
-          # than waiting forever for an answer nobody can give.
-          # `timeout` alone sends SIGTERM, which apt installs a handler for and
-          # ignores while it is mid-transaction — so attempt 1 "times out"
-          # without actually dying, keeps the dpkg lock, and attempts 2 and 3
-          # then fail deterministically on that lock rather than retrying
-          # anything. `-k 30` follows with SIGKILL, and `dpkg --configure -a`
-          # repairs whatever the kill interrupted before the next attempt.
-          export DEBIAN_FRONTEND=noninteractive
-          for attempt in 1 2 3; do
-            echo "::group::apt attempt $attempt"
-            if [ "$attempt" -gt 1 ]; then
-              sudo dpkg --configure -a || true
-            fi
-            if timeout -k 30 240 sudo -E apt-get update \
-               && timeout -k 30 420 sudo -E apt-get install -y \
-                 libgtk-3-dev libwebkit2gtk-4.1-dev \
-                 libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev; then
-              echo "::endgroup::"
-              exit 0
-            fi
-            echo "::endgroup::"
-            echo "apt attempt $attempt failed or timed out"
-            sleep $((attempt * 15))
-          done
-          echo "::error::apt-get failed three times; this is an infrastructure problem, not the diff"
-          exit 1
+        run: ./scripts/install-linux-deps.sh
 
       - name: Install Rust
         # dtolnay/rust-toolchain, stable branch
@@ -450,8 +375,11 @@ jobs:
       # build. audit.yml asks the same question on a schedule, which is what
       # catches an advisory published against dependencies that are not
       # currently being changed.
+      #
+      # Blocking only when the diff touches dependencies; see `deps` in `changes`.
       - name: Audit dependencies
         if: matrix.os == 'ubuntu-latest'
+        continue-on-error: ${{ needs.changes.outputs.deps != 'true' }}
         run: npm audit --omit=dev --audit-level=high
         working-directory: desktop
 
@@ -617,43 +545,7 @@ jobs:
           persist-credentials: false
 
       - name: Install dependencies
-        run: |
-          # WebKitGTK for the Tauri desktop crate. The winit/wayland/xkb
-          # packages the egui GUI needed went away with it.
-          #
-          # Wrapped in a bounded retry because this step has hung outright: on
-          # 2026-08-19 four Linux jobs sat in `apt-get` for six hours each while
-          # the identical step on a sibling runner finished in five minutes.
-          # apt has no timeout of its own, so a stalled mirror burns the whole
-          # job budget and reports nothing.
-          #
-          # noninteractive so a package that wants to ask something fails rather
-          # than waiting forever for an answer nobody can give.
-          # `timeout` alone sends SIGTERM, which apt installs a handler for and
-          # ignores while it is mid-transaction — so attempt 1 "times out"
-          # without actually dying, keeps the dpkg lock, and attempts 2 and 3
-          # then fail deterministically on that lock rather than retrying
-          # anything. `-k 30` follows with SIGKILL, and `dpkg --configure -a`
-          # repairs whatever the kill interrupted before the next attempt.
-          export DEBIAN_FRONTEND=noninteractive
-          for attempt in 1 2 3; do
-            echo "::group::apt attempt $attempt"
-            if [ "$attempt" -gt 1 ]; then
-              sudo dpkg --configure -a || true
-            fi
-            if timeout -k 30 240 sudo -E apt-get update \
-               && timeout -k 30 420 sudo -E apt-get install -y \
-                 libgtk-3-dev libwebkit2gtk-4.1-dev \
-                 libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev; then
-              echo "::endgroup::"
-              exit 0
-            fi
-            echo "::endgroup::"
-            echo "apt attempt $attempt failed or timed out"
-            sleep $((attempt * 15))
-          done
-          echo "::error::apt-get failed three times; this is an infrastructure problem, not the diff"
-          exit 1
+        run: ./scripts/install-linux-deps.sh
 
       - name: Install Rust
         # dtolnay/rust-toolchain, stable branch
@@ -698,26 +590,7 @@ jobs:
           persist-credentials: false
 
       - name: Install dependencies
-        run: |
-          export DEBIAN_FRONTEND=noninteractive
-          for attempt in 1 2 3; do
-            echo "::group::apt attempt $attempt"
-            if [ "$attempt" -gt 1 ]; then
-              sudo dpkg --configure -a || true
-            fi
-            if timeout -k 30 240 sudo -E apt-get update \
-               && timeout -k 30 420 sudo -E apt-get install -y \
-                 libgtk-3-dev libwebkit2gtk-4.1-dev \
-                 libsoup-3.0-dev librsvg2-dev libayatana-appindicator3-dev; then
-              echo "::endgroup::"
-              exit 0
-            fi
-            echo "::endgroup::"
-            echo "apt attempt $attempt failed or timed out"
-            sleep $((attempt * 15))
-          done
-          echo "::error::apt-get failed three times; this is an infrastructure problem, not the diff"
-          exit 1
+        run: ./scripts/install-linux-deps.sh
 
       - name: Install Rust
         # dtolnay/rust-toolchain, stable branch
@@ -805,8 +678,13 @@ jobs:
 
       # `--all-features` so the check covers every target's dependency set, not
       # just the default one for this runner.
-      - name: cargo-deny
-        run: cargo deny --all-features check
+      - name: Licences, bans and sources
+        run: cargo deny --all-features check licenses bans sources
+
+      # Blocking only when the diff touches dependencies; see `deps` in `changes`.
+      - name: Advisories
+        continue-on-error: ${{ needs.changes.outputs.deps != 'true' }}
+        run: cargo deny --all-features check advisories
 
       # deny.toml's own comment says a stale acceptance is worse than no
       # acceptance, because it suppresses a real future finding on a crate we
@@ -814,6 +692,7 @@ jobs:
       # accept-list only ever grows. cargo-deny has no built-in report for
       # unused advisory ignores, so this derives it.
       - name: Accepted advisories are still applicable
+        continue-on-error: ${{ needs.changes.outputs.deps != 'true' }}
         run: ./scripts/check-stale-advisories.sh
 
   # The workflows are the one part of this repository that nothing else builds,
@@ -899,10 +778,15 @@ jobs:
       - name: Install gitleaks
         env:
           GITLEAKS_VERSION: 8.30.1
+          # sha256 of gitleaks_8.30.1_linux_x64.tar.gz, from the release's own
+          # checksums.txt. Keep in step with audit.yml.
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
         run: |
-          curl -sSfL \
-            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
-            | sudo tar -xz -C /usr/local/bin gitleaks
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL --proto '=https' --tlsv1.2 -o gitleaks.tar.gz "$url"
+          echo "${GITLEAKS_SHA256}  gitleaks.tar.gz" | sha256sum -c -
+          sudo tar -xzf gitleaks.tar.gz -C /usr/local/bin gitleaks
+          rm -f gitleaks.tar.gz
           gitleaks version
 
       - name: Secret scan

@@ -54,6 +54,7 @@ natpmp = { workspace = true }
 hostname = { workspace = true }
 
 [dev-dependencies]
-tokio-test = { workspace = true }
+# Paused time in tests.
+tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
 proptest = { workspace = true }
