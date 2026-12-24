@@ -341,7 +341,7 @@ fn clearing_history_mid_transfer_leaves_nothing_on_disk() {
     let (dir, mut mgr, chat, _rx) = setup();
     frame(&mut mgr, chat, meta("big.bin", 1000, 1));
     frame(&mut mgr, chat, chunk(&[0; 100], 2));
-    mgr.clear_history(std::path::Path::new(""));
+    mgr.clear_history(std::path::Path::new("")).unwrap();
     let leftovers = downloads_left(dir.path());
     assert!(leftovers.is_empty(), "spool left behind: {leftovers:?}");
     assert!(mgr.chats.is_empty() && mgr.active_transfers_snapshot().is_empty());

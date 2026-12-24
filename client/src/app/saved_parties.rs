@@ -135,27 +135,25 @@ pub fn open_party_password_versioned(key: &[u8; 32], entry: &SavedParty) -> Opti
 }
 
 /// Replace (or, with `None`, remove) the sealed password of the entry for
-/// `address`. Nothing happens when there is no such entry or the file cannot
-/// be read: a password is only ever kept beside its pin.
-pub fn set_saved_party_password(path: &Path, address: &str, sealed: Option<String>) {
-    let mut list = match load_saved_parties(path) {
-        Ok(list) => list,
-        Err(e) => {
-            tracing::error!("{e}");
-            return;
-        }
-    };
+/// `address`. Nothing happens when there is no such entry: a password is only
+/// ever kept beside its pin.
+pub fn set_saved_party_password(
+    path: &Path,
+    address: &str,
+    sealed: Option<String>,
+) -> Result<(), String> {
+    let mut list = load_saved_parties(path)?;
     let Some(entry) = list
         .iter_mut()
         .find(|p| p.address.eq_ignore_ascii_case(address))
     else {
-        return;
+        return Ok(());
     };
     if entry.password == sealed {
-        return;
+        return Ok(());
     }
     entry.password = sealed;
-    save_saved_parties(path, &list);
+    save_saved_parties(path, &list)
 }
 
 /// Load the saved-communities list.
@@ -198,29 +196,24 @@ pub fn load_saved_parties(path: &Path) -> Result<Vec<SavedParty>, String> {
 /// Written through `write_file_atomic` — temp file, fsync, rename, 0600 from
 /// creation — for the same reason `identity.json` is: a half-written file after
 /// a crash is indistinguishable from a file with no pins in it.
-pub fn save_saved_parties(path: &Path, list: &[SavedParty]) {
-    match serde_json::to_string_pretty(list) {
-        Ok(json) => {
-            if let Err(e) = messenger_core::util::write_file_atomic(path, json.as_bytes()) {
-                tracing::warn!("saving communities list failed: {e}");
-            }
-        }
-        Err(e) => tracing::warn!("serializing communities list failed: {e}"),
-    }
+///
+/// A failure is the caller's to report: a pin that was not written is a
+/// community joined unverified, or left and back again, at the next launch.
+pub fn save_saved_parties(path: &Path, list: &[SavedParty]) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(list).map_err(|e| save_error(&e))?;
+    messenger_core::util::write_file_atomic(path, json.as_bytes()).map_err(|e| save_error(&e))
+}
+
+fn save_error(e: &dyn std::fmt::Display) -> String {
+    format!("Could not save your communities: {e}")
 }
 
 /// Insert or update the entry for `address` (matched case-insensitively).
 ///
 /// A load failure aborts the write: rewriting the file from an empty list would
 /// destroy every other community's pin.
-pub fn upsert_saved_party(path: &Path, entry: SavedParty) {
-    let mut list = match load_saved_parties(path) {
-        Ok(list) => list,
-        Err(e) => {
-            tracing::error!("{e}");
-            return;
-        }
-    };
+pub fn upsert_saved_party(path: &Path, entry: SavedParty) -> Result<(), String> {
+    let mut list = load_saved_parties(path)?;
     match list
         .iter_mut()
         .find(|p| p.address.eq_ignore_ascii_case(&entry.address))
@@ -243,7 +236,7 @@ pub fn upsert_saved_party(path: &Path, entry: SavedParty) {
         }
         None => list.push(entry),
     }
-    save_saved_parties(path, &list);
+    save_saved_parties(path, &list)
 }
 
 #[cfg(test)]
@@ -342,7 +335,7 @@ mod tests {
         let err = load_saved_parties(&path).unwrap_err();
         assert!(err.contains("damaged"), "{err}");
 
-        upsert_saved_party(&path, party("b.example:9000", "me", "CD"));
+        assert!(upsert_saved_party(&path, party("b.example:9000", "me", "CD")).is_err());
         assert_eq!(
             std::fs::read(&path).unwrap(),
             damaged,
@@ -370,9 +363,10 @@ mod tests {
                 name: "Club".into(),
                 ..party("Chat.Example:9000", "alice", "PIN-ONE")
             },
-        );
-        upsert_saved_party(&path, party("other.example:9000", "alice", "PIN-TWO"));
-        upsert_saved_party(&path, party("chat.example:9000", "alice2", ""));
+        )
+        .unwrap();
+        upsert_saved_party(&path, party("other.example:9000", "alice", "PIN-TWO")).unwrap();
+        upsert_saved_party(&path, party("chat.example:9000", "alice2", "")).unwrap();
 
         let list = load_saved_parties(&path).unwrap();
         assert_eq!(
@@ -447,24 +441,24 @@ mod tests {
         let path = dir.path().join("parties.json");
         let key = test_key();
         let secret = test_secret();
-        upsert_saved_party(&path, party("chat.example:12346", "alice", "PIN-ONE"));
-        set_saved_party_password(&path, "nowhere:1", Some("x".into()));
+        upsert_saved_party(&path, party("chat.example:12346", "alice", "PIN-ONE")).unwrap();
+        set_saved_party_password(&path, "nowhere:1", Some("x".into())).unwrap();
         let sealed = seal_party_password(&key, "chat.example:12346", "PIN-ONE", &secret);
-        set_saved_party_password(&path, "Chat.Example:12346", sealed.clone());
+        set_saved_party_password(&path, "Chat.Example:12346", sealed.clone()).unwrap();
         let list = load_saved_parties(&path).unwrap();
         assert_eq!(list.len(), 1, "no entry is created for an unknown address");
         assert_eq!(list[0].password, sealed);
         assert!(!std::fs::read_to_string(&path).unwrap().contains(&secret));
 
         // A later join records the entry again (with no password): kept.
-        upsert_saved_party(&path, party("chat.example:12346", "alice", "PIN-ONE"));
+        upsert_saved_party(&path, party("chat.example:12346", "alice", "PIN-ONE")).unwrap();
         assert_eq!(load_saved_parties(&path).unwrap()[0].password, sealed);
 
-        upsert_saved_party(&path, party("chat.example:12346", "alice", "PIN-TWO"));
+        upsert_saved_party(&path, party("chat.example:12346", "alice", "PIN-TWO")).unwrap();
         assert_eq!(load_saved_parties(&path).unwrap()[0].password, None);
 
-        set_saved_party_password(&path, "chat.example:12346", sealed);
-        set_saved_party_password(&path, "chat.example:12346", None);
+        set_saved_party_password(&path, "chat.example:12346", sealed).unwrap();
+        set_saved_party_password(&path, "chat.example:12346", None).unwrap();
         assert_eq!(load_saved_parties(&path).unwrap()[0].password, None);
     }
 
@@ -480,7 +474,7 @@ mod tests {
         .unwrap();
         let list = load_saved_parties(&path).unwrap();
         assert_eq!(list[0].password, None);
-        save_saved_parties(&path, &list);
+        save_saved_parties(&path, &list).unwrap();
         assert!(!std::fs::read_to_string(&path).unwrap().contains("password"));
     }
 }

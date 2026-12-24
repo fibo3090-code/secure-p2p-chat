@@ -45,6 +45,10 @@ describe("localizeBackend", () => {
     expect(localizeBackend("Blocked Maya")).toBe("Vous avez bloqué Maya");
     expect(localizeBackend("Connected to 10.0.0.2:12345")).toBe("Connecté à 10.0.0.2:12345");
     expect(localizeBackend("File received: photo.png")).toBe("Fichier reçu : photo.png");
+    expect(localizeBackend("Could not save your communities: No space left on device (os error 28)"))
+      .toBe("Impossible d'enregistrer vos communautés : No space left on device");
+    expect(localizeBackend("the server could not save this change; try again"))
+      .toBe("La communauté n'a pas pu enregistrer ce changement. Réessayez.");
     expect(localizeBackend("Sent 3 messages written while offline")).toBe("3 messages écrits hors ligne envoyés");
     expect(localizeBackend("Connection error: early eof")).toBe("Échec de la connexion : l'autre côté a fermé la connexion.");
   });
