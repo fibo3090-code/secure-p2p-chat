@@ -6,6 +6,8 @@
 import { useMemo, useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
 import { cx, Button, Input, Modal } from "./ui.jsx";
+import { api, friendlyError } from "../lib/bridge.js";
+import { toast } from "../lib/toast.js";
 import { useT } from "../i18n/I18n.jsx";
 import { N_, locale } from "../i18n/index.js";
 
@@ -155,6 +157,7 @@ export function DrivePanel({ server, onDownload, onDelete, onShare, onPermission
 export function AuditPanel({ server }) {
   const { t } = useT();
   const entries = server?.audit || [];
+  const run = (ask) => ask().catch((e) => toast(friendlyError(e), "error"));
   return (
     <div className="drive-pane">
       <div className="drive-head">
@@ -163,10 +166,25 @@ export function AuditPanel({ server }) {
           <div className="drive-sub">
             {entries.length === 0
               ? t("No administrative actions have been recorded yet.")
-              : t("Role changes, channel changes and file deletions on this server.")}
+              : t("What admins did to members, channels, and other people's messages and files.")}
           </div>
         </div>
+        <Button size="sm" variant="ghost" icon="users" onClick={() => run(() => api.partyRefreshBanned(server.id))}>
+          {t("Banned members")}
+        </Button>
       </div>
+      {server?.banned && (
+        <div className="drive-list">
+          {server.banned.length === 0 && <div className="audit-row">{t("Nobody is banned.")}</div>}
+          {server.banned.map((m) => (
+            <div className="audit-row" key={m.id}>
+              <span className="audit-who">{m.username}</span>
+              <span className="audit-what" />
+              <Button size="sm" variant="ghost" onClick={() => run(() => api.partyUnban(server.id, m.id))}>{t("Lift the ban")}</Button>
+            </div>
+          ))}
+        </div>
+      )}
       {entries.length > 0 && (
         <div className="drive-list">
           {entries.map((e, i) => (

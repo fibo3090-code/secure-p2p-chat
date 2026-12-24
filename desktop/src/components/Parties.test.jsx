@@ -546,6 +546,43 @@ describe("Parties — governance wiring", () => {
     await waitFor(() => expect(refreshes()).toBe(before + 1));
   });
 
+  it("removes or bans only members the caller outranks", async () => {
+    const api = installApi({ partyList: [withMembers("admin")], partySaved: [], partyHistory: [] });
+    render(<Parties />);
+    await userEvent.click(await screen.findByRole("button", { name: "Remove nova" }));
+    expect(screen.queryByRole("button", { name: "Remove olga" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove ada" })).toBeNull();
+    const dialog = await screen.findByRole("dialog", { name: "Remove nova" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ban" }));
+    await waitFor(() => expect(api.partyRemoveMember).toHaveBeenCalledWith("s1", "m2", true));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("deletes a message on the second click, and only where the bridge says it may", async () => {
+    const msg = (seq, text, more) => ({
+      kind: "text", text, sender: "m2", sender_name: "nova", from_me: false, hash: null,
+      timestamp: 1700000000000, thread: "ch1", seq, deleted: false, can_delete: false, ...more,
+    });
+    const api = installApi({
+      partyList: [withMembers("owner")], partySaved: [],
+      partyHistory: [
+        msg(1, "keep me"),
+        msg(2, "spam", { can_delete: true }),
+        msg(3, "[message deleted]", { deleted: true }),
+      ],
+    });
+    render(<Parties />);
+    await screen.findByText("spam");
+    expect(screen.getByText("Message deleted")).toBeTruthy();
+    expect(screen.queryByText("[message deleted]")).toBeNull();
+    const buttons = screen.getAllByRole("button", { name: "Delete this message" });
+    expect(buttons).toHaveLength(1);
+    await userEvent.click(buttons[0]);
+    expect(api.partyDeleteMessage).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: /Click again to delete this message/ }));
+    await waitFor(() => expect(api.partyDeleteMessage).toHaveBeenCalledWith("s1", "ch1", 2));
+  });
+
   it("a refused governance action says why", async () => {
     installApi({
       partyList: [withMembers("owner")], partySaved: [], partyHistory: [],

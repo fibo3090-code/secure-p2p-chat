@@ -46,7 +46,7 @@ export function Relays({ onPair }) {
       <div className="callout is-ok">
         <Icon name="lock" size={16} />
         <p>
-          {t("A relay is a blind broker: it forwards bytes only. Your conversation stays end-to-end encrypted and fingerprint-verified, and the relay never sees what you say.")}
+          {t("A relay puts the two of you in touch and never sees what you say: the conversation stays end-to-end encrypted. When it can, it connects you directly, and you then see each other's IP address. To prevent that, turn on “Hide my IP address behind relays” in Settings.")}
         </p>
       </div>
 

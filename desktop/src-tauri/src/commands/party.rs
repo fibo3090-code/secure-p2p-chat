@@ -127,6 +127,14 @@ pub(crate) struct PartyServerDto {
     files: Vec<PartyFileDto>,
     quota: Option<PartyQuotaDto>,
     audit: Vec<PartyAuditDto>,
+    /// `null` until asked for (`party_refresh_banned`) and answered.
+    banned: Option<Vec<PartyBannedDto>>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct PartyBannedDto {
+    id: String,
+    username: String,
 }
 
 #[derive(Serialize)]
@@ -139,6 +147,13 @@ pub(crate) struct PartyMessageDto {
     /// Content hash of a file message, to request its download.
     hash: Option<String>,
     timestamp: u64,
+    /// The channel or DM thread it is in, with its place there (0 until the
+    /// server confirms it): what `party_delete_message` needs.
+    thread: String,
+    seq: u64,
+    deleted: bool,
+    /// Whether the server would let this client delete it.
+    can_delete: bool,
 }
 
 fn party_status_parts(status: &PartyStatus) -> (&'static str, Option<String>) {
@@ -244,6 +259,14 @@ fn server_dto(
                 detail: a.detail.clone(),
             })
             .collect(),
+        banned: conn.banned.as_ref().map(|list| {
+            list.iter()
+                .map(|m| PartyBannedDto {
+                    id: m.id.to_string(),
+                    username: m.username.clone(),
+                })
+                .collect()
+        }),
     }
 }
 
@@ -253,6 +276,19 @@ fn message_dto(
     conn: &p2pem_classic::app::party_manager::PartyServerConn,
 ) -> PartyMessageDto {
     use messenger_core::party::MessagePayload;
+    let from_me = conn.member_id == Some(env.sender);
+    let role_of = |id| {
+        conn.members
+            .iter()
+            .find(|m| Some(m.id) == id)
+            .map_or(Role::Guest, |m| m.role)
+    };
+    // Mirrors the server's rule: one's own, or in a channel that of anyone
+    // below an admin's role.
+    let in_channel = conn.channels.iter().any(|c| c.id == env.channel);
+    let my_role = role_of(conn.member_id);
+    let may_delete =
+        from_me || (in_channel && my_role.is_admin() && role_of(Some(env.sender)) < my_role);
     let sender_name = conn
         .members
         .iter()
@@ -265,12 +301,16 @@ fn message_dto(
     };
     PartyMessageDto {
         sender_name,
-        from_me: conn.member_id == Some(env.sender),
+        from_me,
         kind,
         text,
         size,
         hash,
         timestamp: env.timestamp,
+        thread: env.channel.to_string(),
+        seq: env.seq,
+        deleted: env.is_deleted(),
+        can_delete: may_delete && env.seq != 0 && !env.is_deleted(),
     }
 }
 
@@ -632,6 +672,58 @@ pub(crate) async fn party_set_role(
     let mid = parse_id(&member)?;
     let role = parse_role(&role)?;
     with_party(&state, |p| p.set_role(sid, mid, role)).await
+}
+
+/// Remove a member, and with `ban` refuse their identity from now on (admins).
+#[tauri::command]
+pub(crate) async fn party_remove_member(
+    server: String,
+    member: String,
+    ban: bool,
+    state: tauri::State<'_, Bridge>,
+) -> Result<(), String> {
+    ensure_ready(&state)?;
+    let sid = parse_id(&server)?;
+    let mid = parse_id(&member)?;
+    with_party(&state, |p| p.remove_member(sid, mid, ban)).await
+}
+
+/// Lift a ban (admins).
+#[tauri::command]
+pub(crate) async fn party_unban(
+    server: String,
+    member: String,
+    state: tauri::State<'_, Bridge>,
+) -> Result<(), String> {
+    ensure_ready(&state)?;
+    let sid = parse_id(&server)?;
+    let mid = parse_id(&member)?;
+    with_party(&state, |p| p.unban(sid, mid)).await
+}
+
+/// Request the ban list (admins); it lands in a later `party-updated`.
+#[tauri::command]
+pub(crate) async fn party_refresh_banned(
+    server: String,
+    state: tauri::State<'_, Bridge>,
+) -> Result<(), String> {
+    ensure_ready(&state)?;
+    let sid = parse_id(&server)?;
+    with_party(&state, |p| p.refresh_banned(sid)).await
+}
+
+/// Delete one message, for everyone. `thread` and `seq` are the message's own.
+#[tauri::command]
+pub(crate) async fn party_delete_message(
+    server: String,
+    thread: String,
+    seq: u64,
+    state: tauri::State<'_, Bridge>,
+) -> Result<(), String> {
+    ensure_ready(&state)?;
+    let sid = parse_id(&server)?;
+    let thread = parse_id(&thread)?;
+    with_party(&state, |p| p.delete_message(sid, thread, seq)).await
 }
 
 /// Request the Drive listing and quota; they land in a later `party-updated`.

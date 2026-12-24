@@ -240,6 +240,12 @@ const realApi = {
   partySetChannelAccess: (server, channel, kind, members = []) =>
     invoke("party_set_channel_access", { server, channel, kind, members }),
   partySetRole: (server, member, role) => invoke("party_set_role", { server, member, role }),
+  partyRemoveMember: (server, member, ban) =>
+    invoke("party_remove_member", { server, member, ban }),
+  partyUnban: (server, member) => invoke("party_unban", { server, member }),
+  partyRefreshBanned: (server) => invoke("party_refresh_banned", { server }),
+  partyDeleteMessage: (server, thread, seq) =>
+    invoke("party_delete_message", { server, thread, seq }),
   partyRefreshFiles: (server) => invoke("party_refresh_files", { server }),
   partyDeleteFile: (server, hash, location) =>
     invoke("party_delete_file", { server, hash, location }),
@@ -258,7 +264,7 @@ function makeMock() {
   const mockSettings = {
     download_dir: "~/Downloads", enable_notifications: true, notification_content: "sender_only",
     enable_typing_indicators: true, auto_host_on_startup: false, listen_port: 12345, enable_upnp: false,
-    auto_accept_files: false, auto_connect: false, enable_mdns: false,
+    auto_accept_files: false, auto_connect: false, enable_mdns: false, hide_address_on_relay: false,
   };
   // Timestamps spread over two days so the preview shows day separators,
   // grouping and relative times the way a real history does.
@@ -557,6 +563,22 @@ function makeMock() {
       const m = partyState.servers.find((x) => x.id === server)?.members.find((m) => m.id === member);
       if (m) m.role = role;
     },
+    partyRemoveMember: async (server, member, ban) => {
+      const s = partyState.servers.find((x) => x.id === server);
+      const m = s?.members.find((m) => m.id === member);
+      if (!m) return;
+      s.members = s.members.filter((x) => x !== m);
+      if (ban) (s.banned ||= []).push({ id: m.id, username: m.username });
+    },
+    partyUnban: async (server, member) => {
+      const s = partyState.servers.find((x) => x.id === server);
+      if (s?.banned) s.banned = s.banned.filter((m) => m.id !== member);
+    },
+    partyRefreshBanned: async (server) => {
+      const s = partyState.servers.find((x) => x.id === server);
+      if (s) s.banned ||= [];
+    },
+    partyDeleteMessage: ok,
     partyRefreshFiles: ok,
     partyDeleteFile: async (server, hash, location) => {
       const s = partyState.servers.find((x) => x.id === server);

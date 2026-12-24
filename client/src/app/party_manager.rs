@@ -133,6 +133,11 @@ pub struct PartyServerConn {
     pub quota: Option<QuotaInfo>,
     /// The server's audit log, newest first (admins only).
     pub audit: Vec<AuditEntry>,
+    /// Who is banned, once asked for and answered (admins only).
+    pub banned: Option<Vec<MemberInfo>>,
+    /// How many messages on screen were deleted since, so a shell can tell that
+    /// a thread changed although it is no longer nor shorter.
+    pub deletions_seen: u64,
     /// Threads whose history was already requested on this connection.
     history_requested: HashSet<Uuid>,
     /// Requests answered by `MessagePosted`/`ActionFailed`/`UploadReady`, in
@@ -260,6 +265,8 @@ impl PartyServerConn {
             files: Vec::new(),
             quota: None,
             audit: Vec::new(),
+            banned: None,
+            deletions_seen: 0,
             history_requested: HashSet::new(),
             awaiting: VecDeque::new(),
             outgoing_tx,
@@ -941,6 +948,37 @@ impl PartyManager {
             .send(PartyRequest::SetRole { member, role })
     }
 
+    /// Remove a member, and with `ban` refuse their identity from now on
+    /// (admins only).
+    pub fn remove_member(&self, server_id: Uuid, member: Uuid, ban: bool) -> Result<()> {
+        self.conn(server_id)?
+            .send(PartyRequest::RemoveMember { member, ban })
+    }
+
+    /// Lift a ban (admins only), and refresh `PartyServerConn::banned`.
+    pub fn unban(&mut self, server_id: Uuid, member: Uuid) -> Result<()> {
+        self.conn(server_id)?.send(PartyRequest::Unban { member })?;
+        self.refresh_banned(server_id)
+    }
+
+    /// Refresh `PartyServerConn::banned`. Only when the user asks: a server
+    /// from before moderation answers with an error.
+    pub fn refresh_banned(&mut self, server_id: Uuid) -> Result<()> {
+        let conn = self.conn_mut(server_id)?;
+        conn.banned = None;
+        conn.send(PartyRequest::ListBanned)
+    }
+
+    /// Delete one stored message of `thread` (a channel or DM thread id). It
+    /// changes on screen once the server has done it.
+    pub fn delete_message(&self, server_id: Uuid, thread: Uuid, seq: u64) -> Result<()> {
+        if seq == 0 {
+            bail!("this message has not reached the server yet");
+        }
+        self.conn(server_id)?
+            .send(PartyRequest::DeleteMessage { thread, seq })
+    }
+
     /// Refresh `PartyServerConn::files` and `quota`.
     pub fn refresh_files(&self, server_id: Uuid) -> Result<()> {
         let conn = self.conn(server_id)?;
@@ -1226,6 +1264,8 @@ impl PartyManager {
             files: Vec::new(),
             quota: None,
             audit: Vec::new(),
+            banned: None,
+            deletions_seen: 0,
             history_requested: HashSet::new(),
             awaiting: VecDeque::new(),
             outgoing_tx,
@@ -1377,6 +1417,14 @@ fn apply(conn: &mut PartyServerConn, resp: PartyResponse) {
                 return;
             }
             let thread = conn.messages.entry(env.channel).or_default();
+            // A message we have, sent again: it was deleted since.
+            if env.is_deleted() {
+                if let Some(known) = thread.iter_mut().find(|e| e.seq == env.seq) {
+                    known.payload = env.payload;
+                    conn.deletions_seen += 1;
+                    return;
+                }
+            }
             // Deduplicate against a racing history page by seq. Confirmed
             // envelopes are in ascending order, so a seq above the newest is new
             // without a scan (PERF-05).
@@ -1524,6 +1572,7 @@ fn apply(conn: &mut PartyServerConn, resp: PartyResponse) {
         }
         PartyResponse::Quota(quota) => conn.quota = Some(quota),
         PartyResponse::AuditLog(entries) => conn.audit = entries,
+        PartyResponse::Banned(members) => conn.banned = Some(members),
         PartyResponse::Ok(message) => conn.last_notice = Some(message),
     }
 }

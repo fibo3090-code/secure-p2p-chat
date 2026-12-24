@@ -474,6 +474,7 @@ fn render_settings(f: &mut Frame, app: &mut TuiApp, full: Rect) {
         format!("auto-accept    {}", on_off(cfg.auto_accept_files)),
         format!("auto-host      {}", on_off(cfg.auto_host_on_startup)),
         format!("upnp           {}", on_off(cfg.enable_upnp)),
+        format!("hide-ip        {}", on_off(cfg.hide_address_on_relay)),
     ];
     let list = highlight_list(rows.map(ListItem::new));
     f.render_stateful_widget(list, inner, &mut app.settings_list_state);

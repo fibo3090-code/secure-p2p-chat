@@ -62,6 +62,19 @@ impl Hub {
         self.push_where(resp, |id, conn| conn.member == member && id != except);
     }
 
+    /// Tell every connection of `member` why, then drop them from the hub,
+    /// which ends each one once that message is written.
+    pub fn disconnect_member(&self, member: Uuid, reason: &str) {
+        self.conns.lock().unwrap().retain(|_, conn| {
+            if conn.member == member {
+                let _ = conn.tx.try_send(PartyResponse::JoinRejected {
+                    reason: reason.to_string(),
+                });
+            }
+            conn.member != member
+        });
+    }
+
     /// Push `resp` to every registered connection, including the originator
     /// (directory refreshes).
     pub fn broadcast_all(&self, resp: PartyResponse) {

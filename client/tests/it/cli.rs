@@ -91,8 +91,11 @@ async fn relay_server_mode_serves_a_rendezvous() {
         let (_file, file_rx) = tokio::sync::mpsc::channel(1);
         let (_confirm, confirm_rx) = tokio::sync::mpsc::unbounded_channel();
         let result = messenger_core::network::run_client_session_via_relay(
-            &relay,
-            &messenger_core::network::generate_relay_token(),
+            &messenger_core::network::RelayRoute {
+                server: relay.clone(),
+                token: messenger_core::network::generate_relay_token(),
+                hide_address: false,
+            },
             crate::common::rsa_key(),
             tx,
             out_rx,

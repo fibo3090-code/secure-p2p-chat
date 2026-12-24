@@ -269,8 +269,8 @@ where
             push = out_rx.recv() => {
                 let Some(push) = push else {
                     // Only the hub holds the sender: this is an eviction.
-                    tracing::warn!(conn = %conn_id, "evicted for not reading broadcasts; closing so the client reconnects");
-                    served = Err(anyhow!("evicted: the client stopped reading broadcasts"));
+                    tracing::warn!(conn = %conn_id, "evicted (removed by an admin, or not reading broadcasts); closing");
+                    served = Err(anyhow!("evicted: removed, or stopped reading broadcasts"));
                     break;
                 };
                 let Some(bytes) = encode_push(&push) else { continue };
@@ -331,6 +331,9 @@ where
                     // Excluding this connection reaches the sender's *other*
                     // devices without duplicating the optimistic row here.
                     hub.send_to_member_except(member, conn_id, resp);
+                }
+                if let Some((member, reason)) = outcome.evict {
+                    hub.disconnect_member(member, reason);
                 }
                 // Fanned out first, so what was stored reaches everyone else
                 // even when this client's own reply could not be written.

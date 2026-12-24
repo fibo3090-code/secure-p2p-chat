@@ -34,6 +34,9 @@ const CAUSES = [
   [/No route to host|Network is unreachable|Host is unreachable/i, N_("that address cannot be reached from this network.")],
   [/failed to lookup address|Name or service not known|nodename nor servname|No such host/i, N_("that name could not be found. Check the address.")],
   [/Address already in use|address in use|os error 98|os error 10048/i, N_("that port is already used by another program (or another copy of this app). Pick another port in New connection › Host; it is remembered for next time.")],
+  [/you are banned from this server/i, N_("you are banned from it.")],
+  [/an admin removed you from this server/i, N_("an admin removed you from it.")],
+  [/username already taken/i, N_("that username is taken, or too easy to confuse with someone else's.")],
   [/incorrect server password/i, N_("the server password is wrong.")],
   [/Decryption failed/i, N_("a message could not be decrypted, so the connection was closed for safety.")],
 ];

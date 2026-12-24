@@ -187,6 +187,7 @@ fn settings(port: u16, on: &[&str]) -> Value {
         "auto_accept_files",
         "auto_connect",
         "enable_mdns",
+        "hide_address_on_relay",
     ] {
         s[key] = json!(on.contains(&key));
     }
@@ -706,6 +707,16 @@ fn frontend_payload_keys_bind_to_command_args() {
             "party_set_role",
             json!({ "server": uuid, "member": uuid, "role": "admin" }),
         ),
+        (
+            "party_remove_member",
+            json!({ "server": uuid, "member": uuid, "ban": true }),
+        ),
+        ("party_unban", json!({ "server": uuid, "member": uuid })),
+        ("party_refresh_banned", json!({ "server": uuid })),
+        (
+            "party_delete_message",
+            json!({ "server": uuid, "thread": uuid, "seq": 1 }),
+        ),
         ("party_refresh_files", json!({ "server": uuid })),
         (
             "party_delete_file",
@@ -933,6 +944,7 @@ fn settings_roundtrip_and_validation() {
         "auto_accept_files",
         "auto_connect",
         "enable_mdns",
+        "hide_address_on_relay",
     ];
     h.ipc("update_settings", settings(23456, &on))
         .expect("update_settings");
@@ -944,6 +956,7 @@ fn settings_roundtrip_and_validation() {
     assert_eq!(s["auto_accept_files"], true);
     assert_eq!(s["auto_connect"], true);
     assert_eq!(s["enable_mdns"], true);
+    assert_eq!(s["hide_address_on_relay"], true);
 
     // Port 0 is rejected and must not clobber the stored settings.
     let bad = settings(0, &on);

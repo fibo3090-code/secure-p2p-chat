@@ -386,6 +386,10 @@ fn invoke_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool
         commands::party::party_delete_channel,
         commands::party::party_set_channel_access,
         commands::party::party_set_role,
+        commands::party::party_remove_member,
+        commands::party::party_unban,
+        commands::party::party_refresh_banned,
+        commands::party::party_delete_message,
         commands::party::party_refresh_files,
         commands::party::party_delete_file,
         commands::party::party_refresh_audit,
@@ -749,6 +753,11 @@ fn party_signature(p: &PartyManager) -> u64 {
             }
             conn.quota.map(|q| (q.used, q.server_used)).hash(&mut h);
             conn.audit.len().hash(&mut h);
+            conn.banned
+                .as_ref()
+                .map(|b| b.iter().map(|m| m.id).collect::<Vec<_>>())
+                .hash(&mut h);
+            conn.deletions_seen.hash(&mut h);
             conn.audit.first().map(|a| a.at).hash(&mut h);
             // Per thread, the length *and* the last sequence: a retraction paired
             // with an arrival leaves the total unchanged but is a real change.
@@ -1015,7 +1024,7 @@ impl PollContext {
         p.poll_events();
         for sid in p.server_ids() {
             let Some(conn) = p.server(sid) else { continue };
-            match conn.status {
+            match &conn.status {
                 PartyStatus::Joined => {
                     if !memory.joined_recorded.contains(&sid) {
                         let saved = upsert_saved_party(
@@ -1060,8 +1069,11 @@ impl PollContext {
                 // when it *is* the saved one. A password typed by hand and
                 // refused (a typo) says nothing about the saved one, and
                 // erasing it turned one typo into retyping at every launch.
-                PartyStatus::Rejected(_)
-                    if conn.joined_with_remembered_password()
+                PartyStatus::Rejected(reason)
+                    // Being removed, or a name now taken, says nothing about
+                    // the password either.
+                    if reason.contains("password")
+                        && conn.joined_with_remembered_password()
                         && memory.passwords_recorded.get(&sid) != Some(&None) =>
                 {
                     match set_saved_party_password(&self.parties_path, &conn.address, None) {

@@ -358,12 +358,11 @@ pub async fn run_client_session_multi(
 /// goes stale when the peer changes networks, and failing direct-only never
 /// tried the route that would have worked (audit NET-12). Only a failure to
 /// *open* a direct connection falls through: a session that connected and
-/// then ended is not redialled through the relay. `relay` is
-/// `(server, token)`.
+/// then ended is not redialled through the relay.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_client_session_direct_or_relay(
     targets: &[(String, u16)],
-    relay: Option<(String, String)>,
+    relay: Option<crate::network::relay::RelayRoute>,
     privkey: RsaPrivateKey,
     to_app_tx: mpsc::UnboundedSender<SessionEvent>,
     from_app_rx: mpsc::UnboundedReceiver<ProtocolMessage>,
@@ -375,16 +374,16 @@ pub async fn run_client_session_direct_or_relay(
     let (mut stream, host, port) = match connect_first_reachable(targets, &to_app_tx).await {
         Ok(connected) => connected,
         Err(direct) => {
-            let Some((server, token)) = relay else {
+            let Some(route) = relay else {
                 return Err(direct);
             };
-            tracing::info!(error = %direct, relay = %server, "no direct route; falling back to the relay");
+            tracing::info!(error = %direct, relay = %route.server, "no direct route; falling back to the relay");
             let _ = to_app_tx.send(SessionEvent::Warning(format!(
-                "Could not reach them directly ({direct}); trying the relay {server}…"
+                "Could not reach them directly ({direct}); trying the relay {}…",
+                route.server
             )));
             return crate::network::relay::run_client_session_via_relay(
-                &server,
-                &token,
+                &route,
                 privkey,
                 to_app_tx,
                 from_app_rx,

@@ -3,7 +3,7 @@
 // (party_* commands) and refreshed on the `party-updated` event.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
-import { cx, Avatar, Button, Input, PasswordInput, Page } from "./ui.jsx";
+import { cx, Avatar, Button, Input, PasswordInput, Modal, Page } from "./ui.jsx";
 import { api, onBridge, fmtTime, friendlyError } from "../lib/bridge.js";
 import { localizeBackend, humanizeOsError } from "../lib/backendText.js";
 import { toast } from "../lib/toast.js";
@@ -276,15 +276,18 @@ function fmtBytes(n) {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function MessageRow({ m, onDownload, downloading }) {
+function MessageRow({ m, onDownload, downloading, onDelete }) {
   const { t } = useT();
+  const [armed, setArmed] = useState(false);
   const mine = m.from_me;
   const isFile = m.kind === "file";
   return (
     <div className={cx("msg-row", mine ? "is-mine" : "is-them")}>
       <div className="msg-bubble">
         {!mine && <span className="msg-author">{m.sender_name}</span>}
-        {isFile ? (
+        {m.deleted ? (
+          <span className="msg-text party-deleted">{t("Message deleted")}</span>
+        ) : isFile ? (
           // A download is a round trip to the community server, so the click
           // must visibly do something — without this the button looked inert
           // and invited repeat clicks that each queued another request.
@@ -301,6 +304,17 @@ function MessageRow({ m, onDownload, downloading }) {
         )}
         <span className="msg-time">{fmtTime(m.timestamp)}</span>
       </div>
+      {m.can_delete && (
+        <span className="party-rowacts">
+          <button className={cx(armed && "is-confirm")}
+            title={armed ? t("Click again to delete this message for everyone.") : t("Delete this message")}
+            aria-label={armed ? t("Click again to delete this message for everyone.") : t("Delete this message")}
+            onBlur={() => setArmed(false)}
+            onClick={() => { if (armed) { setArmed(false); onDelete(m); } else setArmed(true); }}>
+            <Icon name="trash" size={13} />
+          </button>
+        </span>
+      )}
     </div>
   );
 }
@@ -330,6 +344,7 @@ export function Parties() {
   const [view, setView] = useState("chat");          // chat | drive | audit
   const [accessFor, setAccessFor] = useState(null);  // channel being edited, or "new"
   const [confirmDelCh, setConfirmDelCh] = useState(null); // channel id armed for deletion
+  const [removing, setRemoving] = useState(null);    // member the remove dialog is about
   const [permsFor, setPermsFor] = useState(null);    // file whose grants are being edited
   const [shareFor, setShareFor] = useState(null);    // file being re-shared elsewhere
   const scrollRef = useRef(null);
@@ -541,6 +556,22 @@ export function Parties() {
     catch (e) { toast(friendlyError(e), "error"); }
   }
 
+  async function removeMember(ban) {
+    if (!server || !removing) return;
+    try {
+      await api.partyRemoveMember(server.id, removing.id, ban);
+      if (dm === removing.id) setDm(null);
+      setRemoving(null);
+      loadServers();
+    } catch (e) { toast(friendlyError(e), "error"); }
+  }
+
+  async function deleteMessage(m) {
+    if (!server) return;
+    try { await api.partyDeleteMessage(server.id, m.thread, m.seq); loadMsgs(); }
+    catch (e) { toast(friendlyError(e), "error"); }
+  }
+
   // Re-share a file into another channel or DM. The bytes are already on the
   // server, so this is a reference rather than an upload.
   async function shareFile(f, dest) {
@@ -720,6 +751,14 @@ export function Parties() {
                   ))}
                 </select>
               )}
+              {assignableRoles(server?.my_role, m).length > 0 && (
+                <span className="party-rowacts">
+                  <button title={t("Remove {name}", { name: m.username })} aria-label={t("Remove {name}", { name: m.username })}
+                    onClick={() => setRemoving(m)}>
+                    <Icon name="x" size={13} />
+                  </button>
+                </span>
+              )}
             </div>
           ))}
         </div>
@@ -832,7 +871,7 @@ export function Parties() {
                   </button>
                 )}
                 {msgs.slice(-shown).map((m, i) => (
-                  <MessageRow key={i} m={m} onDownload={downloadFile}
+                  <MessageRow key={i} m={m} onDownload={downloadFile} onDelete={deleteMessage}
                     downloading={!!(m.hash && downloading[m.hash])} />
                 ))}
               </div>
@@ -864,6 +903,17 @@ export function Parties() {
           </>
         )}
       </main>
+
+      <Modal open={!!removing} onClose={() => setRemoving(null)} icon="alert" tone="warn"
+        title={t("Remove {name}", { name: removing?.username || "" })}>
+        <p>{t("They are disconnected and lose their role and private channels. Their messages stay.")}</p>
+        <p>{t("Removed, they can join again. Banned, this identity is refused, but on a server without a password someone can still return with a new one.")}</p>
+        <div className="card-actions">
+          <Button variant="ghost" onClick={() => setRemoving(null)}>{t("Cancel")}</Button>
+          <Button variant="ghost" onClick={() => removeMember(false)}>{t("Remove")}</Button>
+          <Button variant="danger" onClick={() => removeMember(true)}>{t("Ban")}</Button>
+        </div>
+      </Modal>
 
       {permsFor && (
         <FilePermissionsDialog server={server} file={permsFor}

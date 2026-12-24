@@ -986,6 +986,10 @@ input[type="password"]::-ms-reveal,input[type="password"]::-ms-clear{display:non
 .party-row:hover .party-rowacts,.party-row:focus-within .party-rowacts{opacity:1}
 .party-rowacts button{display:grid;place-items:center;width:24px;height:24px;border-radius:var(--r-sm);color:var(--faint)}
 .party-rowacts button:hover{background:var(--s3);color:var(--text)}
+.msg-row>.party-rowacts{align-self:center;margin:0 4px}
+.msg-row.is-mine>.party-rowacts{order:-1}
+.msg-row:hover .party-rowacts,.msg-row:focus-within .party-rowacts{opacity:1}
+.party-deleted{font-style:italic;opacity:.75}
 .party-rowacts button.is-confirm{background:var(--error-fill);color:#fff;opacity:1}
 .party-rolesel{opacity:0;transition:opacity .12s ease,border-color .13s,background-color .13s;
   max-width:88px;text-transform:capitalize}

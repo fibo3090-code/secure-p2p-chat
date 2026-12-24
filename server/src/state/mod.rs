@@ -27,6 +27,8 @@ use uuid::Uuid;
 mod blobs;
 mod db;
 mod history;
+mod moderation;
+mod names;
 /// Make `data_dir` owner-only (SRV-11), or say loudly why it could not be.
 ///
 /// A failure is a warning, not a refusal to start: a directory the server may
@@ -68,6 +70,7 @@ use blobs::*;
 pub use blobs::{BlobReadPlan, StagedUpload};
 use db::*;
 use history::{History, RESIDENT_HISTORY};
+use moderation::RemovedMember;
 use write_rate::{WriteBuckets, LISTING_RATE};
 pub use write_rate::{WriteRateLimit, DEFAULT_WRITE_RATE, WRITE_RATE_REFUSAL};
 
@@ -89,6 +92,9 @@ const MAX_MEMBER_BLOB_BYTES: u64 = 128 * 1024 * 1024; // 128 MiB
 const MAX_UPLOAD_SPOOL_BYTES: u64 = 512 * 1024 * 1024; // 512 MiB
 /// Most audit entries retained in memory and returned to an admin.
 const MAX_AUDIT_ENTRIES: usize = 1000;
+
+/// Audit entries kept in the database, for the operator to read there.
+const MAX_AUDIT_ROWS: i64 = 20_000;
 /// Most channels one server will hold (any member may create a public one).
 const MAX_CHANNELS: usize = 128;
 /// How many channels one member may create within [`CHANNEL_CREATE_WINDOW`],
@@ -173,19 +179,24 @@ pub enum JoinError {
     HiddenCharacters,
     /// The server already has [`MAX_MEMBERS`] members.
     ServerFull,
+    /// An admin banned this identity.
+    Banned,
 }
 
 impl JoinError {
     pub fn reason(&self) -> &'static str {
         match self {
             JoinError::WrongPassword => "incorrect server password",
-            JoinError::UsernameTaken => "username already taken",
+            JoinError::UsernameTaken => {
+                "username already taken, or too easy to confuse with an existing one"
+            }
             JoinError::EmptyUsername => "username must not be empty",
             JoinError::UsernameTooLong => "username is too long (max 32 characters)",
             JoinError::HiddenCharacters => {
                 "username contains invisible or text-direction characters"
             }
             JoinError::ServerFull => "this server has reached its member limit",
+            JoinError::Banned => "you are banned from this server",
         }
     }
 }
@@ -237,6 +248,17 @@ struct Member {
     /// by joining with the owner claim token, or from the configured owner
     /// fingerprint (see [`PartyState::owner_claim_token`]).
     role: Role,
+}
+
+impl Member {
+    fn info(&self) -> MemberInfo {
+        MemberInfo {
+            id: self.id,
+            username: self.username.clone(),
+            online: self.online,
+            role: self.role,
+        }
+    }
 }
 
 struct Channel {
@@ -359,6 +381,8 @@ pub struct PartyState {
     password: Option<String>,
     tier: TrustTier,
     members: HashMap<Uuid, Member>,
+    /// Former members: removed (may rejoin) or banned.
+    removed: HashMap<Uuid, RemovedMember>,
     channels: Vec<Channel>,
     /// Direct-message threads, keyed by their deterministic thread id.
     dm_threads: HashMap<Uuid, DmThread>,
@@ -430,6 +454,7 @@ impl PartyState {
             password,
             tier: TrustTier::Administered,
             members: HashMap::new(),
+            removed: HashMap::new(),
             channels: vec![Channel::new("general", ChannelKind::Public)],
             dm_threads: HashMap::new(),
             blobs: HashMap::new(),
@@ -622,6 +647,10 @@ impl PartyState {
         if messenger_core::util::has_hidden_characters(username) {
             return Err(JoinError::HiddenCharacters);
         }
+        // Before the password: it must not matter whether they know it.
+        if self.is_banned(fingerprint.as_deref()) {
+            return Err(JoinError::Banned);
+        }
         // The claim token stands in for the password: it is a stronger secret
         // than any password, and the operator needs no separate field for it.
         let claims_ownership = self.presents_owner_claim(password);
@@ -648,15 +677,22 @@ impl PartyState {
                 if self.members.len() >= self.max_members {
                     return Err(JoinError::ServerFull);
                 }
-                // New identity: the username must be free (case-insensitive).
-                if self
-                    .members
-                    .values()
-                    .any(|m| m.username.eq_ignore_ascii_case(username))
-                {
+                // New identity: no member may already have a name that reads
+                // the same.
+                if names::is_taken(username, self.members.values().map(|m| &m.username)) {
                     return Err(JoinError::UsernameTaken);
                 }
-                let id = Uuid::new_v4();
+                // Someone who was removed keeps their id, so what they wrote
+                // is still theirs.
+                let former = self
+                    .removed
+                    .iter()
+                    .find(|(_, r)| fingerprint.is_some() && r.member.fingerprint == fingerprint)
+                    .map(|(id, _)| *id);
+                if let Some(id) = former {
+                    self.removed.remove(&id);
+                }
+                let id = former.unwrap_or_else(Uuid::new_v4);
                 let member = Member {
                     id,
                     username: username.to_string(),
@@ -825,6 +861,9 @@ impl PartyState {
         }
         let name = self.store_role(target, role).expect("checked above");
         let detail = format!("{name} is now {}", role.label());
+        if role == current {
+            return Ok(detail);
+        }
         self.record_audit(actor, "role.set", &detail);
         Ok(detail)
     }
@@ -882,22 +921,14 @@ impl PartyState {
     fn username_of(&self, id: Uuid) -> String {
         self.members
             .get(&id)
+            .or_else(|| self.removed.get(&id).map(|r| &r.member))
             .map(|m| m.username.clone())
             .unwrap_or_else(|| "unknown".to_string())
     }
 
     /// The member directory, sorted by username for stable output.
     pub fn members(&self) -> Vec<MemberInfo> {
-        let mut list: Vec<MemberInfo> = self
-            .members
-            .values()
-            .map(|m| MemberInfo {
-                id: m.id,
-                username: m.username.clone(),
-                online: m.online,
-                role: m.role,
-            })
-            .collect();
+        let mut list: Vec<MemberInfo> = self.members.values().map(Member::info).collect();
         list.sort_by(|a, b| a.username.cmp(&b.username));
         list
     }
@@ -952,12 +983,10 @@ impl PartyState {
         if messenger_core::util::has_hidden_characters(name) {
             return Err("channel name contains invisible or text-direction characters".to_string());
         }
-        if self
-            .channels
-            .iter()
-            .any(|c| c.name.eq_ignore_ascii_case(name))
-        {
-            return Err("a channel with that name already exists".to_string());
+        if names::is_taken(name, self.channels.iter().map(|c| &c.name)) {
+            return Err(
+                "a channel with that name, or one that looks like it, already exists".to_string(),
+            );
         }
         if self.channels.len() >= MAX_CHANNELS {
             return Err(format!(
@@ -1121,11 +1150,13 @@ impl PartyState {
             return Err("unknown channel".to_string());
         };
         let c = &mut self.channels[position];
+        let detail = format!("#{} is now {}", c.name, kind.label().to_lowercase());
+        if c.kind == kind && c.members == members {
+            return Ok(detail);
+        }
         c.kind = kind;
         c.members = members;
-        let name = c.name.clone();
         self.persist_channel(&self.channels[position], position);
-        let detail = format!("#{name} is now {}", kind.label().to_lowercase());
         self.record_audit(actor, "channel.access", &detail);
         Ok(detail)
     }

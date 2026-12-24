@@ -64,6 +64,10 @@ pub enum MessagePayload {
     File(FileMeta),
 }
 
+/// What a deleted message's envelope carries instead of its content. Plain text,
+/// not a payload variant, so older clients can still decode the history page.
+pub const DELETED_MESSAGE_TEXT: &str = "[message deleted]";
+
 /// Content address (lowercase hex SHA-256) of a blob's bytes, for dedup.
 pub fn blob_hash(data: &[u8]) -> String {
     let mut hasher = BlobHasher::new();
@@ -108,6 +112,13 @@ pub struct Envelope {
     /// Unix milliseconds.
     pub timestamp: u64,
     pub payload: MessagePayload,
+}
+
+impl Envelope {
+    /// Whether this message was deleted (see [`DELETED_MESSAGE_TEXT`]).
+    pub fn is_deleted(&self) -> bool {
+        matches!(&self.payload, MessagePayload::Text(t) if t == DELETED_MESSAGE_TEXT)
+    }
 }
 
 /// A member's authority. Ordered, so `role >= Role::Admin` is the permission
@@ -352,6 +363,19 @@ pub enum PartyRequest {
     /// `Files` reply held exactly [`MAX_FILE_LISTING`] entries, so an older
     /// server is never sent a request it cannot decode (audit SRV-01).
     ListFilesPage { offset: u32 },
+
+    // --- Moderation (appended; keep the order stable) ------------------------
+    /// Remove a member below your own role; `ban` also refuses their identity
+    /// at every later join (admins only).
+    RemoveMember { member: Uuid, ban: bool },
+    /// Lift a ban (admins only).
+    Unban { member: Uuid },
+    /// Who is banned (admins only); answered with [`PartyResponse::Banned`].
+    ListBanned,
+    /// Delete one message of a channel or DM thread: your own, or in a channel
+    /// that of anyone below your role (admins). Everyone who can see it gets
+    /// the emptied envelope again as a [`PartyResponse::Message`].
+    DeleteMessage { thread: Uuid, seq: u64 },
 }
 
 /// What a member may do with one shared file. Admin is not a flag here:
@@ -562,6 +586,9 @@ pub enum PartyResponse {
         offset: u32,
         next: Option<u32>,
     },
+    /// Who is banned, only in reply to [`PartyRequest::ListBanned`] (older
+    /// clients cannot decode it).
+    Banned(Vec<MemberInfo>),
 }
 
 /// Most entries in one `Files`/`FilesPage`. A `Files` reply holding exactly

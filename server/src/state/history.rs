@@ -83,6 +83,13 @@ impl History {
         self.resident.range(start..)
     }
 
+    /// Put `env` in place of the resident envelope with its seq, if any.
+    pub(super) fn replace(&mut self, env: &Envelope) {
+        if let Ok(i) = self.resident.binary_search_by_key(&env.seq, |e| e.seq) {
+            self.resident[i] = env.clone();
+        }
+    }
+
     /// Drop resident envelopes older than `cutoff_ms` (retention), always
     /// keeping the newest one so numbering survives a restart. Returns how many
     /// went. `complete_from` still holds: retention deletes the same rows from

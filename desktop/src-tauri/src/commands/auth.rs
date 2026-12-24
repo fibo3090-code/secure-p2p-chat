@@ -481,6 +481,7 @@ pub(crate) struct SettingsDto {
     auto_accept_files: bool,
     auto_connect: bool,
     enable_mdns: bool,
+    hide_address_on_relay: bool,
     notification_content: messenger_core::types::NotificationContent,
     /// RFC 3339 time of the last identity backup; read-only (set by `export_identity`).
     identity_backed_up_at: Option<String>,
@@ -496,6 +497,7 @@ pub(crate) struct SettingsUpdate {
     auto_accept_files: bool,
     auto_connect: bool,
     enable_mdns: bool,
+    hide_address_on_relay: bool,
     /// Optional so a client that predates the setting can still save.
     #[serde(default)]
     notification_content: Option<messenger_core::types::NotificationContent>,
@@ -515,6 +517,7 @@ pub(crate) async fn get_settings(state: tauri::State<'_, Bridge>) -> Result<Sett
         auto_accept_files: mgr.config.auto_accept_files,
         auto_connect: mgr.config.auto_connect,
         enable_mdns: mgr.config.enable_mdns,
+        hide_address_on_relay: mgr.config.hide_address_on_relay,
         notification_content: mgr.config.notification_content,
         identity_backed_up_at: mgr.config.identity_backed_up_at.clone(),
     })
@@ -541,6 +544,7 @@ pub(crate) async fn update_settings(
         mgr.config.auto_accept_files = settings.auto_accept_files;
         mgr.config.auto_connect = settings.auto_connect;
         mgr.config.enable_mdns = settings.enable_mdns;
+        mgr.config.hide_address_on_relay = settings.hide_address_on_relay;
         if let Some(content) = settings.notification_content {
             mgr.config.notification_content = content;
         }

@@ -272,6 +272,7 @@ export function Settings({ identity, theme, setTheme, onIdentityChanged, textSiz
         auto_accept_files: next.auto_accept_files,
         auto_connect: next.auto_connect,
         enable_mdns: next.enable_mdns,
+        hide_address_on_relay: next.hide_address_on_relay,
         notification_content: next.notification_content,
       });
     } catch (e) { toast(friendlyError(e), "error"); setS(s); }
@@ -417,6 +418,8 @@ export function Settings({ identity, theme, setTheme, onIdentityChanged, textSiz
                 on={s.auto_connect} onChange={(v) => apply({ auto_connect: v })} />
               <Toggle label={t("LAN peer discovery (mDNS)")} hint={t("Find nearby peers and advertise yourself on the local network — reveals your name and fingerprint on the LAN")}
                 on={s.enable_mdns} onChange={(v) => apply({ enable_mdns: v })} />
+              <Toggle label={t("Hide my IP address behind relays")} hint={t("When a relay is used, everything goes through it, and the other person never sees your address. Slower. Without a relay, they always see it.")}
+                on={s.hide_address_on_relay} onChange={(v) => apply({ hide_address_on_relay: v })} />
               <div className="set-row">
                 <span className="set-row-txt">
                   <span className="set-row-label">{t("Listening port")}</span>

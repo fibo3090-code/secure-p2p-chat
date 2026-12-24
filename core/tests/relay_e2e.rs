@@ -6,7 +6,7 @@
 use messenger_core::core::{generate_rsa_keypair, ProtocolMessage};
 use messenger_core::network::{
     generate_relay_token, run_client_session_via_relay, run_host_session_via_relay, serve_relay,
-    NO_HOLEPUNCH_ENV, RELAY_WAIT_TIMEOUT,
+    RelayRoute, NO_HOLEPUNCH_ENV, RELAY_WAIT_TIMEOUT,
 };
 use messenger_core::types::SessionEvent;
 use messenger_core::RSA_KEY_BITS;
@@ -78,8 +78,20 @@ async fn start_relay() -> String {
 /// host→client message carrying `payload`. Returns the peer labels each side
 /// saw (`p2p:*` when punched, `relay:*` when bridged).
 async fn pair_and_exchange_on(relay_addr: &str, token: &str, payload: &str) -> (String, String) {
-    let relay_addr = relay_addr.to_string();
-    let token = token.to_string();
+    let route = RelayRoute {
+        server: relay_addr.to_string(),
+        token: token.to_string(),
+        hide_address: false,
+    };
+    pair_and_exchange_by(route.clone(), route, payload).await
+}
+
+/// [`pair_and_exchange_on`], each side with its own settings for the route.
+async fn pair_and_exchange_by(
+    host_route: RelayRoute,
+    client_route: RelayRoute,
+    payload: &str,
+) -> (String, String) {
     let host_priv = generate_rsa_keypair(RSA_KEY_BITS).expect("host key");
     let client_priv = generate_rsa_keypair(RSA_KEY_BITS).expect("client key");
 
@@ -93,12 +105,9 @@ async fn pair_and_exchange_on(relay_addr: &str, token: &str, payload: &str) -> (
     let (_client_file_tx, client_file_rx) = mpsc::channel(8);
     let (client_confirm, client_confirm_rx) = mpsc::unbounded_channel();
 
-    let host_relay = relay_addr.clone();
-    let host_token = token.clone();
     let host_handle = tokio::spawn(async move {
         run_host_session_via_relay(
-            &host_relay,
-            &host_token,
+            &host_route,
             host_priv,
             host_ev_tx,
             host_out_rx,
@@ -112,12 +121,9 @@ async fn pair_and_exchange_on(relay_addr: &str, token: &str, payload: &str) -> (
 
     // The joiner follows once the token is registered.
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let client_relay = relay_addr.clone();
-    let client_token = token.clone();
     let client_handle = tokio::spawn(async move {
         run_client_session_via_relay(
-            &client_relay,
-            &client_token,
+            &client_route,
             client_priv,
             client_ev_tx,
             client_out_rx,
@@ -220,6 +226,30 @@ async fn two_peers_pair_through_the_bridged_relay_when_punching_is_disabled() {
     );
 }
 
+/// PRIV-03: either side asking to hide its address is enough to stay bridged,
+/// whatever the other asked, so neither is ever sent the other's candidates.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn one_side_hiding_its_address_keeps_both_on_the_relay() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    std::env::remove_var(NO_HOLEPUNCH_ENV);
+
+    for (host_hides, client_hides) in [(true, false), (false, true)] {
+        let host = RelayRoute {
+            server: start_relay().await,
+            token: generate_relay_token(),
+            hide_address: host_hides,
+        };
+        let client = RelayRoute {
+            hide_address: client_hides,
+            ..host.clone()
+        };
+        let (host_label, client_label) = pair_and_exchange_by(host, client, "hidden").await;
+        assert!(host_label.starts_with("relay:"), "host got {host_label}");
+        assert!(client_label.starts_with("relay:"), "client {client_label}");
+    }
+}
+
 /// One completed session must leave the relay able to broker the next.
 #[tokio::test]
 async fn one_relay_brokers_a_second_session_after_the_first_ends() {
@@ -273,8 +303,11 @@ async fn an_unknown_token_fails_fast_and_leaves_the_relay_serving() {
     let result = tokio::time::timeout(
         Duration::from_secs(10),
         run_client_session_via_relay(
-            &relay_addr,
-            &generate_relay_token(),
+            &RelayRoute {
+                server: relay_addr.clone(),
+                token: generate_relay_token(),
+                hide_address: false,
+            },
             privkey,
             ev_tx,
             out_rx,
