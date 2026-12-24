@@ -239,8 +239,10 @@ jobs:
       # compiled from source this run never saw. A release build that mints
       # provenance should be cold. It costs minutes, once per release.
 
+      # No dependency needs its install hooks to build the frontend, and this
+      # is the machine whose output users install.
       - name: Install frontend dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
         working-directory: desktop
 
       # The webview loads whatever is in desktop/dist; building it here means a

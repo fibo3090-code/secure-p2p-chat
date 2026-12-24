@@ -72,15 +72,17 @@ export function warningText(warning) {
   }
 }
 
-function subtitle(changed, warning, unknown, first) {
+function subtitle(changed, warning, noCode, unknown, first) {
   if (changed) return t("This could be a new device — or someone intercepting");
   if (warning) return t("Unexpected key — do not trust it unless the codes match");
+  if (noCode) return t("No safety code — compare the full fingerprint");
   if (unknown) return t("Couldn't check this conversation's history");
   return t("Check it's really {name}", { name: first });
 }
 
-function trustLabel(busy, alarm) {
+function trustLabel(busy, alarm, noCode) {
   if (busy) return t("Working…");
+  if (noCode) return t("The fingerprints match");
   return alarm ? t("The codes match — trust this new key") : t("The codes match");
 }
 
@@ -146,10 +148,13 @@ export function Verify({ req, onClose }) {
   // is authoritative and needs no lookup, so it leads whenever it is present.
   const warning = warningText(req?.warning);
   const unknown = unknownHistory && !warning && !changed;
+  // The backend withholds the code when the handshake could not make it
+  // trustworthy: an old peer, or someone on the path claiming to be one.
+  const noCode = !!req && !req.sas;
   // Either way the user is being asked to trust a key that contradicts what
   // they had, or that cannot be checked against it: trusting must be
   // deliberate.
-  const alarm = changed || !!warning || unknown;
+  const alarm = changed || !!warning || unknown || noCode;
   // The lookup resolves after the dialog opened, so focus moves when the
   // changed-key state is known, not only on mount.
   useEffect(() => { if (alarm) rejectRef.current?.focus(); }, [alarm]);
@@ -196,20 +201,20 @@ export function Verify({ req, onClose }) {
         : anonymous ? t("Verify a new connection") : t("Verify {name}", { name: req.peer_name })}
       icon={alarm ? "alert" : "fingerprint"} tone={alarm ? "warn" : undefined}
       dismissable={false}
-      sub={anonymous && !changed && !warning && !unknown ? t("From {address}", { address: req.peer_name }) : subtitle(changed, warning, unknown, first)}>
+      sub={anonymous && !alarm ? t("From {address}", { address: req.peer_name }) : subtitle(changed, warning, noCode, unknown, first)}>
       <div className="verify-body">
         {/* One warning, never two: the backend's verdict when it gave one
             (it covers both a changed key and an invite mismatch), otherwise
             what the conversation lookup found. */}
         {warning ? (
           <div className="verify-changed" role="alert">
-            {warning} {t("Reject unless the codes match exactly.")}
+            {warning} {noCode ? t("Reject unless the fingerprints match exactly.") : t("Reject unless the codes match exactly.")}
           </div>
         ) : changed ? (
           <div className="verify-changed" role="alert">
             {t("You verified {name} before, and this is a different key. Only trust it if {name} tells you — by voice or in person — that they reinstalled or changed devices.", { name: first })}
           </div>
-        ) : unknown && (
+        ) : unknown && !noCode && (
           <div className="verify-changed" role="status">
             {t("This app couldn't check whether you have talked to {name} before, so don't assume this is a first connection. Trust it only if the codes match exactly.", { name: first })}
           </div>
@@ -235,10 +240,13 @@ export function Verify({ req, onClose }) {
           </>
         ) : (
           <>
+            <div className="verify-changed" role="alert">
+              {t("There is no safety code for this connection: {name} uses an old version of the app, or someone on the network is pretending so.", { name: first })}
+            </div>
             <SafetyGrid fingerprint={req.fingerprint} n={8} cell={28} />
             <div className="verify-code">{group(req.fingerprint)}</div>
             <div className="verify-hint">
-              {t("Compare this grid (or the code) with {name} over a separate trusted channel — a call or in person. Only accept if they match exactly.", { name: first })}
+              {t("On a call or in person, ask {name} to read the whole fingerprint shown in their settings. Trust it only if every character matches, and ask them to update the app.", { name: first })}
             </div>
           </>
         )}
@@ -262,7 +270,7 @@ export function Verify({ req, onClose }) {
             onClick={() => decide(false)}>{t("Reject")}</Button>
           <Button variant={alarm ? "ghost" : "primary"} icon="shieldCheck" disabled={busy || !settled}
             onClick={() => decide(true)}>
-            {trustLabel(busy, alarm)}
+            {trustLabel(busy, alarm, noCode)}
           </Button>
         </div>
         {/* A refusal on its own let the same caller ring again at once, as

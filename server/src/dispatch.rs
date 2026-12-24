@@ -376,6 +376,18 @@ fn write_cost(req: &PartyRequest) -> Option<usize> {
     }
 }
 
+/// Requests answered by walking the whole directory under the state lock.
+fn is_listing(req: &PartyRequest) -> bool {
+    matches!(
+        req,
+        PartyRequest::ListMembers
+            | PartyRequest::ListChannels
+            | PartyRequest::ListFiles
+            | PartyRequest::ListFilesPage { .. }
+            | PartyRequest::FetchAuditLog { .. }
+    )
+}
+
 /// The answer to a write refused by the rate limit: `ActionFailed` for a send
 /// the client is showing (so the row is retracted and its FIFO stays in step),
 /// `Error` otherwise.
@@ -404,6 +416,11 @@ fn handle_member_request(
     if let Some(bytes) = write_cost(&req) {
         if let Err(reason) = state.check_write_rate(member, bytes) {
             return rate_limited(member, &req, reason);
+        }
+    }
+    if is_listing(&req) {
+        if let Err(reason) = state.check_listing_rate(member) {
+            return Dispatch::error(reason);
         }
     }
     match req {

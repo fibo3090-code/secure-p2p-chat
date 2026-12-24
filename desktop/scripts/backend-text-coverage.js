@@ -40,6 +40,7 @@ const INTERNAL = [
   /^unknown (role|channel kind): /,
   /^no destination given$/,
   /^server asked for verification$/,
+  /^no window is configured$/, // start-up only: there is no window to show it in
 ];
 
 const STRING = String.raw`"((?:[^"\\]|\\[\s\S])*)"`;

@@ -39,5 +39,15 @@ updates:
       - dependency-name: "@eslint/js"
         update-types: [version-update:semver-major]
 
+  # Workflow actions are pinned by commit, so nothing else says one is outdated.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns:
+          - "*"
+
 # glib <0.20 is pinned transitively by Tauri 2.x (gtk 0.18). Revisit when Tauri
 # upgrades its GTK stack; see https://github.com/advisories/GHSA-wrw7-89jp-8q8g

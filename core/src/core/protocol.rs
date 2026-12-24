@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 /// Protocol version. v3: ECDH-first handshake; v4 adds the ephemeral-key commitment that
 /// makes the SAS sound (audit CRYPTO-02). v3 peers are still accepted, with a warning.
 /// v5: a connection password is proven (`password_proof`), never sent (audit CRYPTO-05).
-pub const PROTOCOL_VERSION: u8 = 5;
+/// v6: that proof is slow to guess (`slow_password_proof`) and the identity proof signs
+/// the whole exchange (audit CRYPTO-07).
+pub const PROTOCOL_VERSION: u8 = 6;
 
 /// Protocol messages exchanged between peers
 #[derive(Serialize, Deserialize, Clone, PartialEq)]

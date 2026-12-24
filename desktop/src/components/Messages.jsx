@@ -34,7 +34,8 @@ export function LinkifiedText({ text }) {
         const rest = part.slice(trimmed.length);
         return (
           <span key={i}>
-            <a className="msg-link" href={trimmed} title={trimmed}
+            <a className="msg-link" href={trimmed} title={trimmed} draggable={false}
+              onAuxClick={(e) => e.preventDefault()}
               onClick={(e) => { e.preventDefault(); api.openUrl(trimmed).catch(() => {}); }}>
               {trimmed}
             </a>

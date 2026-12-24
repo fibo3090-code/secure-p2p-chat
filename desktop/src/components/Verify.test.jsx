@@ -55,10 +55,16 @@ describe("Verify", () => {
     expect(screen.getByText(/Full fingerprint \(advanced\)/)).toBeTruthy();
   });
 
-  it("falls back to the fingerprint when the peer sent no SAS", () => {
-    render(<Verify req={{ ...req, sas: null }} onClose={() => {}} />);
-    expect(screen.getByText(/Compare this grid/)).toBeTruthy();
+  // The backend withholds the code when it could have been made to match (a v3
+  // peer, or someone claiming to be one). That must read as a warning.
+  it("warns and asks for the whole fingerprint when there is no safety code", async () => {
+    render(<Verify req={{ ...req, sas: "" }} onClose={() => {}} />);
+    expect(screen.getByRole("alert").textContent).toMatch(/no safety code.*pretending/i);
+    expect(screen.getByText(/read the whole fingerprint/)).toBeTruthy();
     expect(screen.queryByText(/Read this aloud/)).toBeNull();
+    expect(screen.queryByText(/codes match/i)).toBeNull();
+    expect(screen.getByRole("button", { name: "The fingerprints match" })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Reject" }));
   });
 
   // CRYPTO-04: a key that is not the one in the dialled contact's invite must
