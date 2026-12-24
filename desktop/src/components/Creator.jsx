@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
 import { cx, Modal, Button, Input, PasswordInput } from "./ui.jsx";
 import { api, friendlyError } from "../lib/bridge.js";
-import { generatePassword } from "../lib/password.js";
 import { parsePort } from "../lib/parse.js";
 import { toast } from "../lib/toast.js";
 import { useT } from "../i18n/I18n.jsx";
@@ -59,7 +58,6 @@ export function Creator({ open, onClose, initialMode, initialRelay = false }) {
   const [myLink, setMyLink] = useState("");
   const [importLink, setImportLink] = useState("");
   const [password, setPassword] = useState("");
-  const [generated, setGenerated] = useState("");
   const [hostAddr, setHostAddr] = useState(null);
   const [nearby, setNearby] = useState(null);
   const [err, setErr] = useState("");
@@ -359,18 +357,6 @@ export function Creator({ open, onClose, initialMode, initialRelay = false }) {
                 onChange={(e) => setPassword(e.target.value)} />
             </div>
           </div>
-          {generated && generated === password ? (
-            <div className="field">
-              <span className="field-hint">{t("Send it to the other person before they connect:")}</span>
-              <CopyLine value={generated} />
-            </div>
-          ) : (
-            <Button variant="ghost" icon="key" onClick={() => {
-              const pw = generatePassword();
-              setGenerated(pw);
-              setPassword(pw);
-            }}>{t("Generate a strong password")}</Button>
-          )}
           {hostAddr && (
             <div className="field">
               <span className="field-label">{t("Share this address")}</span>

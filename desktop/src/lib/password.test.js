@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { pwStrength, passwordFormError, generatePassword, FALLBACK_MIN_PASSWORD } from "./password.js";
+import { pwStrength, passwordFormError, FALLBACK_MIN_PASSWORD } from "./password.js";
 
 describe("pwStrength", () => {
   it("refuses anything under the floor instead of grading it", () => {
@@ -52,13 +52,5 @@ describe("passwordFormError", () => {
 
   it("returns empty when the form is valid", () => {
     expect(passwordFormError("correct-horse-battery", "correct-horse-battery", 12)).toBe("");
-  });
-});
-
-describe("generatePassword", () => {
-  it("gives 16 readable random characters, different every time", () => {
-    const made = Array.from({ length: 50 }, generatePassword);
-    for (const pw of made) expect(pw).toMatch(/^([a-km-np-z2-9]{4}-){3}[a-km-np-z2-9]{4}$/);
-    expect(new Set(made).size).toBe(50);
   });
 });

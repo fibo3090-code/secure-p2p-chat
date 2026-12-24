@@ -133,8 +133,6 @@ export default {
   "Wait for someone to dial you. Share your address or invite link, and keep the app open.": "Attendez que quelqu'un vous appelle. Partagez votre adresse ou votre lien d'invitation, et gardez l'application ouverte.",
   "Port": "Port",
   "Require a password": "Exiger un mot de passe",
-  "Generate a strong password": "Générer un mot de passe solide",
-  "Send it to the other person before they connect:": "Envoyez-le à l'autre personne avant qu'elle se connecte :",
   "optional": "facultatif",
   "Share this address": "Partagez cette adresse",
   "address unavailable — share an invite link instead": "adresse indisponible — partagez plutôt un lien d'invitation",

@@ -38,8 +38,7 @@ predate tagged releases.
   match: with a 1.16 peer, or when someone on the network pretends the other side
   is one. The prompt says so and asks for the whole fingerprint. It used to show
   the code as usual, next to a notification that vanished after four seconds.
-- The proof of a connection password is slow to guess from (Argon2id), and the
-  Host pane can generate a strong one.
+- The proof of a connection password is slow to guess from (Argon2id).
 - Identity proofs sign the whole key exchange, so altering its negotiation on the
   path breaks the connection.
 - Files saved from a community are marked as downloaded on Windows, like files
