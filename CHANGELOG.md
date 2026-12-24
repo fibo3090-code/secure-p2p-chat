@@ -61,6 +61,8 @@ predate tagged releases.
 
 ### Fixed
 
+- Opening **Shared files** right after the Communities page appears no longer
+  jumps back to the conversation.
 - The desktop app now says when your messages are no longer being saved (a full
   disk, a read-only folder). It used to carry on without a word and lose
   everything since the last good save at the next restart. The notice stays
