@@ -11,7 +11,10 @@
 //! `ListMembers` answers `Joined` first, while the list is still empty). Pages
 //! the server cut short are continued (see [`history_page_may_continue`]).
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Result};
 use messenger_core::party::{
@@ -30,6 +33,8 @@ const MIN_UPLOAD_CHUNK_BYTES: usize = 16 * 1024;
 
 /// Ceiling on reaching a community server: TCP connect plus the handshake.
 pub const PARTY_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+const FILE_IN_DOUBT: &str = "The connection dropped while a file was being shared. Share it again if it is missing from the conversation.";
 
 const HASH_MISMATCH: &str =
     "The server sent a file that does not match the one that was requested. It was not saved.";
@@ -104,6 +109,73 @@ enum AwaitingReply {
     },
 }
 
+/// A text that was on its way when the connection dropped: stored or not, only
+/// the server knows.
+struct InDoubt {
+    thread: Uuid,
+    shown: Envelope,
+    /// The thread's confirmed messages at that moment. A stored copy of
+    /// `shown` is one of ours, with the same content, that is not among them.
+    known: HashSet<u64>,
+}
+
+/// A connection that has been silent this long is asked for something, so a
+/// dead one is told from a quiet community: without it the app went on saying
+/// "connected", and posts went nowhere, until TCP gave up.
+const PROBE_AFTER_SILENCE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// How long the question may stay unanswered, with nothing sent meanwhile
+/// either (a large upload queues ahead of it).
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(40);
+
+/// The same while a file is coming in: one frame of it can take minutes on a
+/// slow line, and shows no progress until it is complete.
+const PROBE_TIMEOUT_DOWNLOADING: std::time::Duration = std::time::Duration::from_secs(240);
+
+/// What tells a live connection from a dead one.
+struct Pulse {
+    /// The last time the server was heard from, or a request got out.
+    last_sign: std::time::Instant,
+    /// Requests written to the socket, counted by the sending pump.
+    written: Arc<AtomicU64>,
+    written_seen: u64,
+    /// When the unanswered probe was sent.
+    probed: Option<std::time::Instant>,
+    /// Ends both pumps at once, even one stuck in a write.
+    pumps: Option<tokio::task::AbortHandle>,
+}
+
+impl Pulse {
+    fn new(pumps: Option<Pumps>) -> Self {
+        let (written, handle) = match pumps {
+            Some(p) => (p.written, Some(p.task)),
+            None => (Arc::default(), None),
+        };
+        Self {
+            last_sign: std::time::Instant::now(),
+            written,
+            written_seen: 0,
+            probed: None,
+            pumps: handle,
+        }
+    }
+}
+
+impl Drop for Pulse {
+    /// A replaced or removed connection must not keep its socket: a pump stuck
+    /// writing to a dead one would hold it until TCP gave up.
+    fn drop(&mut self) {
+        if let Some(pumps) = &self.pumps {
+            pumps.abort();
+        }
+    }
+}
+
+struct Pumps {
+    task: tokio::task::AbortHandle,
+    written: Arc<AtomicU64>,
+}
+
 /// A chunked download in progress.
 struct ChunkedDownload {
     data: Vec<u8>,
@@ -140,6 +212,13 @@ pub struct PartyServerConn {
     /// The on-screen row is found by value (an unconfirmed seq-0 envelope equal
     /// to `shown`), never by index: a history page re-sorts the thread.
     awaiting: VecDeque<AwaitingReply>,
+    /// Texts from before a reconnect whose fate is settled once every history
+    /// request has been answered (see [`Self::settle_in_doubt`]).
+    in_doubt: Vec<InDoubt>,
+    /// History requests not answered yet. The server answers each with exactly
+    /// one page.
+    history_pending: Cell<usize>,
+    pulse: Pulse,
     outgoing_tx: mpsc::UnboundedSender<PartyRequest>,
     incoming_rx: mpsc::UnboundedReceiver<Incoming>,
     /// Chunked downloads in progress, keyed by content hash.
@@ -216,8 +295,9 @@ fn forget_spent_claim_token(conn: &mut PartyServerConn) {
             .as_deref()
             .is_some_and(looks_like_claim_token)
     {
+        // The server lets its owner back in on their key alone; one too old
+        // for that refuses, and the shell asks for the password then.
         conn.rejoin_password = None;
-        conn.rejoin_known = false;
     }
 }
 
@@ -244,6 +324,7 @@ impl PartyServerConn {
         fingerprint: String,
         outgoing_tx: mpsc::UnboundedSender<PartyRequest>,
         incoming_rx: mpsc::UnboundedReceiver<Incoming>,
+        pumps: Option<Pumps>,
     ) -> Self {
         Self {
             address: address.to_string(),
@@ -262,6 +343,9 @@ impl PartyServerConn {
             audit: Vec::new(),
             history_requested: HashSet::new(),
             awaiting: VecDeque::new(),
+            in_doubt: Vec::new(),
+            history_pending: Cell::new(0),
+            pulse: Pulse::new(pumps),
             outgoing_tx,
             incoming_rx,
             pending_downloads: HashMap::new(),
@@ -319,9 +403,163 @@ impl PartyServerConn {
     }
 
     fn send(&self, req: PartyRequest) -> Result<()> {
+        let asks_history = matches!(
+            req,
+            PartyRequest::FetchHistory { .. } | PartyRequest::FetchDmHistory { .. }
+        );
         self.outgoing_tx
             .send(req)
-            .map_err(|_| anyhow!("connection to server is closed"))
+            .map_err(|_| anyhow!("connection to server is closed"))?;
+        if asks_history {
+            self.history_pending.set(self.history_pending.get() + 1);
+        }
+        Ok(())
+    }
+
+    /// Notice a connection that died without a word (Wi-Fi gone, laptop
+    /// asleep, server unplugged) and schedule its rejoin.
+    fn check_pulse(&mut self, now: std::time::Instant) {
+        if !matches!(self.status, PartyStatus::Joined | PartyStatus::Connecting) {
+            return;
+        }
+        let written = self.pulse.written.load(Ordering::Relaxed);
+        if written != self.pulse.written_seen {
+            self.pulse.written_seen = written;
+            // The probe itself getting out proves nothing about the server:
+            // it only gives it that long to answer.
+            self.pulse.last_sign = now;
+            if self.pulse.probed.is_some() {
+                self.pulse.probed = Some(now);
+            }
+        }
+        match self.pulse.probed {
+            None if now.duration_since(self.pulse.last_sign) >= PROBE_AFTER_SILENCE => {
+                let _ = self.send(PartyRequest::ListChannels);
+                self.pulse.probed = Some(now);
+            }
+            Some(at) => {
+                let downloading =
+                    !self.pending_downloads.is_empty() || !self.chunked_downloads.is_empty();
+                let limit = if downloading {
+                    PROBE_TIMEOUT_DOWNLOADING
+                } else {
+                    PROBE_TIMEOUT
+                };
+                if now.duration_since(at) >= limit {
+                    tracing::info!(address = %self.address, "the community server stopped answering");
+                    if let Some(pumps) = self.pulse.pumps.take() {
+                        pumps.abort();
+                    }
+                    // Nothing sent from here on may look delivered.
+                    self.outgoing_tx = mpsc::unbounded_channel().0;
+                    self.mark_disconnected();
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Take over what `old` had sent and got no answer for. Texts stay on
+    /// screen, unconfirmed, until the history says whether they were stored.
+    /// The bytes of a file are not kept, so a file is reported instead.
+    fn inherit_unanswered(&mut self, old: &mut PartyServerConn) {
+        let mut in_doubt = std::mem::take(&mut old.in_doubt);
+        let mut lost_file = false;
+        for reply in old.awaiting.drain(..) {
+            match reply {
+                AwaitingReply::Send {
+                    thread,
+                    shown: Some(shown),
+                } if matches!(shown.payload, MessagePayload::Text(_)) => {
+                    let known = self
+                        .messages
+                        .get(&thread)
+                        .into_iter()
+                        .flatten()
+                        .map(|e| e.seq)
+                        .filter(|s| *s != 0)
+                        .collect();
+                    in_doubt.push(InDoubt {
+                        thread,
+                        shown,
+                        known,
+                    });
+                }
+                AwaitingReply::Send {
+                    thread,
+                    shown: Some(shown),
+                }
+                | AwaitingReply::UploadOffer { thread, shown, .. } => {
+                    self.take_back(thread, &shown);
+                    lost_file = true;
+                }
+                AwaitingReply::Send { shown: None, .. } => lost_file = true,
+            }
+        }
+        if lost_file {
+            self.last_error = Some(FILE_IN_DOUBT.to_string());
+        }
+        self.in_doubt = in_doubt;
+    }
+
+    /// Every history page is in: each text in doubt either has its stored copy
+    /// (the unconfirmed one goes) or never got there, and is sent again.
+    fn settle_in_doubt(&mut self) {
+        if self.in_doubt.is_empty()
+            || self.history_pending.get() > 0
+            || self.history_requested.is_empty()
+        {
+            return;
+        }
+        let Some(me) = self.member_id else { return };
+        let mut taken: HashSet<(Uuid, u64)> = HashSet::new();
+        for InDoubt {
+            thread,
+            shown,
+            known,
+        } in std::mem::take(&mut self.in_doubt)
+        {
+            let stored = self.messages.get(&thread).into_iter().flatten().find(|e| {
+                e.seq != 0
+                    && e.sender == me
+                    && e.payload == shown.payload
+                    && !known.contains(&e.seq)
+                    && !taken.contains(&(thread, e.seq))
+            });
+            if let Some(stored) = stored {
+                taken.insert((thread, stored.seq));
+                self.take_back(thread, &shown);
+                continue;
+            }
+            let MessagePayload::Text(text) = shown.payload.clone() else {
+                continue;
+            };
+            let request = if self.channels.iter().any(|c| c.id == thread) {
+                Some(PartyRequest::PostMessage {
+                    channel: thread,
+                    text,
+                })
+            } else {
+                self.members
+                    .iter()
+                    .find(|m| dm_thread_id(me, m.id) == thread)
+                    .map(|m| PartyRequest::SendDm { to: m.id, text })
+            };
+            let Some(request) = request else {
+                self.take_back(thread, &shown);
+                self.last_error = Some("Not sent: unknown channel".to_string());
+                continue;
+            };
+            self.awaiting.push_back(AwaitingReply::Send {
+                thread,
+                shown: Some(shown),
+            });
+            if self.send(request).is_err() {
+                // Dropped again already: still in `awaiting`, so the next
+                // reconnect takes it over.
+                return;
+            }
+        }
     }
 
     fn me(&self) -> Result<Uuid> {
@@ -614,7 +852,7 @@ impl PartyManager {
             client,
             fingerprint,
         } = verified;
-        let (outgoing_tx, incoming_rx) = spawn_pumps(client);
+        let (outgoing_tx, incoming_rx, pumps) = spawn_pumps(client);
 
         let mut conn = PartyServerConn::new(
             address,
@@ -622,6 +860,7 @@ impl PartyManager {
             fingerprint.clone(),
             outgoing_tx,
             incoming_rx,
+            Some(pumps),
         );
         conn.rejoin_password = password.clone();
         conn.rejoin_known = true;
@@ -675,6 +914,7 @@ impl PartyManager {
             fingerprint.to_string(),
             outgoing_tx,
             incoming_rx,
+            None,
         );
         conn.server_name = name.to_string();
         conn.status = PartyStatus::Disconnected;
@@ -756,7 +996,7 @@ impl PartyManager {
     /// Rejoin a dropped community on a freshly verified connection, keeping its
     /// id (the UI's selection) and the history already on screen.
     pub fn reattach(&mut self, server_id: Uuid, verified: VerifiedParty) -> Result<()> {
-        let Some(old) = self.servers.remove(&server_id) else {
+        let Some(mut old) = self.servers.remove(&server_id) else {
             bail!("unknown community");
         };
         if verified.fingerprint != old.server_fingerprint {
@@ -767,21 +1007,18 @@ impl PartyManager {
                 &fp[..16.min(fp.len())]
             );
         }
-        let (outgoing_tx, incoming_rx) = spawn_pumps(verified.client);
+        let (outgoing_tx, incoming_rx, pumps) = spawn_pumps(verified.client);
         let mut conn = PartyServerConn::new(
             &old.address,
             &old.username,
             old.server_fingerprint.clone(),
             outgoing_tx,
             incoming_rx,
+            Some(pumps),
         );
-        conn.server_name = old.server_name;
-        conn.messages = old.messages;
-        // Sends that never got an answer are gone with the old connection; the
-        // history refetch shows what the server actually stored.
-        for thread in conn.messages.values_mut() {
-            thread.retain(|e| e.seq != 0);
-        }
+        conn.server_name = std::mem::take(&mut old.server_name);
+        conn.messages = std::mem::take(&mut old.messages);
+        conn.inherit_unanswered(&mut old);
         conn.rejoin_password = old.rejoin_password.clone();
         conn.rejoin_known = old.rejoin_known;
         // Who we were on this server. A fresh connection learns its member
@@ -825,6 +1062,7 @@ fn spawn_pumps(
 ) -> (
     mpsc::UnboundedSender<PartyRequest>,
     mpsc::UnboundedReceiver<Incoming>,
+    Pumps,
 ) {
     let (mut reader, mut writer) = client.split();
 
@@ -833,12 +1071,15 @@ fn spawn_pumps(
 
     // Two independent pumps, one per direction: `recv_framed` is not
     // cancel-safe, so a read must never lose a `select!` race mid-frame.
-    tokio::spawn(async move {
+    let written = Arc::new(AtomicU64::new(0));
+    let count = written.clone();
+    let task = tokio::spawn(async move {
         let send_requests = async {
             while let Some(req) = outgoing_rx.recv().await {
                 if writer.send(&req).await.is_err() {
                     break;
                 }
+                count.fetch_add(1, Ordering::Relaxed);
             }
         };
         let forward_responses = async {
@@ -855,7 +1096,11 @@ fn spawn_pumps(
         }
         let _ = incoming_tx.send(Incoming::Disconnected);
     });
-    (outgoing_tx, incoming_rx)
+    let pumps = Pumps {
+        task: task.abort_handle(),
+        written,
+    };
+    (outgoing_tx, incoming_rx, pumps)
 }
 
 impl PartyManager {
@@ -1156,10 +1401,18 @@ impl PartyManager {
 
     /// Drain incoming events from every connection. Call from the UI loop.
     pub fn poll_events(&mut self) {
+        self.poll_events_at(std::time::Instant::now());
+    }
+
+    fn poll_events_at(&mut self, now: std::time::Instant) {
         for conn in self.servers.values_mut() {
             loop {
                 match conn.incoming_rx.try_recv() {
-                    Ok(Incoming::Response(resp)) => apply(conn, resp),
+                    Ok(Incoming::Response(resp)) => {
+                        conn.pulse.last_sign = now;
+                        conn.pulse.probed = None;
+                        apply(conn, resp)
+                    }
                     Ok(Incoming::Disconnected) => conn.mark_disconnected(),
                     Err(mpsc::error::TryRecvError::Empty) => break,
                     Err(mpsc::error::TryRecvError::Disconnected) => {
@@ -1168,6 +1421,7 @@ impl PartyManager {
                     }
                 }
             }
+            conn.check_pulse(now);
         }
     }
 
@@ -1228,6 +1482,9 @@ impl PartyManager {
             audit: Vec::new(),
             history_requested: HashSet::new(),
             awaiting: VecDeque::new(),
+            in_doubt: Vec::new(),
+            history_pending: Cell::new(0),
+            pulse: Pulse::new(None),
             outgoing_tx,
             incoming_rx,
             pending_downloads: HashMap::new(),
@@ -1386,6 +1643,8 @@ fn apply(conn: &mut PartyServerConn, resp: PartyResponse) {
             }
         }
         PartyResponse::History(items) => {
+            conn.history_pending
+                .set(conn.history_pending.get().saturating_sub(1));
             // A page is cut short by count *or* size.
             let page_was_full = history_page_may_continue(&items);
             let threads: HashSet<Uuid> = items.iter().map(|e| e.channel).collect();
@@ -1428,6 +1687,7 @@ fn apply(conn: &mut PartyServerConn, resp: PartyResponse) {
                     }
                 }
             }
+            conn.settle_in_doubt();
         }
         PartyResponse::MessagePosted { seq, .. } => conn.confirm_oldest(seq),
         PartyResponse::ActionFailed { reason, .. } => {
@@ -1551,6 +1811,7 @@ mod tests {
                 "FP".to_string(),
                 outgoing_tx,
                 incoming_rx,
+                None,
             );
             let mut mgr = PartyManager::new();
             let id = Uuid::new_v4();
@@ -2242,9 +2503,17 @@ mod tests {
             role: Role::Owner,
         }]));
         assert!(fx.conn().rejoin_password.is_none(), "the token is spent");
+        assert!(fx.conn().password_to_remember().is_none());
         fx.tx.send(Incoming::Disconnected).unwrap();
         fx.mgr.poll_events();
-        assert!(!fx.conn().reconnect_pending(), "it would only be refused");
+        assert!(
+            fx.conn().reconnect_pending(),
+            "the server knows its owner by their key"
+        );
+        // A server too old for that refuses, and is not asked again.
+        fx.respond(PartyResponse::JoinRejected {
+            reason: "incorrect server password".into(),
+        });
         assert!(
             !fx.mgr.reconnect_now(fx.id),
             "the UI asks for the password instead"
@@ -2698,5 +2967,97 @@ mod tests {
             data: data.clone(),
         });
         assert_eq!(rx.await.unwrap().unwrap(), data);
+    }
+
+    /// A connection that dies without a word is noticed: a question after
+    /// some silence, then the end if it is not answered — and not before,
+    /// when it is.
+    #[test]
+    fn a_silent_server_is_probed_then_given_up_on() {
+        let (mut fx, _) = Fx::joined();
+        fx.conn_mut().status = PartyStatus::Joined;
+        fx.conn_mut().rejoin_known = true;
+        let start = std::time::Instant::now();
+        let at = |s: u64| start + std::time::Duration::from_secs(s);
+        fx.mgr.poll_events_at(at(10));
+        assert!(fx.sent().is_empty(), "a quiet minute costs nothing yet");
+        fx.mgr.poll_events_at(at(25));
+        assert!(matches!(fx.sent()[..], [PartyRequest::ListChannels]));
+        // Answered: alive.
+        fx.tx
+            .send(Incoming::Response(PartyResponse::Channels(Vec::new())))
+            .unwrap();
+        fx.mgr.poll_events_at(at(26));
+        fx.mgr.poll_events_at(at(40));
+        assert!(fx.sent().is_empty());
+        // Asked again, and nothing comes back.
+        fx.mgr.poll_events_at(at(50));
+        assert_eq!(fx.sent().len(), 1);
+        fx.mgr.poll_events_at(at(80));
+        assert_eq!(fx.conn().status, PartyStatus::Joined);
+        fx.mgr.poll_events_at(at(95));
+        assert_eq!(fx.conn().status, PartyStatus::Disconnected);
+        assert!(fx.conn().reconnect_pending());
+        assert!(fx
+            .mgr
+            .post(fx.id, Uuid::new_v4(), "into the void".into())
+            .is_err());
+    }
+
+    /// An upload queued ahead of the probe is progress, not silence.
+    #[test]
+    fn an_upload_in_progress_keeps_the_connection() {
+        let (mut fx, _) = Fx::joined();
+        fx.conn_mut().status = PartyStatus::Joined;
+        let start = std::time::Instant::now();
+        for s in (0..600).step_by(10) {
+            fx.conn().pulse.written.fetch_add(1, Ordering::Relaxed);
+            fx.mgr
+                .poll_events_at(start + std::time::Duration::from_secs(s));
+        }
+        assert_eq!(fx.conn().status, PartyStatus::Joined);
+    }
+
+    /// Texts in flight at the drop: one was stored and only its confirmation
+    /// was lost, the other never arrived. The first must not be doubled, the
+    /// second must not vanish.
+    #[test]
+    fn texts_in_flight_at_a_drop_are_settled_by_the_history() {
+        let (mut old, me) = Fx::joined();
+        let general_id = Uuid::new_v4();
+        old.respond(general(general_id));
+        // Said before too: a stored copy known at the drop settles nothing.
+        old.respond(PartyResponse::Message(envelope(general_id, me, 1, "lost")));
+        for text in ["stored", "lost"] {
+            old.mgr.post(old.id, general_id, text.into()).unwrap();
+        }
+        old.send_file(general_id, "photo.png", vec![1, 2, 3])
+            .unwrap();
+
+        let (mut fx, _) = Fx::joined();
+        fx.conn_mut().member_id = Some(me);
+        let mut dropped = old.mgr.servers.remove(&old.id).unwrap();
+        fx.conn_mut().messages = std::mem::take(&mut dropped.messages);
+        fx.conn_mut().inherit_unanswered(&mut dropped);
+        assert_eq!(fx.thread(general_id).len(), 3, "the texts stay on screen");
+        assert_eq!(fx.conn().last_error.as_deref(), Some(FILE_IN_DOUBT));
+
+        fx.respond(general(general_id));
+        assert!(!fx
+            .sent()
+            .iter()
+            .any(|r| matches!(r, PartyRequest::PostMessage { .. })));
+        fx.respond(PartyResponse::History(vec![
+            envelope(general_id, me, 1, "lost"),
+            envelope(general_id, me, 2, "stored"),
+        ]));
+        let sent = fx.sent();
+        assert!(
+            matches!(&sent[..], [PartyRequest::PostMessage { text, .. }] if text == "lost"),
+            "{sent:?}"
+        );
+        assert_eq!(fx.thread(general_id).len(), 3);
+        fx.respond(posted(general_id, 3));
+        assert!(fx.thread(general_id).iter().all(|e| e.seq != 0));
     }
 }

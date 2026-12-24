@@ -17,6 +17,8 @@ pub(crate) struct ConvSummary {
     /// Ready here, but the peer has shown no sign of accepting us yet (it may
     /// still be at its own safety-code prompt).
     awaiting_peer: bool,
+    /// The connection was lost and the app keeps dialling to get it back.
+    reconnecting: bool,
     placeholder: bool,
     kind: &'static str,
     transport: &'static str,
@@ -83,6 +85,7 @@ pub(crate) async fn list_conversations(
                 connected: mgr.is_connected(&id),
                 ready: mgr.is_ready(&id),
                 awaiting_peer: mgr.awaiting_peer_verification(&id),
+                reconnecting: mgr.is_reconnecting(&id),
                 placeholder: chat.is_host_placeholder,
                 kind: kind_str(chat.kind),
                 transport: transport_str(chat.transport),

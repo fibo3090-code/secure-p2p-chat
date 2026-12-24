@@ -222,6 +222,8 @@ fn render_messages(f: &mut Frame, app: &mut TuiApp, area: Rect) {
         // Delivery receipt: the peer acknowledged this sent message.
         if msg.from_me && msg.delivered {
             content.push_str(" ✓");
+        } else if msg.failed {
+            content.push_str(" ✗ not sent");
         }
         // One screen line per line of the message: ratatui drops a `\n`
         // inside a span, which glued "a\nb" into "ab" (TUI-09). The first
@@ -554,6 +556,9 @@ mod tests {
                 timestamp: chrono::Utc::now(),
                 delivered: false,
                 queued_for: None,
+                awaiting_receipt: false,
+                failed: false,
+                sent_at: None,
             },
         );
         app.tick();

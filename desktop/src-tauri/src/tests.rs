@@ -1386,6 +1386,9 @@ impl Harness {
                 timestamp: chrono::Utc::now(),
                 delivered: true,
                 queued_for: None,
+                awaiting_receipt: false,
+                failed: false,
+                sent_at: None,
             });
         });
         (chat, msg)
@@ -2586,6 +2589,9 @@ fn the_desktop_diagnostics_bundle_carries_no_secrets() {
             timestamp: chrono::Utc::now(),
             delivered: true,
             queued_for: None,
+            awaiting_receipt: false,
+            failed: false,
+            sent_at: None,
         });
     });
     let bundle = h.ipc("export_diagnostics", json!({})).expect("export");

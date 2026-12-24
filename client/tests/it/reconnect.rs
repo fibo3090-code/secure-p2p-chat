@@ -311,3 +311,130 @@ async fn a_dialled_conversation_can_be_redialled_from_itself() {
     })
     .await;
 }
+
+/// The network drops for a moment: the side that dialled gets the connection
+/// back by itself, into the same conversation, without a prompt, and what was
+/// written meanwhile arrives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_connection_comes_back_on_its_own() {
+    let host_dir = tempfile::tempdir().expect("host dir");
+    let client_dir = tempfile::tempdir().expect("client dir");
+    let mut host = manager_in(host_dir.path());
+    let mut client = manager_in(client_dir.path());
+    let (host_key, client_key) = (rsa_key(), rsa_key());
+
+    // A plain TCP pipe between them, to cut without either side saying bye.
+    let port = host_on_any_port(&mut host, host_key.clone()).await;
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    let (cut, _) = tokio::sync::broadcast::channel::<()>(1);
+    let cutter = cut.clone();
+    tokio::spawn(async move {
+        while let Ok((mut near, _)) = proxy.accept().await {
+            let mut cut = cutter.subscribe();
+            tokio::spawn(async move {
+                let Ok(mut far) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
+                    return;
+                };
+                tokio::select! {
+                    _ = tokio::io::copy_bidirectional(&mut near, &mut far) => {}
+                    _ = cut.recv() => {}
+                }
+            });
+        }
+    });
+    let (host_chat, client_chat) =
+        dial_and_verify(&mut host, &mut client, proxy_port, client_key.clone()).await;
+    pump_pair(&mut host, &mut client, "both ready", |h, c| {
+        h.is_ready(&host_chat) && c.is_ready(&client_chat)
+    })
+    .await;
+
+    cut.send(()).unwrap();
+    pump_pair(&mut host, &mut client, "both see the cut", |h, c| {
+        !h.is_connected(&host_chat) && !c.is_connected(&client_chat)
+    })
+    .await;
+    assert!(client.is_reconnecting(&client_chat));
+    client
+        .send_or_queue(client_chat, "written offline".into())
+        .expect("queued");
+    // What both shells do about the consumed listener.
+    host.start_host(port, host_key).await.expect("rehost");
+
+    let deadline = std::time::Instant::now() + STEP_TIMEOUT;
+    while texts(&host, host_chat) != ["written offline"] {
+        client.reconnect_lost(&client_key).await;
+        host.poll_session_events();
+        client.poll_session_events();
+        assert!(std::time::Instant::now() < deadline, "never came back");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(!client.is_reconnecting(&client_chat));
+    assert!(host.pending_fingerprint().is_none() && client.pending_fingerprint().is_none());
+    assert_eq!(conversations(&client), [client_chat]);
+    assert_eq!(conversations(&host), [host_chat]);
+}
+
+/// The peer's network died without a word and it connects again before this
+/// side has noticed: one conversation goes on. It used to open a second one,
+/// and the two were never joined.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_peer_back_before_its_loss_was_noticed_keeps_its_conversation() {
+    let host_dir = tempfile::tempdir().expect("host dir");
+    let client_dir = tempfile::tempdir().expect("client dir");
+    let mut host = manager_in(host_dir.path());
+    let mut client = manager_in(client_dir.path());
+    let (host_key, client_key) = (rsa_key(), rsa_key());
+    let port = host_on_any_port(&mut host, host_key.clone()).await;
+    // A relay that keeps the first connection open once the client is gone.
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((near, _)) = proxy.accept().await {
+            tokio::spawn(async move {
+                let far = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .unwrap();
+                let (mut nr, mut nw) = near.into_split();
+                let (mut fr, mut fw) = far.into_split();
+                let down = tokio::spawn(async move {
+                    let _ = tokio::io::copy(&mut fr, &mut nw).await;
+                });
+                let _ = tokio::io::copy(&mut nr, &mut fw).await;
+                let _ = down.await;
+                // Neither end of `far` is closed: a dead peer says nothing.
+                std::future::pending::<()>().await;
+                drop(fw);
+            });
+        }
+    });
+    let (host_chat, _) =
+        dial_and_verify(&mut host, &mut client, proxy_port, client_key.clone()).await;
+    drop(client);
+    assert!(host.is_connected(&host_chat), "the host has not noticed");
+
+    host.start_host(port, host_key)
+        .await
+        .expect("second listener");
+    let mut client = manager_in(client_dir.path());
+    let again = client
+        .connect_to_host("127.0.0.1", port, None, client_key)
+        .await
+        .expect("dial again");
+    pump_pair(&mut host, &mut client, "client prompt", |_, c| {
+        c.pending_fingerprint().is_some()
+    })
+    .await;
+    let prompt = client.pending_fingerprint().unwrap().session_id;
+    client.confirm_fingerprint(prompt, true).unwrap();
+    client.send_or_queue(again, "back".into()).ok();
+    pump_pair(&mut host, &mut client, "back in one place", |h, c| {
+        if c.is_ready(&again) && c.chats[&again].messages.is_empty() {
+            c.send_message(again, "back".into()).unwrap();
+        }
+        texts(h, host_chat) == ["back"]
+    })
+    .await;
+    assert_eq!(conversations(&host), [host_chat]);
+}

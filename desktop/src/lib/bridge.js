@@ -9,6 +9,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { folderOf } from "./parse.js";
+import { formatSize } from "./size.js";
 import { t, locale } from "../i18n/index.js";
 import { translateKnown } from "./backendText.js";
 
@@ -667,14 +668,6 @@ function msgText(c) {
   return c.text || "";
 }
 
-function human(n) {
-  if (n == null) return "";
-  const u = ["B", "KB", "MB", "GB"];
-  let i = 0;
-  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
-  return n.toFixed(i ? 1 : 0) + " " + u[i];
-}
-
 // Both adapters normalize kind/transport identically (backends emit either
 // casing across summary vs detail payloads) so a conversation keeps the same
 // shape whichever payload arrived last.
@@ -723,7 +716,7 @@ export function connState(connected, ready, placeholder) {
   return ready === false ? "connecting" : "connected";
 }
 
-export function chatToContact(chat, connected, ready, awaitingPeer, nameFromPeer) {
+export function chatToContact(chat, connected, ready, awaitingPeer, nameFromPeer, reconnecting) {
   if (!chat) return null;
   const transport = normalizeTransport(chat.transport);
   return {
@@ -738,6 +731,8 @@ export function chatToContact(chat, connected, ready, awaitingPeer, nameFromPeer
     // Ready here, but they may still be checking our safety code.
     awaitingPeer: !!awaitingPeer && !chat.is_host_placeholder,
     nameFromPeer: !!nameFromPeer,
+    // The connection was lost and the app keeps dialling to get it back.
+    reconnecting: !!reconnecting,
     kind: normalizeKind(chat.kind),
     transport,
     relay: transport === "relay" || transport === "server",
@@ -747,7 +742,8 @@ export function chatToContact(chat, connected, ready, awaitingPeer, nameFromPeer
       if (c.type === "file") {
         // hasPath gates the open/reveal actions — a file whose location was
         // never recorded (old history) renders as a plain card.
-        return { kind: "file", id: m.id, ts: m.timestamp, from: m.from_me ? "me" : "them", name: c.filename, size: human(c.size), progress: 100, t: fmtTime(m.timestamp), hasPath: !!c.path, path: c.path ? String(c.path) : "", dir: folderOf(c.path), delivered: !!m.delivered };
+        return { kind: "file", id: m.id, ts: m.timestamp, from: m.from_me ? "me" : "them", name: c.filename, size: formatSize(c.size), progress: 100, t: fmtTime(m.timestamp), hasPath: !!c.path, path: c.path ? String(c.path) : "", dir: folderOf(c.path), delivered: !!m.delivered,
+          failed: !!m.failed, awaiting: !!m.awaiting_receipt };
       }
       return { id: m.id, ts: m.timestamp, from: m.from_me ? "me" : "them", text: msgText(c), t: fmtTime(m.timestamp), delivered: !!m.delivered,
         queued: queuedState(m, chat) };

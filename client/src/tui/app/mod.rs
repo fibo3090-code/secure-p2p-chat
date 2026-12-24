@@ -74,6 +74,10 @@ pub enum TuiMode {
 }
 
 const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(30);
+
+/// The same while a peer waits for a receipt, which goes out only once what it
+/// acknowledges is saved.
+const RECEIPT_SAVE_INTERVAL: Duration = Duration::from_secs(3);
 const REHOST_DEBOUNCE: Duration = Duration::from_millis(1500);
 const TYPING_IDLE: Duration = Duration::from_secs(4);
 /// How long after the last keypress the terminal still counts as "the user is
@@ -559,9 +563,14 @@ impl TuiApp {
         if self.chat_manager.history_key.is_none() || self.chat_manager.chats.is_empty() {
             return;
         }
+        let interval = if self.chat_manager.receipts_waiting_for_save() {
+            RECEIPT_SAVE_INTERVAL
+        } else {
+            AUTOSAVE_INTERVAL
+        };
         let due = self
             .last_save
-            .map(|t| t.elapsed() >= AUTOSAVE_INTERVAL)
+            .map(|t| t.elapsed() >= interval)
             .unwrap_or(true);
         if !due || self.save_in_flight.load(Ordering::SeqCst) {
             return;
@@ -646,6 +655,16 @@ impl TuiApp {
                  until this is fixed (Ctrl+L copies the log with the reason)"
                     .to_string(),
             );
+        }
+    }
+
+    /// Dial again the conversations whose connection was lost.
+    pub async fn reconnect_lost_chats(&mut self) {
+        if !self.chat_manager.reconnect_due() {
+            return;
+        }
+        if let Ok(key) = self.identity.private_key() {
+            self.chat_manager.reconnect_lost(&key).await;
         }
     }
 
@@ -2452,6 +2471,9 @@ mod tests {
                 timestamp: chrono::Utc::now(),
                 delivered: false,
                 queued_for: None,
+                awaiting_receipt: false,
+                failed: false,
+                sent_at: None,
             },
         );
 
@@ -2959,6 +2981,9 @@ mod tests {
             timestamp: chrono::Utc::now(),
             delivered: true,
             queued_for: None,
+            awaiting_receipt: false,
+            failed: false,
+            sent_at: None,
         });
         app.chat_manager
             .set_connection_password(Some("hunter2-connection-secret".into()));
@@ -3767,6 +3792,9 @@ mod tests {
                 timestamp: chrono::Utc::now(),
                 delivered: false,
                 queued_for: None,
+                awaiting_receipt: false,
+                failed: false,
+                sent_at: None,
             });
         }
         app.update_unread();

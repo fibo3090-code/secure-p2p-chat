@@ -94,6 +94,10 @@ pub struct HistoryFile {
     /// The owning manager's write gate, attached by `history_snapshot`.
     #[serde(skip)]
     pub(crate) gate: Option<PersistGate>,
+    /// The receipts this snapshot covers, and where to say it reached the disk:
+    /// the peers are told "delivered" only then.
+    #[serde(skip)]
+    pub(crate) receipts: Option<(u64, std::sync::Arc<std::sync::atomic::AtomicU64>)>,
 }
 
 /// Serialises history writes against `ChatManager::delete_all_data`. Shells
@@ -111,6 +115,7 @@ impl HistoryFile {
             config: Config::default(),
             contact_chat_map: Vec::new(),
             gate: None,
+            receipts: None,
         }
     }
 
@@ -176,6 +181,9 @@ impl HistoryFile {
 
         // Atomic + fsynced, 0600 from creation on Unix.
         crate::util::write_file_atomic(path, &output)?;
+        if let Some((mark, saved)) = &self.receipts {
+            saved.fetch_max(*mark, std::sync::atomic::Ordering::AcqRel);
+        }
 
         tracing::info!("Saved {} chats to encrypted history", self.chats.len());
         Ok(())
@@ -361,6 +369,15 @@ impl ChatManager {
                 // A peer's announced name can change while a contact's name
                 // keeps the title: it must still be saved.
                 c.peer_name.hash(&mut h);
+                c.dial_address.hash(&mut h);
+                c.peer_sends_receipts.hash(&mut h);
+                // In flight or cut short: neither changes a count above.
+                for m in c.messages.iter().filter(|m| m.awaiting_receipt || m.failed) {
+                    (m.id, m.awaiting_receipt).hash(&mut h);
+                }
+                for offer in self.held_offers_of(*id) {
+                    offer.spool.hash(&mut h);
+                }
                 sig = sig
                     .wrapping_mul(1_000_003)
                     .wrapping_add(c.messages.len() as u64)
@@ -370,6 +387,9 @@ impl ChatManager {
                     .wrapping_add(h.finish());
             }
         }
+        // A message received twice changes nothing, but its sender waits for a
+        // receipt, and receipts wait for a save.
+        sig = sig.wrapping_mul(31).wrapping_add(self.receipt_mark().0);
         // Contacts share the file: imports, blocks and trust changes count.
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.contacts.len().hash(&mut h);
@@ -420,8 +440,13 @@ impl ChatManager {
             .values()
             .filter(|c| !c.is_host_placeholder)
             .cloned()
+            .map(|mut c| {
+                c.held_offers = self.held_offers_of(c.id);
+                c
+            })
             .collect();
         let mut history = HistoryFile::new(chats);
+        history.receipts = Some(self.receipt_mark());
         history.gate = Some(self.persist_gate.clone());
         history.contacts = self.contacts.values().cloned().collect();
         history.config = self.config.clone();
@@ -463,6 +488,9 @@ impl ChatManager {
         self.contact_to_chat.extend(history.contact_chat_map);
         // A malicious history must not redirect writes.
         self.config = sanitize_loaded_config(history.config);
+        self.merge_duplicate_conversations();
+        self.settle_messages_from_last_run();
+        self.restore_held_offers();
     }
 }
 

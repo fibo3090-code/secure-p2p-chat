@@ -158,6 +158,13 @@ impl IncomingFile {
     }
 }
 
+/// Whether `name` has the shape of a spool: `tmp_<uuid>_<name>`.
+pub fn is_spool_name(name: &str) -> bool {
+    name.strip_prefix("tmp_")
+        .and_then(|rest| rest.get(..36).zip(rest.get(36..37)))
+        .is_some_and(|(id, sep)| sep == "_" && Uuid::parse_str(id).is_ok())
+}
+
 /// An incoming file being spooled to disk.
 pub struct IncomingFileSync {
     tmp_path: PathBuf,
@@ -199,6 +206,39 @@ impl IncomingFileSync {
             dest_dir: dest_dir.to_path_buf(),
             filename: safe_filename,
         })
+    }
+
+    /// Take back a complete spool an earlier run left while its offer waited
+    /// for the user. Refused unless it is a spool of ours in `dest_dir`
+    /// holding exactly `size` bytes.
+    pub fn resume(dest_dir: &Path, filename: &str, size: u64, spool: &Path) -> Result<Self> {
+        let ours = spool.parent() == Some(dest_dir)
+            && spool
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(is_spool_name);
+        if !ours {
+            anyhow::bail!("not a spool of this download folder");
+        }
+        if !std::fs::symlink_metadata(spool)?.is_file() {
+            anyhow::bail!("not a regular file");
+        }
+        let file = std::fs::OpenOptions::new().append(true).open(spool)?;
+        if file.metadata()?.len() != size {
+            anyhow::bail!("the spool is incomplete");
+        }
+        Ok(Self {
+            tmp_path: spool.to_path_buf(),
+            file,
+            received: size,
+            expected: size,
+            dest_dir: dest_dir.to_path_buf(),
+            filename: sanitize_filename(filename),
+        })
+    }
+
+    pub fn spool_path(&self) -> &Path {
+        &self.tmp_path
     }
 
     /// Write a chunk. The size cap is checked **before** the write, so excess

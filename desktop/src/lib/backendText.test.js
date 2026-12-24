@@ -49,6 +49,21 @@ describe("localizeBackend", () => {
     expect(localizeBackend("Connection error: early eof")).toBe("Échec de la connexion : l'autre côté a fermé la connexion.");
   });
 
+  it("translates what a cut connection leads to", () => {
+    setLanguage("fr");
+    expect(localizeBackend("The connection to Maya ended before they confirmed your safety code"))
+      .toBe("La connexion avec Maya s'est terminée avant la confirmation de votre code de sécurité");
+    expect(localizeBackend("No confirmation that this file arrived: a.pdf")).toBe("Rien ne confirme que ce fichier est arrivé : a.pdf");
+    expect(localizeBackend("File may not have been delivered (connection error): a.pdf"))
+      .toBe("Le fichier n'a peut-être pas été distribué (connexion perdue) : a.pdf");
+    expect(localizeBackend("File may not have been delivered (blocked this contact): a.pdf"))
+      .toBe("Le fichier n'a peut-être pas été distribué (vous avez bloqué cette personne) : a.pdf");
+    expect(localizeBackend("Incoming file: a.pdf (1.50 MB) — accept or decline it in the conversation"))
+      .toBe("Fichier entrant : a.pdf (1,5 Mo) — acceptez-le ou refusez-le dans la conversation");
+    expect(localizeBackend("Connection error: Relay connection failed: Relay refused connection: Unknown relay token"))
+      .toMatch(/^Échec de la connexion : ce code de relais n'est pas utilisé/);
+  });
+
   it("drops a 'file sent' the file card already shows, before the peer saved it", () => {
     expect(localizeBackend("File sent: photo.png")).toBeNull();
   });

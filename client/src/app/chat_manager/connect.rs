@@ -155,6 +155,7 @@ impl ChatManager {
 
         self.session_epoch = self.session_epoch.wrapping_add(1);
         self.quiet_sessions.remove(&chat_id);
+        self.session_meta.insert(chat_id, Default::default());
         self.sessions.insert(
             chat_id,
             SessionHandle {
@@ -322,6 +323,11 @@ impl ChatManager {
             )
             .await
         });
+        self.meta_mut(chat_id).relay = Some(links::RelayRoute {
+            server: relay_server.to_string(),
+            token: relay_token.clone(),
+            hosting: true,
+        });
         self.insert_host_placeholder(
             chat_id,
             format!("Relay host via {}", relay_server),
@@ -423,6 +429,7 @@ impl ChatManager {
             )
             .await
         });
+        self.meta_mut(chat_id).outgoing = true;
         self.prepare_outgoing_chat(chat_id, format!("{}:{}", host, port), Transport::Direct);
         self.add_toast(ToastLevel::Info, format!("Connecting to {}:{}", host, port));
         Ok(chat_id)
@@ -437,6 +444,11 @@ impl ChatManager {
     ) -> Result<Uuid> {
         let chat_id = existing_chat_id.unwrap_or_else(Uuid::new_v4);
         let (server, token) = (relay_server.to_string(), token.to_string());
+        let route = links::RelayRoute {
+            server: server.clone(),
+            token: token.clone(),
+            hosting: false,
+        };
         let password = self.dial_password.clone();
         self.spawn_session(chat_id, "Relay connection failed", move |ch| async move {
             run_client_session_via_relay(
@@ -452,6 +464,9 @@ impl ChatManager {
             )
             .await
         });
+        let meta = self.meta_mut(chat_id);
+        meta.outgoing = true;
+        meta.relay = Some(route);
         self.prepare_outgoing_chat(
             chat_id,
             format!("Relay via {}", relay_server),

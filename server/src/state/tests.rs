@@ -3257,3 +3257,34 @@ async fn disk_reads_work_on_a_single_threaded_runtime() {
     state.delete_file(owner, &hash, general).unwrap();
     assert_eq!(state.blob_bytes(&hash), None);
 }
+
+/// The Owner joined with the one-time token, so their app holds no password:
+/// their proven key lets them back in. Nobody else's does — changing the
+/// password is how an operator shuts members out — and the refusal does not
+/// say whose key would have worked.
+#[test]
+fn only_the_current_owner_rejoins_without_the_password() {
+    let pw = Uuid::new_v4().to_string();
+    let mut state = PartyState::new("Srv", Some(pw.clone()));
+    let token = state.owner_claim_token().expect("no owner yet").to_string();
+    let key = |c: &str| Some(c.repeat(64));
+    let owner = state.join("owner", Some(&token), key("a")).unwrap();
+    let member = state.join("bob", Some(&pw), key("b")).unwrap();
+
+    assert_eq!(state.join("owner", None, key("a")), Ok(owner));
+    for stranger in [key("b"), key("c"), None] {
+        assert_eq!(
+            state.join("owner", None, stranger),
+            Err(JoinError::WrongPassword)
+        );
+    }
+
+    // Demoted: back to needing the password like everyone else.
+    state.set_owner_fingerprint(key("b"));
+    assert_eq!(state.join("bob", Some(&pw), key("b")), Ok(member));
+    assert_eq!(state.role_of(owner), Role::Admin);
+    assert_eq!(
+        state.join("owner", None, key("a")),
+        Err(JoinError::WrongPassword)
+    );
+}

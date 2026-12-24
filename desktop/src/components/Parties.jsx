@@ -7,6 +7,7 @@ import { cx, Avatar, Button, Input, PasswordInput, Page } from "./ui.jsx";
 import { api, onBridge, fmtTime, friendlyError } from "../lib/bridge.js";
 import { localizeBackend, humanizeOsError } from "../lib/backendText.js";
 import { toast } from "../lib/toast.js";
+import { formatSize } from "../lib/size.js";
 import { SafetyGrid } from "./SafetyGrid.jsx";
 import { markRead, computeUnread, pruneTo } from "../lib/partyUnread.js";
 import {
@@ -269,13 +270,6 @@ function JoinForm({ onJoined, onCancel, initial }) {
   );
 }
 
-function fmtBytes(n) {
-  if (n == null) return "";
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 function MessageRow({ m, onDownload, downloading }) {
   const { t } = useT();
   const mine = m.from_me;
@@ -293,7 +287,7 @@ function MessageRow({ m, onDownload, downloading }) {
             onClick={() => onDownload(m)} disabled={!m.hash || downloading}>
             <Icon name="file" size={14} />
             <span className="msg-file-name">{m.text}</span>
-            {m.size != null && <span className="msg-file-size">{fmtBytes(m.size)}</span>}
+            {m.size != null && <span className="msg-file-size">{formatSize(m.size)}</span>}
             <Icon name={downloading ? "clock" : "download"} size={14} />
           </button>
         ) : (

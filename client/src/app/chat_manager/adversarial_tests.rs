@@ -141,7 +141,11 @@ fn the_partial_message_cap_holds_and_earlier_messages_still_complete() {
     let ids: Vec<Uuid> = (0..cap + 1).map(|_| Uuid::new_v4()).collect();
     for id in &ids {
         seq += 1;
-        frame(&mut mgr, chat, chunk_frame(*id, 0, 2, "x", seq));
+        frame(
+            &mut mgr,
+            chat,
+            chunk_frame(*id, 0, 2, &format!("x{seq}"), seq),
+        );
     }
     // The one over the cap was refused; the others complete.
     for id in &ids {

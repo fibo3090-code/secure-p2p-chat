@@ -8,6 +8,7 @@
 // to `humanizeOsError` (still readable, just English): a missed translation, never
 // a lost message. `backendText.test.js` pins each pattern to the Rust text.
 import { t, N_ } from "../i18n/index.js";
+import { localizeSizes } from "./size.js";
 
 // Toasts the UI already says in its own words, at the moment it happens:
 // the frontend toasts "Connecting to…", the listening state is in the sidebar,
@@ -30,6 +31,11 @@ const CAUSES = [
   [/Connection refused/i, N_("nobody is listening at that address. Check it, or ask them to start listening.")],
   [/early eof|Connection reset|Broken pipe|Connection aborted/i, N_("the other side closed the connection.")],
   [/Fingerprint rejected/i, N_("you refused their safety code.")],
+  [/Unknown relay token/i, N_("that relay code is not in use: it was mistyped, or the other person stopped waiting. Ask them for a new one.")],
+  [/relay host left while waiting|Relay host is no longer available/i, N_("the other person stopped waiting on the relay. Ask them for a new code.")],
+  [/^connection (lost|error)$/i, N_("connection lost")],
+  [/^blocked this contact$/i, N_("you blocked this person")],
+  [/^conversation deleted$/i, N_("conversation deleted")],
   [/timed out|timeout/i, N_("no answer in time. They may be offline, or a firewall is in the way.")],
   [/No route to host|Network is unreachable|Host is unreachable/i, N_("that address cannot be reached from this network.")],
   [/failed to lookup address|Name or service not known|nodename nor servname|No such host/i, N_("that name could not be found. Check the address.")],
@@ -59,6 +65,10 @@ const MESSAGES = [
   [/^Connection lost$/, N_("Connection lost"), []],
   [/^(.+) disconnected — 1 message did not get through and will be sent again when you reconnect$/, N_("{name} disconnected — 1 message did not get through and will be sent again when you reconnect"), ["name"]],
   [/^(.+) disconnected — (\d+) messages did not get through and will be sent again when you reconnect$/, N_("{name} disconnected — {n} messages did not get through and will be sent again when you reconnect"), ["name", "n"]],
+  [/^The connection to (.+) ended before they confirmed your safety code$/, N_("The connection to {name} ended before they confirmed your safety code"), ["name"]],
+  [/^No confirmation that this file arrived: (.+)$/, N_("No confirmation that this file arrived: {file}"), ["file"]],
+  [/^A file waiting for your answer is no longer there: (.+)$/, N_("A file waiting for your answer is no longer there: {file}"), ["file"]],
+  [/^The connection dropped while a file was being shared\. Share it again if it is missing from the conversation\.$/, N_("The connection dropped while a file was being shared. Share it again if it is missing from the conversation."), []],
   [/^Connection to (.+) lost$/, N_("Connection to {name} lost"), ["name"]],
   [/^(.+) disconnected$/, N_("{name} disconnected"), ["name"]],
   [/^Wrong password\.?$/, N_("Wrong password."), []],
@@ -77,7 +87,7 @@ const MESSAGES = [
   [/^Sent 1 message written while offline$/, N_("Sent 1 message written while offline"), []],
   [/^Sent (\d+) messages written while offline$/, N_("Sent {n} messages written while offline"), ["n"]],
   [/^SECURITY WARNING: Peer fingerprint has changed!$/, N_("Security warning: this person's key has changed."), []],
-  [/^Incoming file: (.+) \(([^()]+)\) — accept or decline it in the conversation$/, N_("Incoming file: {file} ({size}) — accept or decline it in the conversation"), ["file", "size"]],
+  [/^Incoming file: (.+) \(([^()]+)\) — accept or decline it in the conversation$/, N_("Incoming file: {file} ({size}) — accept or decline it in the conversation"), ["file", "size"], { size: localizeSizes }],
   [/^Direct connection established \(hole punched\): (.+)$/, N_("Direct connection established: {address}"), ["address"]],
   [/^Connecting via relay (.+)$/, N_("Connecting via relay {relay}"), ["relay"]],
   [/^Waiting for relay peer via (.+)$/, N_("Waiting for the other person via relay {relay}"), ["relay"]],

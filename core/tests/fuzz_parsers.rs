@@ -65,6 +65,10 @@ fn valid_frames() -> Vec<ProtocolMessage> {
             seq: 13,
         },
         ProtocolMessage::Bye { seq: 14 },
+        ProtocolMessage::Presence {
+            interval_secs: 15,
+            seq: 15,
+        },
     ]
 }
 

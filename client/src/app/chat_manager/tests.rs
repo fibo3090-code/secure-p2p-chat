@@ -2498,6 +2498,9 @@ fn disconnecting_keeps_the_conversation_and_its_history() {
             timestamp: chrono::Utc::now(),
             delivered: false,
             queued_for: None,
+            awaiting_receipt: false,
+            failed: false,
+            sent_at: None,
         });
     let _rx = wire_session_for_test(&mut mgr, chat);
     assert!(mgr.is_connected(&chat));
@@ -3620,6 +3623,9 @@ fn a_text_the_peer_never_acknowledged_waits_again_after_the_session_ends() {
         timestamp: chrono::Utc::now(),
         delivered: true,
         queued_for: None,
+        awaiting_receipt: false,
+        failed: false,
+        sent_at: None,
     });
     let (tx, mut rx) = mpsc::unbounded_channel();
     mgr.add_session_for_test(chat, SessionHandle::for_test_control(tx));

@@ -236,6 +236,8 @@ impl ChatManager {
                 .map(|c| self.session_for_chat(c.id))
                 .collect();
             for sid in session_ids {
+                self.forget_lost_link(self.chat_for_session(sid));
+                self.fail_pending_file_sends(sid, "blocked this contact");
                 // Fail receives before dropping the mapping that resolves them.
                 self.fail_incoming_transfers(sid, "blocked this contact");
                 let had_session = self.sessions.contains_key(&sid);

@@ -318,13 +318,14 @@ export function ConvList({ contacts, activeId, onSelect, onAdd, query, setQuery,
 
 // A sent message's delivery state, as an icon with its word attached. A clock:
 // written while the peer was offline, still on this device. One tick: sent
-// from this device. Two: the peer's app confirmed receipt.
-function Receipt({ delivered, queued }) {
+// from this device. Two: the peer's app confirmed receipt. An alert: a file
+// whose sending was cut short, which they cannot have.
+function Receipt({ delivered, queued, failed }) {
   const { t } = useT();
   if (queued === "waiting") {
     return <span className="msg-receipt is-queued" title={t("Waiting — sent when they're back online")}><Icon name="clock" size={13} /><span className="sr-only">{t("Waiting to send")}</span></span>;
   }
-  if (queued === "held") {
+  if (queued === "held" || failed) {
     return <span className="msg-receipt is-held" title={t("Not sent")}><Icon name="alert" size={13} /><span className="sr-only">{t("Not sent")}</span></span>;
   }
   return delivered
@@ -388,7 +389,8 @@ function MessageItemInner({ m, preview, onOpen, onReveal, pos = "single", peerNa
       // as a contradiction once the file was delivered.
       // Until their receipt, the file sits with them unsaved (they may still
       // have to accept it): "Sent" alone read as received.
-      ? (mine ? (m.delivered ? t("Delivered") : t("Sent — not saved yet")) : m.dir ? t("Saved to {folder}", { folder: m.dir }) : t("Saved"))
+      // With the connection gone before any receipt, nobody can say.
+      ? (mine ? (m.delivered ? t("Delivered") : m.failed ? t("Not sent") : m.awaiting ? t("Sent — not saved yet") : t("Sent — no confirmation")) : m.dir ? t("Saved to {folder}", { folder: m.dir }) : t("Saved"))
       : `${m.progress}%`;
     const canOpen = done && m.hasPath;
     const open = canOpen && onOpen ? () => onOpen(m) : undefined;
@@ -431,7 +433,7 @@ function MessageItemInner({ m, preview, onOpen, onReveal, pos = "single", peerNa
             </span>
             <span className="msg-meta">
               {m.t}
-              {mine && done && <Receipt delivered={m.delivered} />}
+              {mine && done && <Receipt delivered={m.delivered} failed={m.failed} />}
             </span>
           </div>
         </div>
@@ -473,7 +475,7 @@ function messagesEqual(a, b) {
   const y = b.m;
   return (
     x.id === y.id && x.kind === y.kind && x.text === y.text && x.t === y.t &&
-    x.from === y.from && x.author === y.author && x.delivered === y.delivered && x.queued === y.queued &&
+    x.from === y.from && x.author === y.author && x.delivered === y.delivered && x.failed === y.failed && x.awaiting === y.awaiting && x.queued === y.queued &&
     x.name === y.name && x.size === y.size && x.progress === y.progress &&
     x.hasPath === y.hasPath && x.path === y.path && x.dir === y.dir &&
     x.warn === y.warn && x.ok === y.ok && x.ts === y.ts
@@ -988,7 +990,9 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
         <div className={cx("composer", canQueue && "has-composer")}>
           <div className={cx("composer-notice", redial.failed && "is-failed")} role="status">
             <span className="composer-notice-txt">
-              {contact.state === "connecting"
+              {contact.reconnecting
+                ? t("The connection to {name} was lost. Trying to get it back… What you write is sent as soon as it is.", { name: contact.name })
+                : contact.state === "connecting"
                 ? t(OFFLINE_NOTICE.connecting)
                 : redial.failed
                   ? <>{reconnectContact?.address

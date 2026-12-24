@@ -57,6 +57,25 @@ pub struct Chat {
     /// for it. Absent in older history, which predates the distinction.
     #[serde(default)]
     pub key_unconfirmed: bool,
+    /// The peer's app has shown that it acknowledges messages. One that never
+    /// has may be too old to, and re-sending to it on every reconnect would
+    /// repeat each message for ever.
+    #[serde(default)]
+    pub peer_sends_receipts: bool,
+    /// Files received in full that the user has not accepted or declined yet,
+    /// filled in when the history is saved and turned back into offers when it
+    /// is loaded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_offers: Vec<HeldOffer>,
+}
+
+/// A complete incoming file waiting for the user's decision.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct HeldOffer {
+    pub filename: String,
+    pub size: u64,
+    /// Where its bytes are kept until then.
+    pub spool: PathBuf,
 }
 
 impl Chat {
@@ -83,6 +102,8 @@ impl Chat {
             dial_address: None,
             peer_name: None,
             key_unconfirmed: false,
+            peer_sends_receipts: false,
+            held_offers: Vec::new(),
         }
     }
 
@@ -168,6 +189,20 @@ pub struct Message {
     /// the old key. `None` once sent, and for old history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued_for: Option<String>,
+    /// Handed to a session (or, for a file, being sent) and not acknowledged
+    /// yet (sent messages only). Persisted, so a message in flight when the
+    /// app closes is sent again instead of reading "sent" for ever. Absent in
+    /// old history, whose unacknowledged messages must not all be re-sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_receipt: bool,
+    /// A file whose sending was cut short: the peer cannot have it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
+    /// The sender's own timestamp of a received text, in milliseconds. A
+    /// resend carries the same one, which is what tells it from a new message
+    /// with the same words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<u64>,
 }
 
 impl Message {
@@ -180,6 +215,9 @@ impl Message {
             timestamp: Utc::now(),
             delivered: false,
             queued_for: None,
+            awaiting_receipt: false,
+            failed: false,
+            sent_at: None,
         }
     }
 
@@ -206,6 +244,9 @@ impl Message {
             timestamp,
             delivered: false,
             queued_for: None,
+            awaiting_receipt: false,
+            failed: false,
+            sent_at: None,
         }
     }
 }

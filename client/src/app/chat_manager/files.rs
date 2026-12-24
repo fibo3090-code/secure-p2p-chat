@@ -60,24 +60,25 @@ impl ChatManager {
     /// a crash, or an exit with an offer still held, nothing removed them:
     /// peer-chosen bytes under a peer-chosen extension, where indexers,
     /// thumbnailers and the user would find them (APP-07). Only names of that
-    /// exact shape are touched, and nothing at all while any receive is live.
+    /// exact shape are touched, and never the spool of a live receive or of an
+    /// offer still waiting for the user (`restore_held_offers`).
     /// Returns how many were removed.
     pub fn sweep_orphaned_spools(&mut self) -> usize {
-        if !self.incoming_files.is_empty() {
-            return 0;
-        }
+        let live: std::collections::HashSet<std::path::PathBuf> = self
+            .incoming_files
+            .values()
+            .map(|f| f.spool_path().to_path_buf())
+            .collect();
         let Ok(entries) = std::fs::read_dir(&self.config.download_dir) else {
             return 0;
-        };
-        let is_spool = |name: &str| {
-            name.strip_prefix("tmp_")
-                .and_then(|rest| rest.get(..36).zip(rest.get(36..37)))
-                .is_some_and(|(id, sep)| sep == "_" && Uuid::parse_str(id).is_ok())
         };
         let mut removed = 0;
         for entry in entries.flatten() {
             let name = entry.file_name();
-            if name.to_str().is_some_and(is_spool)
+            if name
+                .to_str()
+                .is_some_and(messenger_core::transfer::is_spool_name)
+                && !live.contains(&entry.path())
                 && entry.file_type().is_ok_and(|t| t.is_file())
                 && std::fs::remove_file(entry.path()).is_ok()
             {
@@ -152,14 +153,17 @@ impl ChatManager {
 
         // Add to local history.
         let message_id = Uuid::new_v4();
-        chat.messages.push(Message::sent(
-            message_id,
-            MessageContent::File {
-                filename: filename.clone(),
-                size: file_size,
-                path: Some(path.clone()),
-            },
-        ));
+        chat.messages.push(Message {
+            awaiting_receipt: true,
+            ..Message::sent(
+                message_id,
+                MessageContent::File {
+                    filename: filename.clone(),
+                    size: file_size,
+                    path: Some(path.clone()),
+                },
+            )
+        });
 
         let transfer_id = Uuid::new_v4();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -369,10 +373,12 @@ impl ChatManager {
         for PendingFileSend {
             filename,
             transfer_id,
-            ..
+            chat_id,
+            message_id,
         } in pending
         {
             tracing::warn!(file = %filename, reason = %reason, "Outgoing file send interrupted");
+            self.mark_file_failed(chat_id, message_id);
             self.stop_outgoing_stream(transfer_id);
             self.set_transfer_status(transfer_id, TransferStatus::Failed(reason.to_string()));
             self.add_toast(
@@ -503,7 +509,7 @@ impl ChatManager {
             bail!("Transfer is not awaiting acceptance");
         }
         if let Some(end_seq) = self.pending_file_end.remove(&transfer_id) {
-            self.finalize_incoming_file(transfer_id, Some(end_seq));
+            self.finalize_incoming_file(transfer_id, end_seq);
         } else if let Some(transfer) = self.active_transfers.get_mut(&transfer_id) {
             transfer.status = if transfer.received > 0 {
                 TransferStatus::InProgress
@@ -615,7 +621,7 @@ impl ChatManager {
                         ));
                     }
                     if let Some(acked_seq) = ack_seq {
-                        self.send_ack_for_chat(transfer.chat_id, acked_seq);
+                        self.acknowledge_when_saved(transfer.chat_id, acked_seq);
                     }
                     self.add_toast(
                         ToastLevel::Success,
@@ -769,8 +775,17 @@ impl ChatManager {
             return;
         };
         handle.cancel.store(true, Ordering::Relaxed);
-        if let Some(queue) = self.pending_file_sends.get_mut(&handle.session_id) {
-            queue.retain(|p| p.transfer_id != transfer_id);
+        let Some(queue) = self.pending_file_sends.get_mut(&handle.session_id) else {
+            return;
+        };
+        let stopped: Vec<(Uuid, Uuid)> = queue
+            .iter()
+            .filter(|p| p.transfer_id == transfer_id)
+            .map(|p| (p.chat_id, p.message_id))
+            .collect();
+        queue.retain(|p| p.transfer_id != transfer_id);
+        for (chat_id, message_id) in stopped {
+            self.mark_file_failed(chat_id, message_id);
         }
     }
 

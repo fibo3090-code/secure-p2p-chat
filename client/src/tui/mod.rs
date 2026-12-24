@@ -244,6 +244,7 @@ where
     loop {
         app.tick();
         run_deferred_launch(&mut app).await;
+        app.reconnect_lost_chats().await;
 
         if let Some(cmd) = app.take_pending_command() {
             app.execute_command(cmd).await;

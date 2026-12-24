@@ -5,6 +5,7 @@
 // offering a button that will be refused.
 import { useMemo, useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
+import { formatSize } from "../lib/size.js";
 import { cx, Button, Input, Modal } from "./ui.jsx";
 import { useT } from "../i18n/I18n.jsx";
 import { N_, locale } from "../i18n/index.js";
@@ -26,14 +27,6 @@ const KIND_ICON = { public: "hash", private: "lock", locked: "lock", announce: "
 /// Icon name for a channel kind, falling back to the plain hash.
 export function kindIcon(kind) {
   return KIND_ICON[kind] || "hash";
-}
-
-export function fmtBytes(n) {
-  if (n == null) return "";
-  const u = ["B", "KB", "MB", "GB"];
-  let i = 0, v = Number(n);
-  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
-  return `${v < 10 && i > 0 ? v.toFixed(1) : Math.round(v)} ${u[i]}`;
 }
 
 function fmtDate(ms) {
@@ -67,20 +60,20 @@ export function DrivePanel({ server, onDownload, onDelete, onShare, onPermission
         {quota && (
           <div className="drive-quota" title={
             (quota.limit
-              ? t("You are using {used} of {limit}.", { used: fmtBytes(quota.used), limit: fmtBytes(quota.limit) })
-              : t("You are using {used} (no personal limit).", { used: fmtBytes(quota.used) }))
-            + " " + t("This server holds {used} of {limit}.", { used: fmtBytes(quota.server_used), limit: fmtBytes(quota.server_limit) })
+              ? t("You are using {used} of {limit}.", { used: formatSize(quota.used), limit: formatSize(quota.limit) })
+              : t("You are using {used} (no personal limit).", { used: formatSize(quota.used) }))
+            + " " + t("This server holds {used} of {limit}.", { used: formatSize(quota.server_used), limit: formatSize(quota.server_limit) })
           }>
             <div className="drive-quota-l">
               {quota.limit
-                ? t("{used} of {limit} used", { used: fmtBytes(quota.used), limit: fmtBytes(quota.limit) })
-                : t("{used} used · no personal limit", { used: fmtBytes(quota.used) })}
+                ? t("{used} of {limit} used", { used: formatSize(quota.used), limit: formatSize(quota.limit) })
+                : t("{used} used · no personal limit", { used: formatSize(quota.used) })}
             </div>
             {pct != null && (
               <div className="drive-bar"><span style={{ width: `${pct}%` }} /></div>
             )}
             <div className="drive-quota-s">
-              {t("Server: {used} / {limit}", { used: fmtBytes(quota.server_used), limit: fmtBytes(quota.server_limit) })}
+              {t("Server: {used} / {limit}", { used: formatSize(quota.server_used), limit: formatSize(quota.server_limit) })}
             </div>
           </div>
         )}
@@ -97,7 +90,7 @@ export function DrivePanel({ server, onDownload, onDelete, onShare, onPermission
                 <div className="drive-meta">
                   <div className="drive-name">{f.name}</div>
                   <div className="drive-sub2">
-                    {fmtBytes(f.size)}
+                    {formatSize(f.size)}
                     <span className="chat-dot">·</span>
                     {f.uploader_name}
                     <span className="chat-dot">·</span>

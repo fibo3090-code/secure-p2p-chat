@@ -50,9 +50,12 @@ where
     }
 }
 
+/// The next frame the peer's app sent; the presence each session opens with
+/// comes from the session layer itself.
 async fn next_message(rx: &mut Events, label: &str) -> ProtocolMessage {
     match wait_until(rx, label, |ev| {
-        matches!(ev, SessionEvent::MessageReceived(_))
+        matches!(ev, SessionEvent::MessageReceived(m)
+            if !matches!(m, ProtocolMessage::Presence { .. }))
     })
     .await
     {

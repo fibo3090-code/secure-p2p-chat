@@ -15,7 +15,6 @@ import {
   ChannelAccessDialog,
   FilePermissionsDialog,
   ShareFileDialog,
-  fmtBytes,
   kindIcon,
   KINDS,
   ROLES,
@@ -42,23 +41,6 @@ const server = {
   audit: [{ at: 1700000000000, actor_name: "you", action: "channel.create", detail: "created #random" }],
 };
 
-describe("fmtBytes", () => {
-  it("scales and keeps one decimal above the byte unit", () => {
-    expect(fmtBytes(0)).toBe("0 B");
-    expect(fmtBytes(999)).toBe("999 B");
-    expect(fmtBytes(1024)).toBe("1.0 KB");
-    expect(fmtBytes(9216)).toBe("9.0 KB");
-    // One decimal only while it still says something: 277.5 KB rounds.
-    expect(fmtBytes(284134)).toBe("277 KB");
-    expect(fmtBytes(1073741824)).toBe("1.0 GB");
-  });
-
-  it("returns nothing for an absent size rather than 'NaN'", () => {
-    expect(fmtBytes(null)).toBe("");
-    expect(fmtBytes(undefined)).toBe("");
-  });
-});
-
 describe("kindIcon", () => {
   it("has an icon for every channel kind the UI offers", () => {
     for (const k of KINDS) expect(kindIcon(k.id)).toBeTruthy();
@@ -82,7 +64,7 @@ describe("DrivePanel", () => {
     render(<DrivePanel server={server} />);
     expect(screen.getByText("roadmap.pdf")).toBeTruthy();
     const sub = document.querySelector(".drive-sub2").textContent;
-    expect(sub).toContain("277 KB");
+    expect(sub).toContain("277.5 KB");
     expect(sub).toContain("nova");
     expect(sub).toContain("#general");
   });
@@ -91,8 +73,8 @@ describe("DrivePanel", () => {
     render(<DrivePanel server={server} />);
     // A server-wide ceiling alone lets the first member to reach it deny the
     // feature to everyone else, so both numbers are shown.
-    expect(document.querySelector(".drive-quota-l").textContent).toBe("277 KB of 128 MB used");
-    expect(document.querySelector(".drive-quota-s").textContent).toBe("Server: 277 KB / 1.0 GB");
+    expect(document.querySelector(".drive-quota-l").textContent).toBe("277.5 KB of 128 MB used");
+    expect(document.querySelector(".drive-quota-s").textContent).toBe("Server: 277.5 KB / 1.0 GB");
   });
 
   it("offers only the actions the member actually holds", () => {
