@@ -1002,7 +1002,10 @@ impl ChatManager {
     }
 
     /// Clear all chat history and contacts.
-    pub fn clear_history(&mut self, history_path: &std::path::Path) {
+    ///
+    /// `Err` means memory was cleared but the file was not: the old history is
+    /// still on disk and would be back at the next launch.
+    pub fn clear_history(&mut self, history_path: &std::path::Path) -> Result<()> {
         tracing::warn!(
             chats = %self.chats.len(),
             contacts = %self.contacts.len(),
@@ -1042,16 +1045,14 @@ impl ChatManager {
         if !history_path.as_os_str().is_empty() && self.history_key.is_some() {
             // An unreadable file is moved aside, never cleared over.
             if self.history_load_error.is_some() {
-                if let Err(e) = self.set_aside_unreadable_history(history_path) {
-                    tracing::error!(error = %e, "could not set the unreadable history aside; not saving");
-                    return;
-                }
+                self.set_aside_unreadable_history(history_path)?;
             }
-            let _ = self.save_history(history_path);
+            self.save_history(history_path)?;
             tracing::info!("History cleared and saved");
         } else {
             tracing::info!("History cleared in memory");
         }
+        Ok(())
     }
 
     /// Delete everything this app keeps (identity, history, saved communities,
@@ -1067,7 +1068,7 @@ impl ChatManager {
 
         self.stop_hosting();
         // In-memory state (this also ends every session).
-        self.clear_history(std::path::Path::new(""));
+        self.clear_history(std::path::Path::new(""))?;
         self.data_wiped = true;
         self.history_key = None;
         // Waits for an in-progress background save and makes later ones refuse.

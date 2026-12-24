@@ -62,7 +62,7 @@ impl TuiApp {
             if conn.status != PartyStatus::Joined || !self.pinned_parties.insert(sid) {
                 continue;
             }
-            upsert_saved_party(
+            let saved = upsert_saved_party(
                 &path,
                 SavedParty {
                     address: conn.address.clone(),
@@ -72,6 +72,9 @@ impl TuiApp {
                     password: None,
                 },
             );
+            if let Err(e) = saved {
+                self.toast(ToastLevel::Error, e);
+            }
         }
     }
 

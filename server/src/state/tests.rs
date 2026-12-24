@@ -519,6 +519,95 @@ fn dm_history_persists_across_reload() {
     assert_eq!(s.dm_history(thread, 0).len(), 1);
 }
 
+/// A change the database could not keep must not be confirmed: a demotion or a
+/// channel made private was answered "done", and the next restart gave the
+/// access back. It is refused and undone, in memory too — whether a statement
+/// fails or, as on most full disks, the commit does.
+#[test]
+fn a_change_the_database_refuses_is_undone_and_not_confirmed() {
+    const STATEMENT: &str = "CREATE TRIGGER refuse BEFORE INSERT ON audit
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+    // A deferred foreign key is only checked by COMMIT, so the transaction runs
+    // to its end and fails there.
+    const COMMIT: &str = "PRAGMA foreign_keys = ON;
+         CREATE TABLE IF NOT EXISTS p (id INTEGER PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS c (id INTEGER REFERENCES p DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER refuse AFTER INSERT ON audit BEGIN INSERT INTO c VALUES (1); END;";
+
+    for failure in [STATEMENT, COMMIT] {
+        let (dir, mut s) = disk_state();
+        let owner = join_owner(&mut s, "owner");
+        let bob = s.join("bob", None, Some("FP-B".into())).unwrap();
+        let general = s.default_channel();
+        let extra = s.create_channel("extra").unwrap().id;
+        let file = s
+            .post_file(
+                owner,
+                extra,
+                "a.txt".into(),
+                "text/plain".into(),
+                b"payload".to_vec(),
+            )
+            .map(|env| match env.payload {
+                MessagePayload::File(meta) => meta.hash,
+                other => panic!("not a file: {other:?}"),
+            })
+            .unwrap();
+        let role = s.role_of(bob);
+        let sql = |s: &PartyState, sql: &str| s.db.as_ref().unwrap().execute_batch(sql).unwrap();
+        sql(&s, failure);
+
+        let none = FilePermissions::none();
+        let refused = [
+            s.set_role(owner, bob, Role::Admin).unwrap_err(),
+            s.create_channel_of_kind(owner, "new", ChannelKind::Public, vec![])
+                .unwrap_err(),
+            s.set_channel_access(owner, extra, ChannelKind::Private, vec![])
+                .unwrap_err(),
+            s.set_file_permissions(owner, &file, extra, None, none)
+                .unwrap_err(),
+            s.delete_file(owner, &file, extra).unwrap_err(),
+            s.delete_channel(owner, extra).unwrap_err(),
+            s.share_file(owner, &file, extra, UploadTarget::Channel(general))
+                .unwrap_err(),
+        ];
+        for err in refused {
+            assert!(err.contains("could not save this change"), "{err}");
+        }
+
+        let unchanged = |s: &PartyState| {
+            assert_eq!(s.role_of(bob), role);
+            let channels = s.channels_for(owner);
+            assert_eq!(
+                channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+                ["general", "extra"]
+            );
+            assert_eq!(channels[1].kind, ChannelKind::Public);
+            assert_eq!(s.history_since(owner, extra, 0).len(), 1);
+            assert!(s.history_since(owner, general, 0).is_empty());
+            let files = s.files_for(bob);
+            assert_eq!(files.len(), 1, "the share is gone");
+            assert_eq!(s.blob_bytes(&file).as_deref(), Some(&b"payload"[..]));
+        };
+        unchanged(&s);
+        assert!(
+            s.members().iter().any(|m| m.id == bob && m.online),
+            "undoing a change dropped who is online"
+        );
+        assert!(s.db.as_ref().unwrap().is_autocommit(), "left open");
+
+        // The disk recovers: what is on it matches, and changes work again.
+        sql(&s, "DROP TRIGGER refuse;");
+        s.set_role(owner, bob, Role::Admin).unwrap();
+        s.set_role(owner, bob, role).unwrap();
+        drop(s);
+        let mut s = PartyState::load("Srv", None, dir.path()).unwrap();
+        unchanged(&s);
+        s.delete_channel(owner, extra).unwrap();
+        assert!(s.blob_bytes(&file).is_none(), "the bytes were stranded");
+    }
+}
+
 /// A blob whose bytes cannot be written must fail the upload outright, not be
 /// recorded and broadcast as a file every download then calls "unknown".
 #[test]

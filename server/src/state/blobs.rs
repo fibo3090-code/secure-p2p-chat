@@ -338,7 +338,7 @@ impl PartyState {
         from: Uuid,
         target: UploadTarget,
     ) -> Result<Envelope, String> {
-        self.with_tx(|s| s.share_file_in_tx(actor, hash, from, target))
+        self.with_tx_or_undo(|s| s.share_file_in_tx(actor, hash, from, target))
     }
 
     fn share_file_in_tx(
@@ -423,7 +423,7 @@ impl PartyState {
         member: Option<Uuid>,
         perms: FilePermissions,
     ) -> Result<String, String> {
-        self.with_tx(|s| s.set_file_permissions_in_tx(actor, hash, location, member, perms))
+        self.with_tx_or_undo(|s| s.set_file_permissions_in_tx(actor, hash, location, member, perms))
     }
 
     fn set_file_permissions_in_tx(
@@ -495,6 +495,15 @@ impl PartyState {
         }
         self.blobs.remove(hash);
         self.delete_blob_row(hash);
+        if self.in_tx() {
+            self.released_blobs.push(hash.to_string());
+        } else {
+            self.delete_blob_bytes(hash);
+        }
+    }
+
+    /// Delete a blob's file, if there is one.
+    pub(super) fn delete_blob_bytes(&self, hash: &str) {
         if let Some(dir) = &self.blob_dir {
             let path = dir.join(hash);
             if let Err(e) = blocking_io(|| std::fs::remove_file(&path)) {
@@ -517,7 +526,7 @@ impl PartyState {
         hash: &str,
         location: Uuid,
     ) -> Result<String, String> {
-        self.with_tx(|s| s.delete_file_in_tx(actor, hash, location))
+        self.with_tx_or_undo(|s| s.delete_file_in_tx(actor, hash, location))
     }
 
     fn delete_file_in_tx(
@@ -895,7 +904,14 @@ impl PartyState {
         staged: StagedUpload,
     ) -> Result<(Envelope, UploadTarget), String> {
         // Blob row/refcount, file reference and message commit together.
-        self.with_tx(|s| s.commit_upload_in_tx(staged))
+        let hash = staged.hash.clone();
+        let out = self.with_tx_or_undo(|s| s.commit_upload_in_tx(staged));
+        // Bytes published for a message that was then not stored belong to
+        // nothing.
+        if let Some(hash) = hash.filter(|h| out.is_err() && !self.blobs.contains_key(h)) {
+            self.delete_blob_bytes(&hash);
+        }
+        out
     }
 
     fn commit_upload_in_tx(

@@ -35,41 +35,132 @@ pub(super) struct LegacySnapshot {
 /// What a sender is told when their message could not be written.
 pub(super) const STORE_FAILED: &str = "the server could not store the message; try again";
 
+/// What a member is told when a change they made (a role, a channel, a file)
+/// could not be written, and so was not made.
+pub(super) const CHANGE_NOT_SAVED: &str = "the server could not save this change; try again";
+
 impl PartyState {
     /// Run one logical mutation as one database transaction, so the rows it
     /// touches (refcount, file reference, message, audit entry) commit together
     /// or not at all. A failed statement is still only logged — memory has
     /// already moved on — but a crash can no longer leave half a mutation on
     /// disk. Nests safely: an inner call inside an open transaction just runs.
+    ///
+    /// For housekeeping nobody is waiting on. What a member asked for goes
+    /// through [`Self::with_tx_or_undo`], which does not confirm a lost write.
     pub(super) fn with_tx<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let began = match &self.db {
-            Some(conn) if conn.is_autocommit() => match conn.execute_batch("BEGIN") {
-                Ok(()) => true,
-                Err(e) => {
-                    tracing::error!(error = %e, "could not begin a party.db transaction");
-                    false
-                }
-            },
-            _ => false,
-        };
+        let began = self.begin_tx().unwrap_or(false);
         let out = f(self);
         if began {
-            if let Some(conn) = &self.db {
-                if let Err(e) = conn.execute_batch("COMMIT") {
-                    tracing::error!(error = %e, "could not commit a party.db transaction");
-                    let _ = conn.execute_batch("ROLLBACK");
-                }
-            }
+            self.commit_tx();
         }
         out
     }
 
+    /// [`Self::with_tx`] for a change a member is told the outcome of: when any
+    /// row, or the commit itself, cannot be written (a full disk usually fails
+    /// at the commit), nothing is kept — the transaction is rolled back, memory
+    /// is reloaded from the database — and the caller gets an `Err` instead of
+    /// a confirmation for something the next restart would undo. For a role or
+    /// a channel's privacy, that silent undo gives back access that was removed.
+    pub(super) fn with_tx_or_undo<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let began = self.begin_tx().map_err(|()| CHANGE_NOT_SAVED.to_string())?;
+        if !began {
+            return f(self);
+        }
+        self.write_failed.set(false);
+        let out = f(self);
+        // A refusal is committed as before: its own bookkeeping is balanced.
+        if out.is_ok() && self.write_failed.get() {
+            self.rollback_tx();
+        } else if self.commit_tx() || out.is_err() {
+            return out;
+        }
+        self.reload_after_rollback();
+        Err(CHANGE_NOT_SAVED.to_string())
+    }
+
+    pub(super) fn in_tx(&self) -> bool {
+        self.db.as_ref().is_some_and(|conn| !conn.is_autocommit())
+    }
+
+    /// Open a transaction. `Ok(false)` when there is no database or one is
+    /// already open; `Err` when the database refused.
+    fn begin_tx(&self) -> Result<bool, ()> {
+        match &self.db {
+            Some(conn) if conn.is_autocommit() => match conn.execute_batch("BEGIN") {
+                Ok(()) => Ok(true),
+                Err(e) => {
+                    tracing::error!(error = %e, "could not begin a party.db transaction");
+                    Err(())
+                }
+            },
+            _ => Ok(false),
+        }
+    }
+
+    /// Commit, then delete the bytes of the blobs released on the way. Returns
+    /// whether the rows are on disk; if not, the transaction is rolled back.
+    fn commit_tx(&mut self) -> bool {
+        if let Some(conn) = &self.db {
+            if let Err(e) = conn.execute_batch("COMMIT") {
+                tracing::error!(error = %e, "could not commit a party.db transaction");
+                self.rollback_tx();
+                return false;
+            }
+        }
+        for hash in std::mem::take(&mut self.released_blobs) {
+            if !self.blobs.contains_key(&hash) {
+                self.delete_blob_bytes(&hash);
+            }
+        }
+        true
+    }
+
+    /// Undo the open transaction. Blobs it released are still referenced by
+    /// the rows that survive, so their bytes stay.
+    fn rollback_tx(&mut self) {
+        self.released_blobs.clear();
+        if let Some(conn) = &self.db {
+            // SQLite may have rolled back by itself (a full disk does that).
+            if !conn.is_autocommit() {
+                if let Err(e) = conn.execute_batch("ROLLBACK") {
+                    tracing::error!(error = %e, "could not roll back a party.db transaction");
+                }
+            }
+        }
+    }
+
+    /// Make memory match the database again after a rollback. Who is online is
+    /// known only in memory, so it is carried over, as is any member whose own
+    /// row was never written: they are connected, and must stay a member.
+    fn reload_after_rollback(&mut self) {
+        let before = std::mem::take(&mut self.members);
+        if let Err(e) = self.reload_from_db() {
+            tracing::error!(error = %e, "could not reload party.db after a failed write");
+            self.members = before;
+            return;
+        }
+        for (id, old) in before {
+            match self.members.get_mut(&id) {
+                Some(m) => m.online = old.online,
+                None => {
+                    self.members.insert(id, old);
+                }
+            }
+        }
+    }
+
     /// Mirror one mutation to the database, when there is one. A failure is
-    /// only logged: memory has already moved on (see [`Self::with_tx`]).
+    /// logged and noted, for [`Self::with_tx_or_undo`] to act on.
     fn mirror<T>(&self, what: &str, write: impl FnOnce(&Connection) -> rusqlite::Result<T>) {
         if let Some(conn) = &self.db {
             if let Err(e) = write(conn) {
                 tracing::error!(error = %e, "failed to {what}");
+                self.write_failed.set(true);
             }
         }
     }
