@@ -267,6 +267,8 @@ pub struct ChatManager {
         Option<tokio::sync::oneshot::Receiver<anyhow::Result<crate::network::nat::MappedAddress>>>,
     /// Dropping this cancels the port-mapping renewal task (which unmaps).
     upnp_cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Per-address limit on incoming connections, kept across rehosts.
+    host_limiter: crate::network::HostRateLimiter,
     /// What the user can see, pushed down by the UI shell (the manager owns no
     /// window), so notifications skip the conversation on screen.
     presence: UiPresence,

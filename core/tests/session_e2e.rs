@@ -548,7 +548,9 @@ async fn simultaneous_traffic_in_both_directions_keeps_framing_intact() {
 /// closed the port. A real peer must get through while such connections idle.
 #[tokio::test]
 async fn silent_connections_do_not_lock_a_real_peer_out_of_the_host() {
-    use messenger_core::network::{bind_host_listener, run_client_session, run_host_session};
+    use messenger_core::network::{
+        bind_host_listener, run_client_session, run_host_session, HostRateLimiter,
+    };
 
     let listener = bind_host_listener(0).await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -568,6 +570,7 @@ async fn silent_connections_do_not_lock_a_real_peer_out_of_the_host() {
         host_confirm_rx,
         uuid::Uuid::new_v4(),
         None,
+        HostRateLimiter::default(),
     ));
     wait_until(&mut host_events, "listening", |e| {
         matches!(e, SessionEvent::Listening { .. })

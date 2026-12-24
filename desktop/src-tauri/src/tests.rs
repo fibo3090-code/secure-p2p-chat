@@ -1716,6 +1716,15 @@ impl Harness {
             .cloned()
     }
 
+    /// Joined *and* the channel list has arrived: it follows in its own frame,
+    /// so a test that reads `channels[0]` as soon as the status says "joined"
+    /// fails now and then.
+    fn has_channels(&self, sid: &str) -> bool {
+        self.party_server(sid).is_some_and(|s| {
+            s["status"] == "joined" && s["channels"].as_array().is_some_and(|c| !c.is_empty())
+        })
+    }
+
     /// What the poll loop does on a tick: record a community once it is joined.
     fn poll_parties_once(&self) {
         let ctx = crate::PollContext::from_bridge(&self.bridge());
@@ -1784,10 +1793,7 @@ fn party_join_is_two_steps_and_pins_only_after_a_real_join() {
         "pinned before joining"
     );
 
-    h.pump_party("joined", |h| {
-        h.party_server(&sid)
-            .is_some_and(|s| s["status"] == "joined")
-    });
+    h.pump_party("joined", |h| h.has_channels(&sid));
     h.poll_parties_once();
     let saved = h.ipc("party_saved", json!({})).unwrap();
     assert_eq!(
@@ -2101,10 +2107,7 @@ fn community_file_upload_and_download_cores() {
         .as_str()
         .unwrap()
         .to_string();
-    h.pump_party("joined", |h| {
-        h.party_server(&sid)
-            .is_some_and(|s| s["status"] == "joined")
-    });
+    h.pump_party("joined", |h| h.has_channels(&sid));
     let channel = h.party_server(&sid).unwrap()["channels"][0]["id"]
         .as_str()
         .unwrap()
@@ -3319,10 +3322,7 @@ fn a_community_file_is_shared_and_saved_under_a_name_that_shows_what_it_is() {
         .as_str()
         .unwrap()
         .to_string();
-    h.pump_party("joined", |h| {
-        h.party_server(&sid)
-            .is_some_and(|s| s["status"] == "joined")
-    });
+    h.pump_party("joined", |h| h.has_channels(&sid));
     let channel = h.party_server(&sid).unwrap()["channels"][0]["id"]
         .as_str()
         .unwrap()
@@ -3699,10 +3699,7 @@ fn a_mistyped_manual_join_keeps_the_saved_community_password() {
             .to_string()
     };
     let sid = join("community-pass");
-    h.pump_party("joined", |h| {
-        h.party_server(&sid)
-            .is_some_and(|s| s["status"] == "joined")
-    });
+    h.pump_party("joined", |h| h.has_channels(&sid));
     h.poll_parties_once();
     assert_eq!(
         h.ipc("party_saved", json!({})).unwrap()[0]["hasPassword"],
