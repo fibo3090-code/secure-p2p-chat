@@ -1077,7 +1077,7 @@ impl ChatManager {
         self.history_key = None;
         // Waits for an in-progress background save and makes later ones refuse.
         let mut gate = self.persist_gate.lock().unwrap_or_else(|e| e.into_inner());
-        *gate = true;
+        gate.wiped = true;
 
         // Remove only what this app writes, and the folder only if then empty:
         // `P2PEM_DATA_DIR` can point anywhere.
@@ -1096,13 +1096,19 @@ impl ChatManager {
             // A legacy plaintext history that was never migrated.
             files.push(dir.join("history.json"));
             dirs.push(dir.join("diagnostics"));
+            dirs.push(crate::app::history_blocks::blocks_dir(history_path));
             // Unreadable histories set aside by `set_aside_unreadable_history`.
             if let Ok(entries) = std::fs::read_dir(dir) {
                 for entry in entries.flatten() {
                     let name = entry.file_name();
                     let name = name.to_string_lossy();
                     if name.starts_with("history.json") && name.contains(".unreadable-") {
-                        files.push(entry.path());
+                        // The file, or the folder of its message blocks.
+                        if entry.path().is_dir() {
+                            dirs.push(entry.path());
+                        } else {
+                            files.push(entry.path());
+                        }
                     }
                 }
             }

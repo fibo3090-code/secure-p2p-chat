@@ -609,6 +609,13 @@ whole channel in one frame stopped fitting past `MAX_PACKET_SIZE` once history
 grew, and a count-only page did not fix it: 200 × 64 KiB of text is 12.8 MiB.
 The client **merges** pages by server-assigned sequence rather than replacing.
 
+`since_seq = u64::MAX` (`NEWEST_PAGE`) asks for the thread's **last** page
+instead (`take_newest_history_page`, same limits, still in ascending order). A
+client opens every thread this way and fetches earlier pages when the reader
+asks for them. A server that predates it answers with an empty page, since
+nothing follows that sequence; the client then pages forward from what it
+already holds. An honest thread never reaches that sequence number.
+
 Every other one-frame reply is bounded too: the directory (`MAX_MEMBERS`),
 private-channel member lists (`MAX_PRIVATE_CHANNEL_MEMBERS`) and `Files`
 (newest `MAX_FILE_LISTING` entries within `FILE_LISTING_BYTES`); file names and
