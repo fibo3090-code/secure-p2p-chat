@@ -6,7 +6,7 @@
 
 use messenger_core::core::generate_rsa_keypair;
 use messenger_core::network::{
-    bind_host_listener, run_client_session_over_stream, run_host_session,
+    bind_host_listener, run_client_session_over_stream, run_host_session, HostRateLimiter,
 };
 use messenger_core::types::SessionEvent;
 use messenger_core::RSA_KEY_BITS;
@@ -48,6 +48,7 @@ async fn host_keeps_its_port_through_idle_connections_and_releases_it_for_a_peer
         confirm_rx,
         uuid::Uuid::new_v4(),
         None,
+        HostRateLimiter::default(),
     ));
 
     // The session reports the port it actually bound.
@@ -142,6 +143,7 @@ async fn a_sixth_connection_from_one_address_inside_the_window_is_refused() {
         confirm_rx,
         uuid::Uuid::new_v4(),
         None,
+        HostRateLimiter::default(),
     ));
 
     // Bytes the host sends on a fresh connection before it closes, if any.

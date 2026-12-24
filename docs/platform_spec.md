@@ -42,12 +42,12 @@ Guiding decisions:
 ## 2. Current State
 
 An accurate audit of what exists today (last verified against the codebase at
-**1.16.2**, 2026-11-04). [architecture.md](architecture.md) and
+**1.18.0**, 2026-12-24). [architecture.md](architecture.md) and
 [protocol.md](protocol.md) own the detail; this section is the summary.
 
 ### P2P — mature
 
-Protocol v3 handshake (X25519 ECDH → HKDF-SHA256 → AES-256-GCM), identity proofs
+Protocol v5 handshake (v3 and v4 peers accepted; X25519 ECDH → HKDF-SHA256 → AES-256-GCM), identity proofs
 signed with Ed25519 when both peers offer it (RSA-PSS otherwise), TOFU fingerprint
 verification with a transcript-bound SAS, forward secrecy, replay protection,
 automatic rekeying, 1:1 text (split into 48 KiB frames past 64 KiB, ceiling
@@ -59,7 +59,7 @@ over multiple 1:1 sessions — there is no server-backed group.
 
 ### Independent P2P hardening — done
 
-An optional **connection password** (verified inside the established v3 tunnel,
+An optional **connection password** (verified inside the established tunnel,
 after identity verification and before TOFU, with a constant-time compare) and a
 **conversation lock** (the host refuses new connections) ship today. Both are
 reachable from the desktop app (the Host/Connect panes + a lock toggle) and the
@@ -194,14 +194,14 @@ Relay stays a thin mode (`--relay-server`) alongside `core`.
 
 ### Transport matrix
 
-- **P2P / Relay** — the existing v3 E2EE session, unchanged.
-- **Client ↔ Party server** — the **same v3 handshake** establishes an
+- **P2P / Relay** — the existing E2EE session, unchanged.
+- **Client ↔ Party server** — the **same handshake** establishes an
   authenticated, encrypted channel to the *server* (which has its own
   identity/fingerprint, TOFU-verified once). The **Party application protocol**
   (join, directory, channel ops, messages, DMs) rides on top of that channel.
 
 ```text
-client ──v3 handshake (core)──▶ encrypted+authenticated tunnel ──▶ core::party
+client ──handshake (core)──▶ encrypted+authenticated tunnel ──▶ core::party
                                                                      │
                                                   messenger-server applies it to PartyState
 ```
@@ -250,7 +250,7 @@ enabling admin-read) triggers a **consent-or-leave** flow.
 ## 7. Party Server (Phase 1 — Administered)
 
 The Party protocol is a shared wire contract in `core::party`, reused by client
-and server, riding on top of the v3 encrypted tunnel.
+and server, riding on top of the encrypted tunnel.
 
 ### What is built
 
@@ -262,7 +262,7 @@ and server, riding on top of the v3 encrypted tunnel.
   deterministic `dm_thread_id(a, b)` (SHA-256 of the sorted member ids); framed
   send/recv over the tunnel (`send_framed`/`recv_framed`); and a `PartyClient`
   with a split reader/writer. All bincode-serialized with round-trip tests.
-- **Handshake reuse** — the v3 handshake was extracted into
+- **Handshake reuse** — the handshake was extracted into
   `host_handshake`/`client_handshake` returning an `EstablishedTunnel
   { peer_fingerprint, peer_chat_id, cipher, transport_aad }`. The P2P session
   loop, the relay path, and the server all build on the same handshake; existing

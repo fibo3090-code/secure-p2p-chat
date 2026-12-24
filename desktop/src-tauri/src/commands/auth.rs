@@ -202,11 +202,6 @@ pub(crate) async fn change_password(
     Ok(())
 }
 
-#[tauri::command]
-pub(crate) fn my_identity(state: tauri::State<'_, Bridge>) -> AuthStatus {
-    auth_status(state)
-}
-
 /// Change the identity's display name (used in invite links and the UI) and
 /// persist it. The key material and fingerprint are untouched.
 ///
