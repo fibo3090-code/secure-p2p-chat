@@ -675,7 +675,7 @@ mod tests {
         );
 
         // Even "clear history" sets the unreadable file aside, not over it.
-        mgr.clear_history(&path);
+        mgr.clear_history(&path).unwrap();
         assert_eq!(
             std::fs::read_dir(dir.path())
                 .unwrap()

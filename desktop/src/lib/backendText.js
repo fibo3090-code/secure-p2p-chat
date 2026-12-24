@@ -91,6 +91,8 @@ const MESSAGES = [
   [/^A large incoming message could not be (reconstructed|completed and was discarded)\.$/, N_("A long incoming message arrived incomplete and was discarded."), []],
   [/^Refused a connection: \d+ others are already waiting to be verified$/, N_("Refused a connection: too many people are already waiting to be verified."), []],
   [/^join required$/, N_("You are not a member of this community (yet)."), []],
+  [/^Could not save your communities: (.+)$/s, N_("Could not save your communities: {reason}"), ["reason"], { reason: humanizeOsError }],
+  [/^the server could not save this change; try again$/, N_("The community could not save this change. Try again."), []],
   [/^incorrect server password$/, N_("The server password is wrong."), []],
 ];
 

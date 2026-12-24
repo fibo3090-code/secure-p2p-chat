@@ -14,6 +14,18 @@ describe("HistoryBanner", () => {
     expect(screen.getByText("/data/history.json.enc")).toBeTruthy();
   });
 
+  it("says when messages are no longer saved, with nothing to start over", () => {
+    const unsaved = { error: null, save_error: "disk full", close_warned: false, path: issue.path };
+    const { rerender } = render(<HistoryBanner issue={unsaved} onSetAside={() => {}} />);
+    expect(screen.getByRole("alert").textContent).toMatch(/not being saved/);
+    expect(screen.getByRole("alert").textContent).toMatch(/disk full/);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByRole("alert").textContent).not.toMatch(/Close the window again/);
+    // A close was held back: say what the next one does.
+    rerender(<HistoryBanner issue={{ ...unsaved, close_warned: true }} onSetAside={() => {}} />);
+    expect(screen.getByRole("alert").textContent).toMatch(/Close the window again to quit without saving/);
+  });
+
   it("asks for confirmation before starting over", async () => {
     const onSetAside = vi.fn(async () => {});
     render(<HistoryBanner issue={issue} onSetAside={onSetAside} />);
