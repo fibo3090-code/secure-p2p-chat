@@ -49,9 +49,21 @@ impl TuiApp {
         self.sync_contact_ids();
         match self.resolve_contact(&target) {
             Some(id) => {
+                let blocked = self
+                    .chat_manager
+                    .get_contact(id)
+                    .is_some_and(|c| c.trust_state == messenger_core::types::TrustState::Blocked);
                 self.chat_manager.remove_contact(id);
                 self.sync_contact_ids();
-                self.toast(ToastLevel::Info, "Contact removed");
+                // The block lives on the contact, so it goes with it.
+                if blocked {
+                    self.toast(
+                        ToastLevel::Warning,
+                        "Contact removed; they are no longer blocked",
+                    );
+                } else {
+                    self.toast(ToastLevel::Info, "Contact removed");
+                }
                 self.save_history_now();
             }
             None => self.toast(ToastLevel::Error, format!("No contact '{}'", target)),

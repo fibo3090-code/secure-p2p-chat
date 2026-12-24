@@ -346,18 +346,6 @@ impl Identity {
         Ok(RsaPublicKey::from_public_key_pem(&self.public_key_pem)?)
     }
 
-    /// Encrypt a legacy identity's in-memory plaintext key with `password`.
-    /// No-op if it is already encrypted.
-    pub fn migrate_legacy_plaintext(&mut self, password: &str) -> Result<()> {
-        if self.encrypted_private_key.is_some() {
-            return Ok(());
-        }
-        if self.private_key_pem_plaintext.is_none() {
-            return Err(anyhow!("No plaintext private key available to migrate"));
-        }
-        self.encrypt(password)
-    }
-
     /// Generate a signed (RSA-PSS) invite link, verified on import.
     pub fn generate_signed_invite_link(&self, address: Option<String>) -> Result<String> {
         self.generate_signed_invite_link_with_route(address, None, None)

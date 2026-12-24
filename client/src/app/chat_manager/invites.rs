@@ -125,25 +125,4 @@ impl ChatManager {
                 .map(contact_from_unsigned)
         }
     }
-
-    /// Generate a QR code for an invite link (as PNG bytes)
-    pub fn generate_invite_qr(&self, invite_link: &str) -> Result<Vec<u8>> {
-        use qrcode::QrCode;
-
-        let code = QrCode::new(invite_link.as_bytes())
-            .map_err(|e| anyhow::anyhow!("Failed to generate QR code: {}", e))?;
-
-        let qr_image = code
-            .render::<image::Luma<u8>>()
-            .min_dimensions(200, 200)
-            .build();
-
-        let mut bytes = Vec::new();
-        let mut cursor = std::io::Cursor::new(&mut bytes);
-        image::DynamicImage::ImageLuma8(qr_image)
-            .write_to(&mut cursor, image::ImageFormat::Png)
-            .map_err(|e| anyhow::anyhow!("Failed to encode QR code: {}", e))?;
-
-        Ok(bytes)
-    }
 }

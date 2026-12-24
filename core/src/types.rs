@@ -361,22 +361,6 @@ impl TransferStatus {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionRole {
-    Host,
-    Client,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum SessionStatus {
-    Connecting,
-    Handshaking,
-    FingerprintPending,
-    Active,
-    Disconnected,
-    Error(String),
-}
-
 /// A held place in a session's allowance of unwritten file chunks.
 #[derive(Clone, Default)]
 pub struct ChunkSlot(#[allow(dead_code)] Option<std::sync::Arc<tokio::sync::OwnedSemaphorePermit>>);
