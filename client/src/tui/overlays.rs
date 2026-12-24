@@ -330,6 +330,11 @@ pub(crate) fn fingerprint_warning_text(warning: &FingerprintWarning) -> String {
     }
 }
 
+/// Shown instead of a safety code when the handshake could not make one trustworthy.
+pub(crate) const WEAK_CODE_WARNING: &str = "⚠ No safety code: this peer uses an old version, or \
+someone on the network is pretending so. Accept only if they read you this whole fingerprint \
+from their own settings, over a call or in person.";
+
 fn short_fingerprint(fp: &str) -> String {
     fp.chars().take(16).collect()
 }
@@ -349,7 +354,7 @@ fn render_fingerprint(
     let rows = Layout::vertical([
         Constraint::Length(if warning.is_some() { 3 } else { 0 }), // warning
         Constraint::Length(2),                                     // heading
-        Constraint::Length(2),                                     // instruction
+        Constraint::Length(if has_sas { 2 } else { 4 }),           // instruction
         Constraint::Length(if has_sas { 3 } else { 0 }),           // SAS
         Constraint::Min(6),                                        // color grid
         Constraint::Length(2),                                     // fingerprint hex
@@ -393,9 +398,10 @@ fn render_fingerprint(
             rows[3],
         );
     } else {
-        note(
-            f,
-            "Confirm this safety grid / fingerprint matches your peer's, via a separate channel.",
+        f.render_widget(
+            Paragraph::new(WEAK_CODE_WARNING)
+                .wrap(Wrap { trim: true })
+                .style(Style::default().fg(Color::Yellow).bold()),
             rows[2],
         );
     }

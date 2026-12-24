@@ -38,17 +38,22 @@ pub async fn recv_packet<S>(stream: &mut S) -> Result<Vec<u8>>
 where
     S: AsyncRead + Unpin,
 {
+    recv_packet_within(stream, MAX_PACKET_SIZE).await
+}
+
+/// [`recv_packet`] with a tighter cap, for exchanges whose honest packets are small.
+pub async fn recv_packet_within<S>(stream: &mut S, max: usize) -> Result<Vec<u8>>
+where
+    S: AsyncRead + Unpin,
+{
     let mut header = [0u8; 4];
     stream.read_exact(&mut header).await?;
     let total_len = u32::from_be_bytes(header) as usize;
 
-    if total_len > MAX_PACKET_SIZE {
+    if total_len > max {
         return Err(Error::new(
             ErrorKind::InvalidData,
-            format!(
-                "packet size exceeds limit: {} > {}",
-                total_len, MAX_PACKET_SIZE
-            ),
+            format!("packet size exceeds limit: {} > {}", total_len, max),
         ));
     }
 

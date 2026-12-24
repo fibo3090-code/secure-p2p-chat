@@ -67,7 +67,7 @@ use blobs::*;
 pub use blobs::{BlobReadPlan, StagedUpload};
 use db::*;
 use history::{History, RESIDENT_HISTORY};
-use write_rate::WriteBuckets;
+use write_rate::{WriteBuckets, LISTING_RATE};
 pub use write_rate::{WriteRateLimit, DEFAULT_WRITE_RATE, WRITE_RATE_REFUSAL};
 
 /// Filename of the embedded SQLite database under the operator's data dir.
@@ -285,6 +285,9 @@ struct FileRef {
     /// Channel id, or DM thread id when `is_dm`.
     location: Uuid,
     is_dm: bool,
+    /// The other side of the DM (the uploader is one side). Kept so an access
+    /// check does not derive a thread id per member to find out who is in it.
+    dm_peer: Option<Uuid>,
     shared_at: u64,
     /// What everyone who can reach this location gets by default.
     default_perms: FilePermissions,
@@ -396,6 +399,8 @@ pub struct PartyState {
     channel_creations: HashMap<Uuid, Vec<Instant>>,
     /// Per-member write budgets (see [`WriteRateLimit`]).
     write_rate: WriteBuckets,
+    /// Per-member budgets for listing requests (see [`LISTING_RATE`]).
+    listing_rate: WriteBuckets,
     /// How long messages and shared files are kept. `None` keeps everything
     /// (see [`Self::prune_expired`]).
     retention: Option<std::time::Duration>,
@@ -439,6 +444,7 @@ impl PartyState {
             blob_dir: None,
             channel_creations: HashMap::new(),
             write_rate: WriteBuckets::default(),
+            listing_rate: WriteBuckets::new(Some(LISTING_RATE)),
             retention: None,
         }
     }
@@ -481,6 +487,11 @@ impl PartyState {
     /// methods themselves are not limited, so in-process callers are not.
     pub fn check_write_rate(&mut self, member: Uuid, text_bytes: usize) -> Result<(), String> {
         self.check_write_rate_at(member, text_bytes, Instant::now())
+    }
+
+    /// Spend one directory listing from `member`'s budget, or refuse it.
+    pub fn check_listing_rate(&mut self, member: Uuid) -> Result<(), String> {
+        self.listing_rate.check(member, 0, Instant::now())
     }
 
     /// [`Self::check_write_rate`] against a caller-supplied clock.

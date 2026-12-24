@@ -44,3 +44,14 @@ export function passwordFormError(pw, confirm, min = FALLBACK_MIN_PASSWORD) {
   if (pw !== confirm) return t("The two passwords don't match.");
   return "";
 }
+
+/**
+ * A random connection password: 16 characters in four groups (80 bits), from an
+ * alphabet without look-alikes so it can be read aloud.
+ */
+export function generatePassword() {
+  const alphabet = "abcdefghijkmnpqrstuvwxyz23456789"; // 32 symbols, so no modulo bias
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  const chars = [...bytes].map((b) => alphabet[b % alphabet.length]).join("");
+  return chars.match(/.{4}/g).join("-");
+}

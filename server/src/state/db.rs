@@ -322,6 +322,17 @@ impl PartyState {
                 if !blobs.contains_key(&hash) {
                     continue;
                 }
+                let uploader = Uuid::parse_str(&uploader)?;
+                let location = Uuid::parse_str(&location)?;
+                // Not a column: the thread id is derived from its two members.
+                let dm_peer = (is_dm != 0)
+                    .then(|| {
+                        members
+                            .keys()
+                            .copied()
+                            .find(|m| messenger_core::party::dm_thread_id(uploader, *m) == location)
+                    })
+                    .flatten();
                 file_refs.push(FileRef {
                     id: Uuid::parse_str(&id)?,
                     // An unparseable grant falls back to the default.
@@ -333,9 +344,10 @@ impl PartyState {
                         .collect(),
                     hash,
                     name,
-                    uploader: Uuid::parse_str(&uploader)?,
-                    location: Uuid::parse_str(&location)?,
+                    uploader,
+                    location,
                     is_dm: is_dm != 0,
+                    dm_peer,
                     shared_at: shared_at as u64,
                 });
             }
