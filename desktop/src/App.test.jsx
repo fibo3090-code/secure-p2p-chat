@@ -392,6 +392,19 @@ describe("App — shell controls", () => {
     expect((await toasts()).some((t) => /unreadable-1/.test(t.message))).toBe(true);
   });
 
+  it("a history that stops saving raises the banner when the bridge says so, and saving again clears it", async () => {
+    let save_error = null;
+    readyApi({ historyStatus: async () => ({ path: "/data/history.json.enc", error: null, save_error, close_warned: false }) });
+    render(<App />);
+    await screen.findByRole("navigation", { name: "Primary" });
+    save_error = "No space left on device";
+    await act(() => bridge.handlers["history-status"]({ payload: null }));
+    expect(await screen.findByText(/not being saved/)).toBeTruthy();
+    save_error = null;
+    await act(() => bridge.handlers["history-status"]({ payload: null }));
+    await waitFor(() => expect(screen.queryByText(/not being saved/)).toBeNull());
+  });
+
   it("a readable history raises no banner", async () => {
     // Absence is asserted only once the answer has been applied: checking as
     // soon as the shell paints passes before the status has even arrived.

@@ -2594,7 +2594,8 @@ async fn clearing_history_stops_hosting_for_good() {
     mgr.start_host(0, key).await.unwrap();
     assert!(mgr.is_hosting && mgr.hosting_port.is_some());
 
-    mgr.clear_history(&dir.path().join("history.json.enc"));
+    mgr.clear_history(&dir.path().join("history.json.enc"))
+        .unwrap();
 
     assert!(!mgr.is_hosting, "still marked as hosting");
     assert_eq!(mgr.hosting_port, None);

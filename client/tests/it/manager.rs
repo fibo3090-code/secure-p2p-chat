@@ -206,7 +206,7 @@ fn toasts_expire_and_clearing_history_wipes_the_in_memory_state() {
     mgr.add_contact("Carol".into(), None, Some("ab".repeat(32)), None);
     mgr.add_toast(ToastLevel::Info, "hi".into());
     // An empty path with no key: an in-memory clear, nothing written.
-    mgr.clear_history(std::path::Path::new(""));
+    mgr.clear_history(std::path::Path::new("")).unwrap();
     assert!(mgr.chats.is_empty() && mgr.contacts.is_empty() && mgr.toasts.is_empty());
 }
 
