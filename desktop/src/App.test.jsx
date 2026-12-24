@@ -397,6 +397,8 @@ describe("App — shell controls", () => {
     readyApi({ historyStatus: async () => ({ path: "/data/history.json.enc", error: null, save_error, close_warned: false }) });
     render(<App />);
     await screen.findByRole("navigation", { name: "Primary" });
+    // The shell can paint before the effect that subscribes has run.
+    await waitFor(() => expect(bridge.handlers["history-status"]).toBeTypeOf("function"));
     save_error = "No space left on device";
     await act(() => bridge.handlers["history-status"]({ payload: null }));
     expect(await screen.findByText(/not being saved/)).toBeTruthy();
