@@ -13,12 +13,10 @@ pub mod state;
 #[cfg(test)]
 mod adversarial_tests;
 
-use std::collections::HashMap;
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use messenger_core::network::ratelimit::{limiter_key, RateLimiter};
+use messenger_core::network::ratelimit::{AddressSlots, RateLimiter};
 use rsa::PrivateKey as RsaPrivateKey;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, Semaphore};
@@ -33,7 +31,7 @@ use state::PartyState;
 pub const DEFAULT_MAX_CONNECTIONS: usize = 512;
 
 /// Default ceiling on connections from one address (IPv4 address or IPv6 /64,
-/// see [`limiter_key`]) at once: enough for a household behind one NAT.
+/// see `limiter_key`) at once: enough for a household behind one NAT.
 pub const DEFAULT_MAX_CONNECTIONS_PER_ADDRESS: usize = 32;
 
 /// Everything the accept loop bounds.
@@ -53,47 +51,6 @@ impl Default for ServerLimits {
             connection: ConnectionLimits::default(),
             max_connections: DEFAULT_MAX_CONNECTIONS,
             max_connections_per_address: DEFAULT_MAX_CONNECTIONS_PER_ADDRESS,
-        }
-    }
-}
-
-/// Live connections per address, for the per-address concurrency cap.
-#[derive(Default)]
-struct AddressSlots {
-    counts: std::sync::Mutex<HashMap<IpAddr, usize>>,
-}
-
-/// One address's claim on a slot, released when the connection's task ends.
-struct AddressSlot {
-    slots: Arc<AddressSlots>,
-    key: IpAddr,
-}
-
-impl AddressSlots {
-    fn try_claim(self: &Arc<Self>, ip: IpAddr, max: usize) -> Option<AddressSlot> {
-        let key = limiter_key(ip);
-        let mut counts = self.counts.lock().unwrap();
-        let count = counts.entry(key).or_insert(0);
-        if *count >= max {
-            return None;
-        }
-        *count += 1;
-        Some(AddressSlot {
-            slots: self.clone(),
-            key,
-        })
-    }
-}
-
-impl Drop for AddressSlot {
-    fn drop(&mut self) {
-        let mut counts = self.slots.counts.lock().unwrap();
-        if let Some(count) = counts.get_mut(&self.key) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                // Drop idle entries, or the map grows with every address seen.
-                counts.remove(&self.key);
-            }
         }
     }
 }
@@ -197,36 +154,6 @@ pub async fn run_accept_loop_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn address_slots_are_capped_and_released() {
-        let slots = Arc::new(AddressSlots::default());
-        let ip: IpAddr = "203.0.113.7".parse().unwrap();
-        let a = slots.try_claim(ip, 2).expect("first");
-        let _b = slots.try_claim(ip, 2).expect("second");
-        assert!(slots.try_claim(ip, 2).is_none(), "the third is refused");
-        // Another address has its own allowance.
-        assert!(slots.try_claim("203.0.113.8".parse().unwrap(), 2).is_some());
-        drop(a);
-        assert!(
-            slots.try_claim(ip, 2).is_some(),
-            "a released slot is reusable"
-        );
-    }
-
-    #[test]
-    fn an_ipv6_slash_64_shares_one_allowance() {
-        let slots = Arc::new(AddressSlots::default());
-        let _a = slots.try_claim("2001:db8::1".parse().unwrap(), 1).unwrap();
-        assert!(slots.try_claim("2001:db8::2".parse().unwrap(), 1).is_none());
-    }
-
-    #[test]
-    fn released_addresses_are_forgotten() {
-        let slots = Arc::new(AddressSlots::default());
-        drop(slots.try_claim("198.51.100.1".parse().unwrap(), 4).unwrap());
-        assert!(slots.counts.lock().unwrap().is_empty());
-    }
 
     /// Past the global cap a connection is closed at accept, before a
     /// handshake byte is sent, while the ones holding slots are served.

@@ -156,7 +156,8 @@ impl ChatManager {
         let verified_chat = self
             .chats
             .values()
-            .find(|c| same_fingerprint(c.peer_fingerprint.as_deref(), fp))
+            // A key only the auto-trust setting accepted was never compared.
+            .find(|c| !c.key_unconfirmed && same_fingerprint(c.peer_fingerprint.as_deref(), fp))
             .map(|c| c.id);
         let Some(chat_id) = verified_chat else { return };
         let name = self
@@ -255,9 +256,9 @@ impl ChatManager {
                 .get(&contact_id)
                 .ok_or_else(|| anyhow::anyhow!("No such contact"))?;
             contact.fingerprint.as_deref().is_some_and(|fp| {
-                self.chats
-                    .values()
-                    .any(|c| same_fingerprint(c.peer_fingerprint.as_deref(), fp))
+                self.chats.values().any(|c| {
+                    !c.key_unconfirmed && same_fingerprint(c.peer_fingerprint.as_deref(), fp)
+                })
             })
         };
         let contact = self

@@ -249,7 +249,7 @@ impl PartyState {
         uploader: Uuid,
         meta: &FileMeta,
         location: Uuid,
-        is_dm: bool,
+        dm_peer: Option<Uuid>,
     ) -> Uuid {
         let entry = FileRef {
             id: Uuid::new_v4(),
@@ -259,7 +259,8 @@ impl PartyState {
             name: meta.name.clone(),
             uploader,
             location,
-            is_dm,
+            is_dm: dm_peer.is_some(),
+            dm_peer,
             shared_at: current_timestamp_millis(),
         };
         self.persist_file_ref(&entry);
@@ -318,9 +319,7 @@ impl PartyState {
     /// they may read, or their own DM thread.
     pub(super) fn can_reach_location(&self, member: Uuid, r: &FileRef) -> bool {
         if r.is_dm {
-            self.members
-                .keys()
-                .any(|o| messenger_core::party::dm_thread_id(member, *o) == r.location)
+            r.uploader == member || r.dm_peer == Some(member)
         } else {
             self.member_can_read_channel(member, r.location)
         }
@@ -360,10 +359,10 @@ impl PartyState {
         if !self.effective_perms(actor, &source).share {
             return Err("you do not have permission to share this file".to_string());
         }
-        let (location, is_dm) = match target {
+        let (location, dm_peer) = match target {
             UploadTarget::Channel(channel) => {
                 self.member_can_post_to_channel(actor, channel)?;
-                (channel, false)
+                (channel, None)
             }
             UploadTarget::Dm(to) => {
                 if !self.is_member(to) {
@@ -372,7 +371,7 @@ impl PartyState {
                 if !self.role_of(actor).can_write() {
                     return Err("your role on this server is read-only".to_string());
                 }
-                (messenger_core::party::dm_thread_id(actor, to), true)
+                (messenger_core::party::dm_thread_id(actor, to), Some(to))
             }
         };
         if self
@@ -395,7 +394,7 @@ impl PartyState {
 
         // The message first: it is the one write that can be refused (QUAL-05),
         // and nothing may be counted for a share that was never posted.
-        let envelope = if is_dm {
+        let envelope = if dm_peer.is_some() {
             self.append_dm_message(actor, location, MessagePayload::File(meta.clone()))?
         } else {
             self.append_channel_message(actor, location, MessagePayload::File(meta.clone()))?
@@ -407,7 +406,7 @@ impl PartyState {
             let refcount = rec.refcount;
             self.persist_blob_refcount(hash, refcount);
         }
-        self.record_file_ref(actor, &meta, location, is_dm);
+        self.record_file_ref(actor, &meta, location, dm_peer);
         let detail = format!("shared {} again", source.name);
         self.record_audit(actor, "file.share", &detail);
         Ok(envelope)
@@ -586,7 +585,7 @@ impl PartyState {
                     return None;
                 }
                 let location_name = if r.is_dm {
-                    self.dm_location_name(member, r.location)
+                    self.dm_location_name(member, r)
                 } else {
                     self.channel(r.location)
                         .map_or_else(|| "#unknown".to_string(), |c| format!("#{}", c.name))
@@ -619,13 +618,17 @@ impl PartyState {
     }
 
     /// Label a DM thread from `viewer`'s side: the other participant's name.
-    pub(super) fn dm_location_name(&self, viewer: Uuid, thread: Uuid) -> String {
-        for other in self.members.keys() {
-            if messenger_core::party::dm_thread_id(viewer, *other) == thread {
-                return format!("DM with {}", self.username_of(*other));
-            }
+    /// An admin sees shares from other people's DMs too, unnamed.
+    fn dm_location_name(&self, viewer: Uuid, r: &FileRef) -> String {
+        let other = if r.dm_peer == Some(viewer) {
+            Some(r.uploader)
+        } else {
+            r.dm_peer.filter(|_| r.uploader == viewer)
+        };
+        match other {
+            Some(other) => format!("DM with {}", self.username_of(other)),
+            None => "Direct message".to_string(),
         }
-        "Direct message".to_string()
     }
 
     // --- Chunked upload ----------------------------------------------------------
@@ -1183,7 +1186,7 @@ impl PartyState {
     ) -> Result<Envelope, String> {
         let (hash, file_ref) = (
             meta.hash.clone(),
-            self.record_file_ref(sender, &meta, channel, false),
+            self.record_file_ref(sender, &meta, channel, None),
         );
         self.append_channel_message(sender, channel, MessagePayload::File(meta))
             .map_err(|e| {
@@ -1220,7 +1223,7 @@ impl PartyState {
         let thread_id = messenger_core::party::dm_thread_id(from, to);
         let (hash, file_ref) = (
             meta.hash.clone(),
-            self.record_file_ref(from, &meta, thread_id, true),
+            self.record_file_ref(from, &meta, thread_id, Some(to)),
         );
         self.append_dm_message(from, thread_id, MessagePayload::File(meta))
             .inspect_err(|_| self.forget_file_ref(file_ref, &hash))

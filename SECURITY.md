@@ -185,7 +185,7 @@ The Tauri 2 desktop app (`p2pem-desktop`) adds a system-webview + IPC surface:
     only.
   - **`bincode` 1.3.3 unmaintained** (RUSTSEC-2025-0141): a direct `core`
     dependency used for the relay control protocol. Migration is tracked; the
-    frames it decodes are length-bounded by `MAX_PACKET_SIZE` before parsing.
+    frames it decodes are length-bounded before parsing.
   - **`chrono` 0.4 unmaintained** (RUSTSEC-2026-0543): a direct dependency of
     `core`, the terminal client and the desktop app, used for message,
     identity and Party timestamps. Unmaintained, with no known vulnerability.

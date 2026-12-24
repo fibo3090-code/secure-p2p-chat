@@ -107,6 +107,9 @@ impl ChatManager {
 
         let Some(stored) = self.chats.get(&chat_id).map(|c| c.peer_fingerprint.clone()) else {
             tracing::error!("TOFU check failed: Chat {} not found", chat_id);
+            // Answered, or the session would wait out its half-hour prompt
+            // timeout with nothing on screen.
+            self.answer_fingerprint_check(session_id, false);
             return;
         };
         let prompt = PendingFingerprint {
@@ -658,6 +661,20 @@ impl ChatManager {
         }
     }
 
+    /// Whether a caller's offered conversation id may be used as is. The id is the
+    /// caller's to choose and nothing is verified yet, so it must not name this
+    /// session itself (which the host's own proof just told them: the placeholder
+    /// was then deleted under the prompt, leaving a session nobody could see) nor
+    /// a conversation with a live session, except its own verified peer returning.
+    fn may_use_offered_id(&self, offered: Uuid, session_id: Uuid, fingerprint: &str) -> bool {
+        offered != session_id
+            && (!self.sessions.contains_key(&self.session_for_chat(offered))
+                || self
+                    .chats
+                    .get(&offered)
+                    .is_some_and(|c| c.peer_fingerprint.as_deref() == Some(fingerprint)))
+    }
+
     /// A host listener accepted a peer: route the session into a conversation —
     /// an idle existing one with the same (verified) fingerprint, so reconnects
     /// do not fragment history, else the client's offered chat id. `false` when
@@ -679,7 +696,14 @@ impl ChatManager {
             // The peer's previous session may have been waiting on its first
             // safety-code prompt, in a conversation that holds no key yet.
             .or_else(|| freed.into_iter().find(|c| self.chats.contains_key(c)))
-            .unwrap_or(offered_chat_id);
+            .unwrap_or_else(|| {
+                if self.may_use_offered_id(offered_chat_id, session_id, fingerprint) {
+                    offered_chat_id
+                } else {
+                    tracing::warn!(%offered_chat_id, "Offered conversation id is in use; opening a new one");
+                    Uuid::new_v4()
+                }
+            });
         self.chat_id_mapping.insert(chat_id, session_id);
         tracing::debug!(
             "Mapped incoming chat {} to session chat {}",

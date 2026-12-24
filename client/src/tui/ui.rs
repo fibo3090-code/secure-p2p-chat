@@ -781,13 +781,13 @@ mod tests {
             assert!(shown.contains("Read this code aloud"));
         }
 
-        // A legacy peer has no safety code: the prompt falls back to the
-        // grid and says so, rather than showing an empty code to compare.
+        // Without a trustworthy safety code the prompt says why and asks for
+        // the whole fingerprint, rather than showing an empty code to compare.
         let mut app = make();
         app.overlay = prompt("", None);
         let shown = joined(&screen(&mut app, 160, 50));
         assert!(
-            shown.contains("safety grid / fingerprint matches"),
+            shown.contains("No safety code") && shown.contains("this whole fingerprint"),
             "{shown}"
         );
         assert!(!shown.contains("Read this code aloud") && !shown.contains("WARNING"));

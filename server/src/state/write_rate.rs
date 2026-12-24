@@ -32,6 +32,16 @@ pub const DEFAULT_WRITE_RATE: WriteRateLimit = WriteRateLimit {
     bytes_per_second: 128.0 * 1024.0,
 };
 
+/// The budget for requests that list the whole directory (members, channels, files,
+/// audit): each builds its answer under the state lock. A client re-fetches a list
+/// when the directory changes, so this is far above what one ever needs.
+pub const LISTING_RATE: WriteRateLimit = WriteRateLimit {
+    burst: 200.0,
+    per_second: 20.0,
+    byte_burst: 0.0,
+    bytes_per_second: 0.0,
+};
+
 /// What a refused write is told.
 pub const WRITE_RATE_REFUSAL: &str = "you are sending too fast — wait a moment and try again";
 
@@ -51,14 +61,18 @@ pub(super) struct WriteBuckets {
 
 impl Default for WriteBuckets {
     fn default() -> Self {
-        Self {
-            limit: Some(DEFAULT_WRITE_RATE),
-            buckets: HashMap::new(),
-        }
+        Self::new(Some(DEFAULT_WRITE_RATE))
     }
 }
 
 impl WriteBuckets {
+    pub(super) fn new(limit: Option<WriteRateLimit>) -> Self {
+        Self {
+            limit,
+            buckets: HashMap::new(),
+        }
+    }
+
     pub(super) fn set_limit(&mut self, limit: Option<WriteRateLimit>) {
         self.limit = limit;
         self.buckets.clear();

@@ -1,9 +1,12 @@
 # cargo-deny configuration (schema v2, cargo-deny >= 0.16).
-# Vulnerabilities, unmaintained crates, unsound advisories, and yanked crates
-# are all errors by default under v2 — no per-category severity keys anymore.
+# Vulnerabilities and unmaintained crates are errors by default under v2. Unsound
+# advisories and yanked versions are not: by default the first are only checked
+# for direct dependencies and the second only warn, so both are set below.
 
 [advisories]
 version = 2
+unsound = "all"
+yanked = "deny"
 # Temporary risk acceptances tracked in GitHub issues and SECURITY.md.
 # Keep this list minimal and review regularly.
 # Every entry names the crate and the path that reaches it. A stale entry is

@@ -11,6 +11,10 @@ predate tagged releases.
 
 ## [Unreleased]
 
+> **Hosts that use a connection password: update them first.** The password proof
+> changed (protocol v6), and an updated client refuses to answer a host on 1.18 or
+> older that asks for one. Connections without a password are unaffected.
+
 ### Added
 
 - Ending a conversation is now told apart from losing it. Hanging up,
@@ -41,6 +45,26 @@ predate tagged releases.
 
 ### Security
 
+- No safety code is shown for a connection where it could have been made to
+  match: with a 1.16 peer, or when someone on the network pretends the other side
+  is one. The prompt says so and asks for the whole fingerprint. It used to show
+  the code as usual, next to a notification that vanished after four seconds.
+- The proof of a connection password is slow to guess from (Argon2id).
+- Identity proofs sign the whole key exchange, so altering its negotiation on the
+  path breaks the connection.
+- Files saved from a community are marked as downloaded on Windows, like files
+  received in a conversation, so SmartScreen and Protected View apply to them.
+- A key accepted by the auto-trust setting no longer becomes **Verified** by
+  blocking and unblocking the contact or importing their signed link.
+- A caller can no longer make its verification prompt disappear, or take over a
+  connected conversation, by choosing the conversation id it offers.
+- The relay caps connections in total and per address, and refuses oversized or
+  padded control messages; handshake packets are capped at 16 KiB.
+- Community server: checking who may see a private file no longer costs a hash per
+  member, and directory listings have a per-member budget.
+- The app window can no longer be sent to a web page (by a middle click on a
+  link in a message, say), nor open another window, and the page inside it may
+  use only the two system features it needs.
 - Remembered community passwords are sealed under a key derived for that
   purpose alone (HKDF-SHA256 from the history key) instead of the history key
   itself. Existing entries are resealed at the next launch; nothing has to be
@@ -65,6 +89,8 @@ predate tagged releases.
 - A relay code stopped working after five minutes of waiting, with nothing said;
   an unknown code was reported as a firewall problem; and a failed relay
   connection left an empty conversation behind.
+- Opening **Shared files** right after the Communities page appears no longer
+  jumps back to the conversation.
 - The desktop app now says when your messages are no longer being saved (a full
   disk, a read-only folder). It used to carry on without a word and lose
   everything since the last good save at the next restart. The notice stays
