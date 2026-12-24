@@ -8,7 +8,7 @@
 // trust-on-first-use with the trust step missing.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 const bridge = vi.hoisted(() => ({ api: {}, real: null }));
@@ -487,6 +487,29 @@ describe("Parties — governance wiring", () => {
     await waitFor(() =>
       expect(api.partyCreateChannelKind).toHaveBeenCalledWith("s1", "news", "public", []));
     expect(api.partySetChannelAccess).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a click on Shared files made before the community is selected", async () => {
+    installApi({ partyList: [withMembers("owner")], partySaved: [], partyHistory: [] });
+    // Click as soon as the button is in the document: a mutation callback runs
+    // after that commit and before the effect that selects the community.
+    let clicked = false;
+    const observer = new MutationObserver(() => {
+      const button = document.querySelector('button[title="Shared files"]');
+      if (button && !clicked) { clicked = true; button.click(); }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    try {
+      render(<Parties />);
+      await screen.findByTitle(/^Share roadmap.pdf/);
+      expect(clicked).toBe(true);
+      // Let every pending effect run: the drive used to show, then vanish.
+      await act(async () => {});
+      expect(screen.getByTitle("Shared files").getAttribute("aria-pressed")).toBe("true");
+      expect(screen.getByTitle(/^Share roadmap.pdf/)).toBeTruthy();
+    } finally {
+      observer.disconnect();
+    }
   });
 
   it("drive actions act on the file's own location, then refresh the listing", async () => {

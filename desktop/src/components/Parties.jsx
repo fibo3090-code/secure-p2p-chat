@@ -334,8 +334,14 @@ export function Parties() {
   const [shareFor, setShareFor] = useState(null);    // file being re-shared elsewhere
   const scrollRef = useRef(null);
   useEffect(() => setShown(150), [sid, cid, dm]);
-  // Leaving a community must not strand you on its Drive.
-  useEffect(() => { setView("chat"); setConfirmDelCh(null); }, [sid]);
+  // Leaving a community must not strand you on its Drive. Only leaving one: the
+  // first selection lands just after the header is drawn, and resetting there
+  // undid a click on "Shared files" made in between.
+  const prevSid = useRef(null);
+  useEffect(() => {
+    if (prevSid.current && prevSid.current !== sid) { setView("chat"); setConfirmDelCh(null); }
+    prevSid.current = sid;
+  }, [sid]);
 
   const server = useMemo(() => servers.find((s) => s.id === sid) || null, [servers, sid]);
 

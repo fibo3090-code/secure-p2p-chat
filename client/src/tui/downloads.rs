@@ -49,7 +49,10 @@ pub(crate) fn save_new_file(dir: &Path, name: &str, data: &[u8]) -> std::io::Res
             Err(e) => return Err(e),
         };
         return match file.write_all(data).and_then(|()| file.sync_all()) {
-            Ok(()) => Ok(path),
+            Ok(()) => {
+                messenger_core::util::mark_as_downloaded(&path);
+                Ok(path)
+            }
             Err(e) => {
                 // A partial file would look like a finished download.
                 drop(file);

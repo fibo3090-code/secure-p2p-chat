@@ -127,8 +127,9 @@ jobs:
             cargo deny --all-features check
           run "Accepted advisories are still applicable" \
             ./scripts/check-stale-advisories.sh
-          run "npm production advisories" \
-            npm --prefix desktop audit --omit=dev --audit-level=high
+          # Dev dependencies included: they run on the release builders.
+          run "npm advisories" \
+            npm --prefix desktop audit --audit-level=high
           run "Secret scan (full history)" \
             gitleaks detect --no-banner --redact --verbose
 

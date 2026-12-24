@@ -84,7 +84,9 @@ pub struct PendingFingerprint {
     pub fingerprint: String,
     /// Peer display name / address for the prompt heading.
     pub peer_name: String,
-    /// Short authentication string (empty on a legacy path with no SAS).
+    /// Short authentication string. Empty when the handshake could not make it
+    /// trustworthy (a v3 peer, or someone on the path claiming to be one): the UI
+    /// must then say so and ask for the full fingerprint.
     pub sas: String,
     /// Session id the accept/reject decision must be routed to.
     pub session_id: Uuid,

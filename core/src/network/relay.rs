@@ -21,11 +21,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{oneshot, Mutex, OwnedSemaphorePermit, Semaphore};
 
-use crate::core::{recv_packet, send_packet};
+use crate::core::{recv_packet_within, send_packet};
 use crate::network::punch::{attempt_punch, parse_candidates, PunchRole, MAX_PUNCH_CANDIDATES};
-use crate::network::ratelimit::RateLimiter;
+use crate::network::ratelimit::{AddressSlot, AddressSlots, RateLimiter};
 
 pub const RELAY_WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 const RELAY_TOKEN_BYTES: usize = 16;
@@ -41,6 +41,14 @@ const MAX_PENDING_PER_ADDRESS: usize = 8;
 /// client reconnects per rendezvous attempt.
 const RELAY_MAX_CONNECTIONS_PER_IP: usize = 20;
 const RELAY_RATE_WINDOW: Duration = Duration::from_secs(30);
+/// Sockets the relay holds at once, waiting or bridged. The rate limit bounds how fast
+/// they arrive, not how many stay; every bridge holds two for as long as it lasts.
+const RELAY_MAX_CONNECTIONS: usize = 2048;
+/// Sockets one address may hold at once (IPv6 counted per /64).
+const RELAY_MAX_CONNECTIONS_PER_ADDRESS: usize = 32;
+/// Largest control message. The biggest honest one lists a few candidate addresses;
+/// it is read before the client has shown it knows any token.
+const MAX_CONTROL_PACKET: usize = 8 * 1024;
 /// How long the server waits for both punch outcomes before bridging. Must exceed the
 /// client-side punch budget plus the selection grace.
 const PUNCH_REPORT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -109,12 +117,19 @@ struct PunchOutcome {
     success: bool,
 }
 
+/// A socket's claim on the relay's connection limits, released on drop. It travels
+/// with the socket: a joiner's stream outlives the task that accepted it.
+struct RelaySlot {
+    _permit: OwnedSemaphorePermit,
+    _address: AddressSlot,
+}
+
 struct PendingRelay {
     created_at: Instant,
     /// Who registered it, keyed like the rate limiter (IPv6 per /64), so one
     /// address cannot hold the whole table (NET-07).
     owner: Option<std::net::IpAddr>,
-    rendezvous_tx: oneshot::Sender<(TcpStream, Option<PunchCaps>)>,
+    rendezvous_tx: oneshot::Sender<(TcpStream, Option<PunchCaps>, RelaySlot)>,
 }
 
 type PendingMap = Arc<Mutex<HashMap<String, PendingRelay>>>;
@@ -163,6 +178,8 @@ pub async fn serve_relay(listener: TcpListener, wait_timeout: Duration) -> Resul
         RELAY_MAX_CONNECTIONS_PER_IP,
         RELAY_RATE_WINDOW,
     )));
+    let slots = Arc::new(Semaphore::new(RELAY_MAX_CONNECTIONS));
+    let per_address = Arc::new(AddressSlots::default());
 
     loop {
         // A failed accept is almost always transient (EMFILE, peer gone); `?` would
@@ -183,10 +200,23 @@ pub async fn serve_relay(listener: TcpListener, wait_timeout: Duration) -> Resul
             tracing::warn!(%addr, "refusing relay connection: rate limit exceeded");
             continue;
         }
+        let Ok(permit) = slots.clone().try_acquire_owned() else {
+            tracing::warn!(%addr, "refusing relay connection: at the connection limit");
+            continue;
+        };
+        let Some(address) = per_address.try_claim(addr.ip(), RELAY_MAX_CONNECTIONS_PER_ADDRESS)
+        else {
+            tracing::warn!(%addr, "refusing relay connection: too many from this address");
+            continue;
+        };
+        let slot = RelaySlot {
+            _permit: permit,
+            _address: address,
+        };
         tracing::info!("Relay client connected from {}", addr);
         let pending = pending.clone();
         tokio::spawn(async move {
-            if let Err(e) = handle_relay_connection(stream, pending, wait_timeout).await {
+            if let Err(e) = handle_relay_connection(stream, pending, wait_timeout, slot).await {
                 tracing::warn!("Relay connection failed: {}", e);
             }
         });
@@ -461,6 +491,7 @@ async fn handle_relay_connection(
     mut stream: TcpStream,
     pending: PendingMap,
     wait_timeout: Duration,
+    slot: RelaySlot,
 ) -> Result<()> {
     // Bounded, so a client that never speaks cannot hold this task open.
     let hello = tokio::time::timeout(
@@ -481,9 +512,10 @@ async fn handle_relay_connection(
         RelayRequest::JoinV2 { token, punch } => (token, Some(sanitize_caps(punch)), false),
     };
     if is_host {
+        // `slot` is held here until the bridge ends.
         host_flow(stream, pending, token, caps, wait_timeout).await
     } else {
-        join_flow(stream, pending, token, caps, wait_timeout).await
+        join_flow(stream, pending, token, caps, wait_timeout, slot).await
     }
 }
 
@@ -572,7 +604,7 @@ async fn host_flow(
             bail!("relay host left while waiting");
         }
     };
-    let (mut peer_stream, joiner_caps) = match waited {
+    let (mut peer_stream, joiner_caps, _joiner_slot) = match waited {
         Ok(Ok(paired)) => paired,
         // The sender went away unpaired: the joiner's task dropped, or a sweep
         // removed our aged-out slot (the timeout by another route). Free the
@@ -636,6 +668,7 @@ async fn join_flow(
     token: String,
     joiner_caps: Option<PunchCaps>,
     wait_timeout: Duration,
+    slot: RelaySlot,
 ) -> Result<()> {
     validate_token(&token)?;
     let pending_entry = {
@@ -656,7 +689,7 @@ async fn join_flow(
 
     pending_entry
         .rendezvous_tx
-        .send((stream, joiner_caps))
+        .send((stream, joiner_caps, slot))
         .map_err(|_| anyhow!("Relay host is no longer available"))?;
     Ok(())
 }
@@ -722,8 +755,8 @@ async fn send_relay_message<T: Serialize>(stream: &mut TcpStream, value: &T) -> 
 }
 
 async fn recv_relay_message<T: for<'de> Deserialize<'de>>(stream: &mut TcpStream) -> Result<T> {
-    let payload = recv_packet(stream).await?;
-    Ok(bincode::deserialize(&payload)?)
+    let payload = recv_packet_within(stream, MAX_CONTROL_PACKET).await?;
+    crate::util::decode_exact(&payload)
 }
 
 #[cfg(test)]
@@ -760,6 +793,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::core::recv_packet;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::task::JoinHandle;
 
@@ -943,6 +977,84 @@ mod tests {
             .expect("the joiner pairs with the returning host");
         let host = second.await.unwrap().expect("host paired");
         exchange_ping_pong(host, join).await;
+    }
+
+    /// One address may hold only so many sockets, waiting or not, and a socket that
+    /// closes gives its place back. Both halves of a pairing count until it ends.
+    #[tokio::test]
+    async fn sockets_per_address_are_capped_and_released() {
+        let per_address = Arc::new(AddressSlots::default());
+        let slots = Arc::new(Semaphore::new(2));
+        let slot = || {
+            Some(RelaySlot {
+                _permit: slots.clone().try_acquire_owned().ok()?,
+                _address: per_address.try_claim("203.0.113.7".parse().unwrap(), 2)?,
+            })
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let pending: PendingMap = Arc::default();
+        let token = generate_relay_token();
+        let mut clients = Vec::new();
+        for request in [
+            RelayRequest::Host {
+                token: token.clone(),
+            },
+            RelayRequest::Join { token },
+        ] {
+            let mut client = TcpStream::connect(addr).await.unwrap();
+            let (server, _) = listener.accept().await.unwrap();
+            let wait = Duration::from_secs(30);
+            tokio::spawn(handle_relay_connection(
+                server,
+                pending.clone(),
+                wait,
+                slot().unwrap(),
+            ));
+            send_relay_message(&mut client, &request).await.unwrap();
+            recv_relay_message::<RelayResponse>(&mut client)
+                .await
+                .unwrap();
+            clients.push(client);
+        }
+        let paired = recv_relay_message::<RelayResponse>(&mut clients[0]).await;
+        assert!(matches!(paired, Ok(RelayResponse::Paired)), "{paired:?}");
+        // The joiner's own task is over; its socket, now in the bridge, still counts.
+        assert!(slot().is_none());
+        drop(clients);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while slots.available_permits() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a finished bridge releases both places");
+        assert!(slot().is_some());
+    }
+
+    /// The control exchange is read before a client has shown it knows any token, so
+    /// it takes neither large frames nor bytes after the message.
+    #[tokio::test]
+    async fn oversized_or_padded_control_messages_are_refused() {
+        let join = RelayRequest::Join {
+            token: generate_relay_token(),
+        };
+        let exact = bincode::serialize(&join).unwrap();
+        let padded = [&exact[..], b"junk"].concat();
+        for (payload, accepted) in [
+            (exact, true),
+            (padded, false),
+            (vec![0; MAX_CONTROL_PACKET + 1], false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (mut server, _) = listener.accept().await.unwrap();
+            send_packet(&mut client, &payload).await.unwrap();
+            let got = recv_relay_message::<RelayRequest>(&mut server).await;
+            assert_eq!(got.is_ok(), accepted, "{} bytes", payload.len());
+        }
     }
 
     /// Register `token` as a host from `source`, returning the relay's answer.
