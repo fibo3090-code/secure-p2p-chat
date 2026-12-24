@@ -183,13 +183,16 @@ The Tauri 2 desktop app (`p2pem-desktop`) adds a system-webview + IPC surface:
     (`muda`/`tao` → `gtk` → `glib`). Build-time only, never linked into the
     binary. (The GTK3 bindings' own unmaintained advisories were withdrawn
     upstream in August 2026; this one was not.)
+  - **`glib` 0.18.5 unsound** (RUSTSEC-2024-0429): undefined behaviour in
+    `VariantStrIter`, which nothing here uses. Pinned by the same Tauri Linux
+    GTK3 backend; fixed in 0.20, which that backend cannot take.
   - **`paste` 1.0.15 unmaintained** (RUSTSEC-2024-0436): a proc macro, reached
     via `natpmp → netdev → netlink-packet-utils` (Linux NAT-PMP). Build-time
     only. (It used to arrive through `image`'s AVIF/EXR codecs too; `image` is
     now built PNG-only.)
   - **`bincode` 1.3.3 unmaintained** (RUSTSEC-2025-0141): a direct `core`
     dependency used for the relay control protocol. Migration is tracked; the
-    frames it decodes are length-bounded by `MAX_PACKET_SIZE` before parsing.
+    frames it decodes are length-bounded before parsing.
   - **`chrono` 0.4 unmaintained** (RUSTSEC-2026-0543): a direct dependency of
     `core`, the terminal client and the desktop app, used for message,
     identity and Party timestamps. Unmaintained, with no known vulnerability.
