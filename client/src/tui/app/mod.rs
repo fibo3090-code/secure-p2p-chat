@@ -2634,8 +2634,6 @@ mod tests {
         assert!(app.history_path.exists());
     }
 
-    /// JOURNEY-03: `:wipe` checks the password, asks once more (Ctrl+Y only),
-    /// then deletes everything and quits.
     fn last_toast(app: &TuiApp) -> String {
         app.chat_manager
             .toasts
@@ -2654,7 +2652,7 @@ mod tests {
         app.resolve_fingerprint(Uuid::new_v4(), true);
         assert!(last_toast(&app).contains("already ended"));
 
-        app.chat_manager.set_history_key([7; 32]);
+        app.chat_manager.set_history_key(rand::random());
         let _ = std::fs::remove_file(&app.history_path);
         std::fs::create_dir_all(app.history_path.join("in the way")).unwrap();
         app.overlay = TuiOverlay::ConfirmClearHistory;
@@ -3280,6 +3278,8 @@ mod tests {
         drop(other);
     }
 
+    /// JOURNEY-03: `:wipe` checks the password, asks once more (Ctrl+Y only),
+    /// then deletes everything and quits.
     #[tokio::test]
     async fn wipe_checks_the_password_confirms_then_deletes_everything() {
         let dir = tempfile::tempdir().unwrap();
