@@ -568,7 +568,7 @@ function makeMock() {
       const m = s?.members.find((m) => m.id === member);
       if (!m) return;
       s.members = s.members.filter((x) => x !== m);
-      if (ban) (s.banned ||= []).push({ id: m.id, username: m.username });
+      if (ban) s.banned = [...(s.banned || []), { id: m.id, username: m.username }];
     },
     partyUnban: async (server, member) => {
       const s = partyState.servers.find((x) => x.id === server);

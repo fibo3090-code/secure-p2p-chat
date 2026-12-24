@@ -11,11 +11,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-const bridge = vi.hoisted(() => ({ api: {}, real: null }));
+const bridge = vi.hoisted(() => ({ api: {}, real: null, on: {} }));
 vi.mock("../lib/bridge.js", async (importOriginal) => {
   const actual = await importOriginal();
   bridge.real = actual.api;
-  return { ...actual, api: bridge.api, onBridge: async () => () => {} };
+  return { ...actual, api: bridge.api, onBridge: async (name, fn) => { bridge.on[name] = fn; return () => {}; } };
 });
 
 import { Parties } from "./Parties.jsx";
@@ -581,6 +581,27 @@ describe("Parties — governance wiring", () => {
     expect(api.partyDeleteMessage).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: /Click again to delete this message/ }));
     await waitFor(() => expect(api.partyDeleteMessage).toHaveBeenCalledWith("s1", "ch1", 2));
+  });
+
+  it("an armed delete stays on its message when a new one pushes the rows along", async () => {
+    const msg = (seq) => ({
+      kind: "text", text: `n${seq}`, sender: "m2", sender_name: "nova", from_me: false, hash: null,
+      timestamp: 1700000000000, thread: "ch1", seq, deleted: false,
+      can_delete: seq === 149 || seq === 150,
+    });
+    const list = (n) => Array.from({ length: n }, (_, i) => msg(i + 1));
+    const api = installApi({
+      partyList: [withMembers("owner")], partySaved: [], partyHistory: list(150),
+    });
+    render(<Parties />);
+    await screen.findByText("n150");
+    await userEvent.click(screen.getAllByTitle("Delete this message")[0]);
+    // 150 messages are drawn at most, so one more shifts every row by one.
+    api.partyHistory.mockResolvedValue(list(151));
+    await act(async () => { bridge.on["party-updated"](); });
+    await screen.findByText("n151");
+    await userEvent.click(screen.getByTitle(/Click again to delete this message/));
+    await waitFor(() => expect(api.partyDeleteMessage).toHaveBeenCalledWith("s1", "ch1", 149));
   });
 
   it("a refused governance action says why", async () => {

@@ -870,8 +870,9 @@ export function Parties() {
                     {t("Show earlier messages ({n} more)", { n: msgs.length - shown })}
                   </button>
                 )}
+                {/* Keyed by message, not position: a row holds an armed delete. */}
                 {msgs.slice(-shown).map((m, i) => (
-                  <MessageRow key={i} m={m} onDownload={downloadFile} onDelete={deleteMessage}
+                  <MessageRow key={m.seq ? `${m.thread}:${m.seq}` : `unsent:${i}`} m={m} onDownload={downloadFile} onDelete={deleteMessage}
                     downloading={!!(m.hash && downloading[m.hash])} />
                 ))}
               </div>
