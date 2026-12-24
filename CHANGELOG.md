@@ -52,6 +52,9 @@ predate tagged releases.
   padded control messages; handshake packets are capped at 16 KiB.
 - Community server: checking who may see a private file no longer costs a hash per
   member, and directory listings have a per-member budget.
+- The app window can no longer be sent to a web page (by a middle click on a
+  link in a message, say), nor open another window, and the page inside it may
+  use only the two system features it needs.
 - Remembered community passwords are sealed under a key derived for that
   purpose alone (HKDF-SHA256 from the history key) instead of the history key
   itself. Existing entries are resealed at the next launch; nothing has to be

@@ -393,6 +393,7 @@ pub fn run() {
         .manage(bridge)
         .invoke_handler(invoke_handler())
         .setup(|app| {
+            open_main_window(app)?;
             let b = app.state::<Bridge>();
             spawn_poll_loop(app.handle().clone(), PollContext::from_bridge(&b));
             Ok(())
@@ -419,6 +420,41 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running P2PEM");
+}
+
+/// Open the window described in `tauri.conf.json` (`create: false` there, so
+/// that it can be given its guards): it shows the app's own pages only. A link
+/// a peer sent must open in the browser, never inside the app's frame, where a
+/// remote page could pass for the app and ask for the password.
+fn open_main_window(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let config = app
+        .config()
+        .app
+        .windows
+        .first()
+        .ok_or("no window is configured")?;
+    tauri::WebviewWindowBuilder::from_config(app.handle(), config)?
+        .on_navigation(|url| {
+            let own = is_app_page(url, cfg!(dev));
+            if !own {
+                tracing::warn!("blocked a navigation away from the app");
+            }
+            own
+        })
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .build()?;
+    Ok(())
+}
+
+/// Whether `url` is one of the app's own pages: the bundled ones (the origin
+/// differs per platform) or, in development, the Vite server's.
+fn is_app_page(url: &tauri::Url, dev: bool) -> bool {
+    match url.scheme() {
+        "tauri" => url.host_str() == Some("localhost"),
+        "http" | "https" if url.host_str() == Some("tauri.localhost") => url.port().is_none(),
+        "http" => dev && url.host_str() == Some("127.0.0.1") && url.port() == Some(5173),
+        _ => false,
+    }
 }
 
 /// Build the identity + manager from the desktop app's data directory.

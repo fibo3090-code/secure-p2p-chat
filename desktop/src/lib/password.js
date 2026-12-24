@@ -50,8 +50,8 @@ export function passwordFormError(pw, confirm, min = FALLBACK_MIN_PASSWORD) {
  * alphabet without look-alikes so it can be read aloud.
  */
 export function generatePassword() {
-  const alphabet = "abcdefghijkmnpqrstuvwxyz23456789"; // 32 symbols, so no modulo bias
+  const alphabet = "abcdefghijkmnpqrstuvwxyz23456789"; // 32 symbols: 5 bits each
   const bytes = crypto.getRandomValues(new Uint8Array(16));
-  const chars = [...bytes].map((b) => alphabet[b % alphabet.length]).join("");
+  const chars = [...bytes].map((b) => alphabet[b & 31]).join("");
   return chars.match(/.{4}/g).join("-");
 }
