@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Connections one address may open within [`WINDOW`], for the community server.
@@ -172,6 +173,48 @@ impl RateLimiter {
     /// Addresses currently being tracked. Exposed for tests and diagnostics.
     pub fn tracked_addresses(&self) -> usize {
         self.attempts.len()
+    }
+}
+
+/// Live connections per address, for the per-address concurrency cap.
+#[derive(Default)]
+pub struct AddressSlots {
+    counts: std::sync::Mutex<HashMap<IpAddr, usize>>,
+}
+
+/// One address's claim on a slot, released when the connection's task ends.
+pub struct AddressSlot {
+    slots: Arc<AddressSlots>,
+    key: IpAddr,
+}
+
+impl AddressSlots {
+    /// Claim a slot for `ip`, or `None` when its address already holds `max`.
+    pub fn try_claim(self: &Arc<Self>, ip: IpAddr, max: usize) -> Option<AddressSlot> {
+        let key = limiter_key(ip);
+        let mut counts = self.counts.lock().unwrap();
+        let count = counts.entry(key).or_insert(0);
+        if *count >= max {
+            return None;
+        }
+        *count += 1;
+        Some(AddressSlot {
+            slots: self.clone(),
+            key,
+        })
+    }
+}
+
+impl Drop for AddressSlot {
+    fn drop(&mut self) {
+        let mut counts = self.slots.counts.lock().unwrap();
+        if let Some(count) = counts.get_mut(&self.key) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                // Drop idle entries, or the map grows with every address seen.
+                counts.remove(&self.key);
+            }
+        }
     }
 }
 
@@ -415,5 +458,35 @@ mod tests {
             !rl.check_at(ip(1), now + window),
             "the first attempt still counted at exactly one window"
         );
+    }
+
+    #[test]
+    fn address_slots_are_capped_and_released() {
+        let slots = Arc::new(AddressSlots::default());
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        let a = slots.try_claim(ip, 2).expect("first");
+        let _b = slots.try_claim(ip, 2).expect("second");
+        assert!(slots.try_claim(ip, 2).is_none(), "the third is refused");
+        // Another address has its own allowance.
+        assert!(slots.try_claim("203.0.113.8".parse().unwrap(), 2).is_some());
+        drop(a);
+        assert!(
+            slots.try_claim(ip, 2).is_some(),
+            "a released slot is reusable"
+        );
+    }
+
+    #[test]
+    fn an_ipv6_slash_64_shares_one_allowance() {
+        let slots = Arc::new(AddressSlots::default());
+        let _a = slots.try_claim("2001:db8::1".parse().unwrap(), 1).unwrap();
+        assert!(slots.try_claim("2001:db8::2".parse().unwrap(), 1).is_none());
+    }
+
+    #[test]
+    fn released_addresses_are_forgotten() {
+        let slots = Arc::new(AddressSlots::default());
+        drop(slots.try_claim("198.51.100.1".parse().unwrap(), 4).unwrap());
+        assert!(slots.counts.lock().unwrap().is_empty());
     }
 }

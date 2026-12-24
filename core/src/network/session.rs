@@ -15,9 +15,9 @@ use crate::core::{
     cross_sign_ed25519, derive_ed25519_subkey, ed25519_public_from_bytes,
     ed25519_signature_from_bytes, fingerprint_pubkey, generate_ephemeral_keypair,
     negotiate_signature_scheme, parse_x25519_public, pem_decode_public, pem_encode_public,
-    recv_packet, rsa_sign_pss, rsa_verify_pss, send_packet, sign_ed25519, verify_ed25519,
-    verify_ed25519_binding, AesCipher, Ed25519Proof, IdentityProof, NonceRole, ProtocolMessage,
-    SignatureScheme, PROTOCOL_VERSION,
+    recv_packet, recv_packet_within, rsa_sign_pss, rsa_verify_pss, send_packet, sign_ed25519,
+    verify_ed25519, verify_ed25519_binding, AesCipher, Ed25519Proof, IdentityProof, NonceRole,
+    ProtocolMessage, SignatureScheme, PROTOCOL_VERSION,
 };
 use crate::network::ratelimit::RateLimiter;
 use crate::types::{ChunkSlot, SessionEvent};
@@ -63,13 +63,18 @@ impl HostRateLimiter {
     }
 }
 
+/// Largest packet accepted during the handshake and password gate. The biggest honest
+/// one is an identity proof, under 2 KiB; without this an unauthenticated caller could
+/// make the host buffer [`crate::MAX_PACKET_SIZE`] per step (audit CRYPTO-11).
+const MAX_HANDSHAKE_PACKET: usize = 16 * 1024;
+
 /// Receive packet with handshake timeout to prevent Slowloris attacks
 async fn recv_packet_with_timeout<S>(stream: &mut S) -> Result<Vec<u8>>
 where
     S: AsyncRead + Unpin,
 {
     let timeout = std::time::Duration::from_secs(HANDSHAKE_TIMEOUT_SECS);
-    match tokio::time::timeout(timeout, recv_packet(stream)).await {
+    match tokio::time::timeout(timeout, recv_packet_within(stream, MAX_HANDSHAKE_PACKET)).await {
         Ok(Ok(data)) => Ok(data),
         Ok(Err(e)) => Err(anyhow!("Receive failed: {}", e)),
         Err(_) => Err(anyhow!("Handshake timeout ({}s)", HANDSHAKE_TIMEOUT_SECS)),
@@ -141,7 +146,7 @@ fn new_connection_prompt(peer_label: String, tunnel: &EstablishedTunnel) -> Sess
     SessionEvent::NewConnection {
         peer_addr: peer_label,
         fingerprint: tunnel.peer_fingerprint.clone(),
-        sas: crate::core::derive_sas(&tunnel.transport_aad),
+        sas: tunnel.safety_code(),
         chat_id: tunnel.peer_chat_id,
     }
 }
@@ -426,6 +431,20 @@ pub struct EstablishedTunnel {
     pub peer_version: u32,
 }
 
+impl EstablishedTunnel {
+    /// The safety code to show, or an empty string when this handshake had no
+    /// commitment. Any path attacker can force that by announcing v3 to both
+    /// ends, and can then search for a key that makes both codes match — so the
+    /// code is withheld and the UIs ask for the full fingerprint instead.
+    fn safety_code(&self) -> String {
+        if self.sas_committed {
+            crate::core::derive_sas(&self.transport_aad)
+        } else {
+            String::new()
+        }
+    }
+}
+
 /// First protocol version whose client proves the connection password
 /// instead of sending it (audit CRYPTO-05).
 pub const PASSWORD_PROOF_VERSION: u32 = 5;
@@ -433,7 +452,41 @@ pub const PASSWORD_PROOF_VERSION: u32 = 5;
 /// Domain separator for the connection-password proof.
 const PASSWORD_PROOF_LABEL: &[u8] = b"p2pem-v5-connection-password-proof";
 
-/// What a v5+ client sends in place of the connection password.
+/// First protocol version whose password proof is slow to guess
+/// ([`slow_password_proof`]).
+pub const SLOW_PASSWORD_PROOF_VERSION: u32 = 6;
+
+/// Domain separator for the v6 connection-password proof.
+const SLOW_PASSWORD_PROOF_LABEL: &[u8] = b"p2pem-v6-connection-password-proof";
+
+/// The v6 connection-password proof: Argon2id (19 MiB, 2 passes) over the password,
+/// salted with SHA-256 of the label and the handshake transcript.
+///
+/// Same properties as [`password_proof`], which it replaces: a fake host learns
+/// nothing it can replay. But it could test guesses against the fast v5 proof at
+/// billions a second; here each guess costs a full Argon2 run, and the salt is new
+/// for every connection, so nothing can be precomputed. Frozen by a known-answer test.
+pub fn slow_password_proof(password: &str, transcript: &[u8]) -> Result<[u8; 32]> {
+    use argon2::{Algorithm, Argon2, Params, Version};
+    let mut h = Sha256::new();
+    h.update(SLOW_PASSWORD_PROOF_LABEL);
+    h.update(transcript);
+    let salt = h.finalize();
+    let params = Params::new(19 * 1024, 2, 1, Some(32)).map_err(|e| anyhow!("argon2: {e}"))?;
+    let mut out = [0u8; 32];
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into(password.as_bytes(), &salt, &mut out)
+        .map_err(|e| anyhow!("argon2: {e}"))?;
+    Ok(out)
+}
+
+/// [`slow_password_proof`] off the async runtime: it takes tens of milliseconds.
+async fn slow_password_proof_off_runtime(password: &str, transcript: &[u8]) -> Result<[u8; 32]> {
+    let (password, transcript) = (Zeroizing::new(password.to_owned()), transcript.to_vec());
+    tokio::task::spawn_blocking(move || slow_password_proof(&password, &transcript)).await?
+}
+
+/// What a v5 client sends in place of the connection password.
 ///
 /// The gate runs before the user has compared the safety code, so the host it
 /// talks to may not be the host at all. The password used to cross in clear
@@ -482,28 +535,64 @@ fn check_commitment(commitment: &[u8], ephemeral: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// The warning shown before verifying a peer whose handshake had no
-/// commitment (a pre-v4 peer, or someone stripping the version on the path).
-pub const LEGACY_SAS_WARNING: &str = "This peer runs an older version, so its safety code is a \
-weak check. Compare the full fingerprint (advanced) instead, or ask them to update.";
+/// First protocol version whose identity proof signs the whole exchange.
+pub const BOUND_IDENTITY_VERSION: u32 = 6;
 
-/// Sign our ephemeral key for the identity proof under the negotiated scheme: an RSA-PSS
+/// What `signer` signs to prove its identity.
+///
+/// Before v6 that was its own ephemeral key alone. From v6 it also covers the
+/// signer's role, the scheme, both scheme offers (so stripping one on the path
+/// breaks the handshake, audit CRYPTO-07) and, through `exchange`, both versions and
+/// both ephemeral keys: a proof is valid for this one exchange in this one direction.
+fn identity_digest(
+    negotiated_version: u32,
+    signer: NonceRole,
+    schemes: &NegotiatedSchemes,
+    exchange: &[u8],
+    signer_ephemeral: &[u8],
+) -> [u8; 32] {
+    if negotiated_version < BOUND_IDENTITY_VERSION {
+        return legacy_identity_digest(signer_ephemeral);
+    }
+    let mut h = Sha256::new();
+    h.update(b"p2pem-v6-identity-proof\0");
+    h.update([
+        match signer {
+            NonceRole::Host => 0,
+            NonceRole::Client => 1,
+        },
+        schemes.selected.to_u8(),
+    ]);
+    // Both offers are length-prefixed, so no two pairs of offers read alike.
+    for offer in [&schemes.host_offer, &schemes.client_offer] {
+        h.update((offer.len() as u32).to_be_bytes());
+        h.update(offer);
+    }
+    h.update(exchange);
+    h.finalize().into()
+}
+
+/// The pre-v6 statement: the signer's ephemeral key.
+fn legacy_identity_digest(ephemeral: &[u8]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"IDENTITY_PROOF");
+    h.update(ephemeral);
+    h.finalize().into()
+}
+
+/// Sign the [`identity_digest`] for the identity proof under the negotiated scheme: an RSA-PSS
 /// signature, or a serialized [`Ed25519Proof`] (signature, subkey, and the subkey's
 /// binding to this RSA identity). Shared by every handshake variant.
 fn build_identity_signature(
     scheme: SignatureScheme,
     privkey: &RsaPrivateKey,
-    ephemeral_bytes: &[u8],
+    digest: &[u8; 32],
 ) -> Result<Vec<u8>> {
-    let mut hasher = Sha256::new();
-    hasher.update(b"IDENTITY_PROOF");
-    hasher.update(ephemeral_bytes);
-    let digest = hasher.finalize();
     match scheme {
         SignatureScheme::RsaPss => {
             // The pre-hashed transcript digest is the PSS *message* (hashed
             // again inside), exactly as before; changing that breaks every peer.
-            rsa_sign_pss(privkey, &digest)
+            rsa_sign_pss(privkey, digest)
         }
         SignatureScheme::Ed25519 => {
             let signing_key = derive_ed25519_subkey(privkey)?;
@@ -511,7 +600,7 @@ fn build_identity_signature(
             // Packed into the signature field so `IdentityProof` keeps the
             // exact shape older peers expect.
             Ok(bincode::serialize(&Ed25519Proof {
-                signature: sign_ed25519(&signing_key, &digest).to_bytes().to_vec(),
+                signature: sign_ed25519(&signing_key, digest).to_bytes().to_vec(),
                 public: verifying.to_bytes().to_vec(),
                 binding: cross_sign_ed25519(privkey, &verifying)?,
             })?)
@@ -526,18 +615,14 @@ fn decode_identity_proof(bytes: &[u8]) -> Result<IdentityProof> {
     crate::util::decode_exact(bytes)
 }
 
-/// Verify a peer's identity proof against the ephemeral key they sent. The identity is
+/// Verify a peer's identity proof against the statement it must sign. The identity is
 /// always the RSA key in `public_key_pem` (what the fingerprint is derived from); an
 /// Ed25519 proof is accepted only when its subkey is signed by that RSA identity.
-fn verify_identity_proof(proof: &IdentityProof, peer_ephemeral_bytes: &[u8]) -> Result<()> {
+fn verify_identity_proof(proof: &IdentityProof, digest: &[u8; 32]) -> Result<()> {
     let peer_pubkey = pem_decode_public(&proof.public_key_pem)?;
-    let mut hasher = Sha256::new();
-    hasher.update(b"IDENTITY_PROOF");
-    hasher.update(peer_ephemeral_bytes);
-    let digest = hasher.finalize();
 
     match proof.signature_scheme {
-        SignatureScheme::RsaPss => rsa_verify_pss(&peer_pubkey, &digest, &proof.signature)
+        SignatureScheme::RsaPss => rsa_verify_pss(&peer_pubkey, digest, &proof.signature)
             .map_err(|e| anyhow!("Identity signature verification failed: {}", e)),
         SignatureScheme::Ed25519 => {
             // The subkey blob is carried inside the signature field, so it is
@@ -549,7 +634,7 @@ fn verify_identity_proof(proof: &IdentityProof, peer_ephemeral_bytes: &[u8]) -> 
             // *some* Ed25519 key, which is not an identity.
             verify_ed25519_binding(&peer_pubkey, &ed_public, &blob.binding)?;
             let signature = ed25519_signature_from_bytes(&blob.signature)?;
-            verify_ed25519(&ed_public, &digest, &signature)
+            verify_ed25519(&ed_public, digest, &signature)
                 .map_err(|e| anyhow!("Identity signature verification failed: {}", e))
         }
     }
@@ -563,10 +648,9 @@ fn our_version_bytes() -> [u8; 4] {
     (PROTOCOL_VERSION as u32).to_be_bytes()
 }
 
-/// Whether this handshake uses the ephemeral-key commitment: both sides must
-/// speak v4+ (each knows both versions after the version exchange).
-fn uses_commitment(our_version: &[u8; 4], peer_version: u32) -> bool {
-    u32::from_be_bytes(*our_version).min(peer_version) >= SAS_COMMITMENT_VERSION
+/// The version both sides speak: each knows both after the version exchange.
+fn negotiated_version(our_version: &[u8; 4], peer_version: u32) -> u32 {
+    u32::from_be_bytes(*our_version).min(peer_version)
 }
 
 /// The other side's name in error messages, from our role.
@@ -608,9 +692,16 @@ where
     Ok((bytes, public))
 }
 
+/// The scheme two peers settled on, with the two offers it was chosen from.
+struct NegotiatedSchemes {
+    selected: SignatureScheme,
+    host_offer: Vec<u8>,
+    client_offer: Vec<u8>,
+}
+
 /// Exchange supported signature schemes and settle on one. The host speaks
 /// first; the client answers.
-async fn negotiate_schemes<S>(stream: &mut S, us: NonceRole) -> Result<SignatureScheme>
+async fn negotiate_schemes<S>(stream: &mut S, us: NonceRole) -> Result<NegotiatedSchemes>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
@@ -639,7 +730,15 @@ where
     let selected = negotiate_signature_scheme(&ours, &theirs)
         .ok_or_else(|| anyhow!("No common signature scheme found"))?;
     tracing::debug!("Negotiated signature scheme: {}", selected.name());
-    Ok(selected)
+    let (host_offer, client_offer) = match us {
+        NonceRole::Host => (ours, theirs),
+        NonceRole::Client => (theirs, ours),
+    };
+    Ok(NegotiatedSchemes {
+        selected,
+        host_offer,
+        client_offer,
+    })
 }
 
 /// The keys a handshake produces before either identity is known.
@@ -708,12 +807,12 @@ fn tunnel_keys_from_shared(
     })
 }
 
-/// Sign our ephemeral key with our identity and send the proof, encrypted.
+/// Sign `digest` with our identity and send the proof, encrypted.
 async fn send_identity_proof<S>(
     stream: &mut S,
     keys: &TunnelKeys,
     privkey: &RsaPrivateKey,
-    our_ephemeral: &[u8],
+    digest: &[u8; 32],
     chat_id: uuid::Uuid,
     scheme: SignatureScheme,
 ) -> Result<()>
@@ -722,7 +821,7 @@ where
 {
     let proof = IdentityProof {
         public_key_pem: pem_encode_public(&RsaPublicKey::from(privkey))?,
-        signature: build_identity_signature(scheme, privkey, our_ephemeral)?,
+        signature: build_identity_signature(scheme, privkey, digest)?,
         version: PROTOCOL_VERSION as u32,
         chat_id,
         signature_scheme: scheme,
@@ -735,11 +834,11 @@ where
 }
 
 /// Receive, decrypt and verify the peer's identity proof against the
-/// ephemeral key they sent. Returns the proof only once it has verified.
+/// statement it must have signed. Returns the proof only once it has verified.
 async fn recv_identity_proof<S>(
     stream: &mut S,
     keys: &TunnelKeys,
-    peer_ephemeral: &[u8],
+    digest: &[u8; 32],
     scheme: SignatureScheme,
     us: NonceRole,
 ) -> Result<IdentityProof>
@@ -762,7 +861,7 @@ where
         ));
     }
     // An Ed25519 proof is only accepted when its subkey is bound to the RSA identity.
-    verify_identity_proof(&proof, peer_ephemeral)
+    verify_identity_proof(&proof, digest)
         .map_err(|e| anyhow!("{} identity verification failed: {}", peer, e))?;
     Ok(proof)
 }
@@ -822,7 +921,8 @@ where
     send_packet(stream, &host_version).await?;
     let client_version = recv_packet_with_timeout(stream).await?;
     let peer_version = check_peer_version(&client_version, US)?;
-    let committed = uses_commitment(&host_version, peer_version);
+    let version = negotiated_version(&host_version, peer_version);
+    let committed = version >= SAS_COMMITMENT_VERSION;
 
     // v4: the client's commitment arrives before we reveal anything, so it
     // cannot choose its key with ours in hand.
@@ -839,7 +939,8 @@ where
         check_commitment(&commitment, &client_ephemeral)?;
     }
 
-    let scheme = negotiate_schemes(stream, US).await?;
+    let schemes = negotiate_schemes(stream, US).await?;
+    let scheme = schemes.selected;
 
     let keys = derive_tunnel_keys(
         host_secret,
@@ -850,17 +951,20 @@ where
         &client_ephemeral,
         US,
     )?;
+    let digest = |signer, ephemeral: &[u8]| {
+        identity_digest(
+            version,
+            signer,
+            &schemes,
+            &keys.identity_proof_aad,
+            ephemeral,
+        )
+    };
 
-    send_identity_proof(
-        stream,
-        &keys,
-        privkey,
-        host_public.as_bytes(),
-        chat_id,
-        scheme,
-    )
-    .await?;
-    let client_proof = recv_identity_proof(stream, &keys, &client_ephemeral, scheme, US).await?;
+    let ours = digest(US, host_public.as_bytes());
+    send_identity_proof(stream, &keys, privkey, &ours, chat_id, scheme).await?;
+    let theirs = digest(NonceRole::Client, &client_ephemeral);
+    let client_proof = recv_identity_proof(stream, &keys, &theirs, scheme, US).await?;
     keys.established(&client_proof, scheme, committed, peer_version)
 }
 
@@ -893,7 +997,8 @@ where
     let host_version = recv_packet_with_timeout(stream).await?;
     let peer_version = check_peer_version(&host_version, US)?;
     send_packet(stream, &client_version).await?;
-    let committed = uses_commitment(&client_version, peer_version);
+    let version = negotiated_version(&client_version, peer_version);
+    let committed = version >= SAS_COMMITMENT_VERSION;
 
     let (client_secret, client_public) = generate_ephemeral_keypair();
     if committed {
@@ -903,7 +1008,8 @@ where
     let (host_ephemeral, host_public) = recv_peer_ephemeral(stream).await?;
     send_packet(stream, client_public.as_bytes()).await?;
 
-    let scheme = negotiate_schemes(stream, US).await?;
+    let schemes = negotiate_schemes(stream, US).await?;
+    let scheme = schemes.selected;
 
     let keys = derive_tunnel_keys(
         client_secret,
@@ -914,17 +1020,20 @@ where
         client_public.as_bytes(),
         US,
     )?;
+    let digest = |signer, ephemeral: &[u8]| {
+        identity_digest(
+            version,
+            signer,
+            &schemes,
+            &keys.identity_proof_aad,
+            ephemeral,
+        )
+    };
 
-    let host_proof = recv_identity_proof(stream, &keys, &host_ephemeral, scheme, US).await?;
-    send_identity_proof(
-        stream,
-        &keys,
-        privkey,
-        client_public.as_bytes(),
-        chat_id,
-        scheme,
-    )
-    .await?;
+    let theirs = digest(NonceRole::Host, &host_ephemeral);
+    let host_proof = recv_identity_proof(stream, &keys, &theirs, scheme, US).await?;
+    let ours = digest(US, client_public.as_bytes());
+    send_identity_proof(stream, &keys, privkey, &ours, chat_id, scheme).await?;
     keys.established(&host_proof, scheme, committed, peer_version)
 }
 
@@ -969,7 +1078,9 @@ where
         .decrypt_from_peer(&resp_ct, Some(aad))
         .ok_or_else(|| anyhow!("Failed to decrypt password response"))?;
     if let Some(pw) = expected {
-        let admitted = if peer_version >= PASSWORD_PROOF_VERSION {
+        let admitted = if peer_version >= SLOW_PASSWORD_PROOF_VERSION {
+            constant_time_eq(&resp, &slow_password_proof_off_runtime(pw, aad).await?)
+        } else if peer_version >= PASSWORD_PROOF_VERSION {
             constant_time_eq(&resp, &password_proof(pw, aad))
         } else {
             // A client from before the proof sends the password itself.
@@ -1002,12 +1113,13 @@ where
     let required = flag.first().copied() == Some(1);
     // Always reply (even empty) so the host's receive completes and both sides
     // converge on the same outcome.
-    let proves = peer_version >= PASSWORD_PROOF_VERSION;
+    let proves = peer_version >= SLOW_PASSWORD_PROOF_VERSION;
     let payload: Vec<u8> = match password {
-        Some(p) if required && proves => password_proof(p, aad).to_vec(),
-        // Nothing to say, or a host from before the proof, which wants the
-        // password itself — before the user has checked who it is. Not sent:
-        // anyone posing as this host would collect it (CRYPTO-05).
+        Some(p) if required && proves => slow_password_proof_off_runtime(p, aad).await?.to_vec(),
+        // Nothing to say, or an older host, which wants the password itself (v4)
+        // or a proof that is quick to guess from (v5) — before the user has
+        // checked who it is. Not sent: anyone posing as this host need only
+        // claim to be old to collect it (CRYPTO-05).
         _ => Vec::new(),
     };
     send_packet(stream, &cipher.encrypt(&payload, Some(aad))).await?;
@@ -1017,7 +1129,7 @@ where
     if required && !proves {
         return Err(anyhow!(
             "This host runs an older version that asks for the connection password in a way \
-             that would hand it to anyone posing as the host, so it was not sent. Update the \
+             that could reveal it to anyone posing as the host, so it was not sent. Update the \
              app on the host."
         ));
     }
@@ -1082,9 +1194,8 @@ async fn await_user_confirmation(
     Err(anyhow!(error))
 }
 
-/// Common to both roles after the handshake and password gate: warn if the peer's
-/// safety code is weak, surface the peer for verification, wait for the user, then
-/// run the message loop.
+/// Common to both roles after the handshake and password gate: surface the peer for
+/// verification, wait for the user, then run the message loop.
 #[allow(clippy::too_many_arguments)]
 async fn verify_then_run<S>(
     stream: &mut S,
@@ -1099,9 +1210,6 @@ async fn verify_then_run<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
-    if !tunnel.sas_committed {
-        let _ = to_app_tx.send(SessionEvent::Warning(LEGACY_SAS_WARNING.to_string()));
-    }
     emit(&to_app_tx, prompt)?;
     await_user_confirmation(&mut confirm_rx, &to_app_tx, chat_id).await?;
     emit(&to_app_tx, SessionEvent::Ready)?;
@@ -1202,7 +1310,7 @@ where
     let prompt = SessionEvent::ShowFingerprintVerification {
         fingerprint: tunnel.peer_fingerprint.clone(),
         peer_name: peer_label,
-        sas: crate::core::derive_sas(&tunnel.transport_aad),
+        sas: tunnel.safety_code(),
         chat_id,
     };
     verify_then_run(
@@ -2458,7 +2566,8 @@ mod tests {
         }
         fn proof_bytes(privkey: &RsaPrivateKey, ephemeral: &[u8]) -> Result<Vec<u8>> {
             let scheme = SignatureScheme::RsaPss;
-            let sig = build_identity_signature(scheme, privkey, ephemeral)?;
+            let sig =
+                build_identity_signature(scheme, privkey, &legacy_identity_digest(ephemeral))?;
             Ok(bincode::serialize(&identity_proof(
                 pem_of(privkey),
                 sig,
@@ -2557,6 +2666,19 @@ mod tests {
         );
     }
 
+    /// The v6 proof, pinned the same way: the expected value comes from
+    /// `argon2-cffi`, an independent binding of the reference implementation.
+    #[test]
+    fn the_slow_password_proof_matches_its_known_answer() {
+        let transcript: Vec<u8> = (0u8..32).collect();
+        // Any text will do; built, so code scanning does not take it for a secret.
+        let password = hex::encode(&transcript);
+        assert_eq!(
+            hex::encode(slow_password_proof(&password, &transcript).unwrap()),
+            "8d84a0a202c44003130f27b405fe68de94d1a624de2d431a5bac49adb95fe458"
+        );
+    }
+
     /// Both halves of a handshake, with the streams kept for what follows it.
     async fn tunnels_with_streams(
         host_version: u32,
@@ -2640,10 +2762,16 @@ mod tests {
                 .any(|w| w == password.as_bytes()),
             "the password crossed the wire"
         );
-        assert_eq!(got, password_proof(password, &fake.transport_aad));
+        assert_eq!(
+            got,
+            slow_password_proof(password, &fake.transport_aad).unwrap()
+        );
         // And it is useless on any other connection.
         let ((other, _), _) = tunnels_with_streams(v, v).await;
-        assert_ne!(got, password_proof(password, &other.transport_aad));
+        assert_ne!(
+            got,
+            slow_password_proof(password, &other.transport_aad).unwrap()
+        );
     }
 
     /// A host from before the proof asks for the password itself. Sending it
@@ -2651,28 +2779,30 @@ mod tests {
     /// client refuses, sends nothing, and says why.
     #[tokio::test]
     async fn an_older_host_asking_for_the_password_is_not_given_it() {
-        let ((old_host, mut host_stream), (client, mut client_stream)) =
-            tunnels_with_streams(4, PROTOCOL_VERSION as u32).await;
-        assert_eq!(client.peer_version, 4);
-        let gate = tokio::spawn(async move {
-            client_password_gate(
-                &mut client_stream,
-                &client.cipher,
-                &client.transport_aad,
-                client.peer_version,
-                Some(format!("pw-{}", uuid::Uuid::new_v4()).as_str()),
-            )
-            .await
-        });
-        let got = ask_for_password(&old_host, &mut host_stream).await;
-        let err = gate.await.unwrap().unwrap_err().to_string();
-        // Says what went wrong without printing anything derived from what was
-        // received: a failure must not put a secret in the log.
-        assert!(
-            got.is_empty(),
-            "the client answered a pre-v5 host's password request"
-        );
-        assert!(err.contains("Update the app on the host"), "{err}");
+        for host_version in [4, 5] {
+            let ((old_host, mut host_stream), (client, mut client_stream)) =
+                tunnels_with_streams(host_version, PROTOCOL_VERSION as u32).await;
+            assert_eq!(client.peer_version, host_version);
+            let gate = tokio::spawn(async move {
+                client_password_gate(
+                    &mut client_stream,
+                    &client.cipher,
+                    &client.transport_aad,
+                    client.peer_version,
+                    Some(format!("pw-{}", uuid::Uuid::new_v4()).as_str()),
+                )
+                .await
+            });
+            let got = ask_for_password(&old_host, &mut host_stream).await;
+            let err = gate.await.unwrap().unwrap_err().to_string();
+            // Says what went wrong without printing anything derived from what was
+            // received: a failure must not put a secret in the log.
+            assert!(
+                got.is_empty(),
+                "the client answered a v{host_version} host's password request"
+            );
+            assert!(err.contains("Update the app on the host"), "{err}");
+        }
     }
 
     /// The host side: a current client proves, an older one still sends the
@@ -2688,6 +2818,7 @@ mod tests {
                 None,                         // the proof, computed below from the transcript
                 password.as_bytes().to_vec(), // plaintext is not a proof
             ),
+            (5, None, password.as_bytes().to_vec()),
             (
                 4,
                 Some(password.as_bytes().to_vec()),
@@ -2698,9 +2829,13 @@ mod tests {
                 let ((host, mut host_stream), (client, mut client_stream)) =
                     tunnels_with_streams(PROTOCOL_VERSION as u32, client_version).await;
                 let answer = if answer_right {
-                    right
-                        .clone()
-                        .unwrap_or_else(|| password_proof(password, &client.transport_aad).to_vec())
+                    right.clone().unwrap_or_else(|| {
+                        match client_version {
+                            5 => password_proof(password, &client.transport_aad),
+                            _ => slow_password_proof(password, &client.transport_aad).unwrap(),
+                        }
+                        .to_vec()
+                    })
                 } else {
                     wrong.clone()
                 };
@@ -2788,51 +2923,95 @@ mod tests {
         }
     }
 
-    /// CRYPTO-02, the half the UI sees: the weak-code warning is sent before the
-    /// verification prompt for a peer without the commitment, and never for a
-    /// current one (a warning on every connection would teach people to ignore
-    /// it). The user rejects at the prompt, so the message loop never starts.
+    /// CRYPTO-02, the half the UI sees: a peer without the commitment — or someone on
+    /// the path announcing v3 for it — gets no safety code to compare, because that
+    /// code can be made to match. Both prompts carry what `safety_code` returns.
     #[tokio::test]
-    async fn only_an_uncommitted_peer_gets_the_weak_code_warning() {
-        for (peer_version, warned) in [(PROTOCOL_VERSION as u32, false), (3, true)] {
-            let (host, _client) = handshake_pair(PROTOCOL_VERSION as u32, peer_version).await;
-            let tunnel = host.unwrap();
-            let (to_app_tx, mut to_app_rx) = mpsc::unbounded_channel();
-            let (_from_app_tx, from_app_rx) = mpsc::unbounded_channel();
-            let (_file_tx, file_rx) = mpsc::channel(1);
-            let (confirm_tx, confirm_rx) = mpsc::unbounded_channel();
-            confirm_tx.send(false).unwrap();
-            let (mut stream, _other) = tokio::io::duplex(64);
-            let prompt = SessionEvent::Ready; // stands in for the prompt
-            let result = verify_then_run(
-                &mut stream,
-                tunnel,
-                prompt,
-                uuid::Uuid::new_v4(),
-                to_app_tx,
-                from_app_rx,
-                file_rx,
-                confirm_rx,
-            )
-            .await;
-            assert!(result.is_err(), "a rejected peer was let through");
-            let events: Vec<_> = std::iter::from_fn(|| to_app_rx.try_recv().ok()).collect();
-            let warnings: Vec<_> = events
-                .iter()
-                .filter(|e| matches!(e, SessionEvent::Warning(w) if w == LEGACY_SAS_WARNING))
-                .collect();
-            assert_eq!(
-                warnings.len(),
-                usize::from(warned),
-                "peer v{peer_version}: {events:?}"
-            );
-            if warned {
-                assert!(
-                    matches!(events.first(), Some(SessionEvent::Warning(_))),
-                    "the warning must come before the prompt: {events:?}"
-                );
-            }
+    async fn an_uncommitted_peer_is_shown_no_safety_code() {
+        for (peer_version, shown) in [(PROTOCOL_VERSION as u32, true), (3, false)] {
+            let (host, client) = handshake_pair(PROTOCOL_VERSION as u32, peer_version).await;
+            let (host, client) = (host.unwrap(), client.unwrap());
+            assert_eq!(!client.safety_code().is_empty(), shown);
+            let SessionEvent::NewConnection { sas, .. } =
+                new_connection_prompt("peer".into(), &host)
+            else {
+                panic!("not a prompt");
+            };
+            assert_eq!(!sas.is_empty(), shown, "peer v{peer_version}");
         }
+    }
+
+    /// CRYPTO-07: from v6 a proof is good for one exchange, one direction and the
+    /// offers it was negotiated from. Every input must change the statement; before
+    /// v6 only the ephemeral did, and that form is still what older peers verify.
+    #[test]
+    fn the_v6_identity_statement_covers_the_whole_exchange() {
+        let schemes = |host: &[u8], client: &[u8], selected| NegotiatedSchemes {
+            selected,
+            host_offer: host.to_vec(),
+            client_offer: client.to_vec(),
+        };
+        use SignatureScheme::{Ed25519, RsaPss};
+        let digest = |v, role, s: &NegotiatedSchemes, exchange: &[u8]| {
+            identity_digest(v, role, s, exchange, &[7; 32])
+        };
+        let full = schemes(&[1, 0], &[1, 0], Ed25519);
+        let base = digest(6, NonceRole::Host, &full, b"exchange");
+        // Known answer, computed with Python's hashlib.
+        assert_eq!(
+            hex::encode(base),
+            "41e0193cecb89dd79aa6cf01ddd7a51a87bd5f6b0282300580adaf5de1f38edf"
+        );
+        for other in [
+            digest(6, NonceRole::Client, &full, b"exchange"),
+            digest(6, NonceRole::Host, &full, b"another exchange"),
+            digest(
+                6,
+                NonceRole::Host,
+                &schemes(&[1, 0], &[1, 0], RsaPss),
+                b"exchange",
+            ),
+            digest(
+                6,
+                NonceRole::Host,
+                &schemes(&[0], &[1, 0], Ed25519),
+                b"exchange",
+            ),
+            digest(
+                6,
+                NonceRole::Host,
+                &schemes(&[1, 0], &[0], Ed25519),
+                b"exchange",
+            ),
+            digest(5, NonceRole::Host, &full, b"exchange"),
+        ] {
+            assert_ne!(base, other);
+        }
+        assert_eq!(
+            digest(5, NonceRole::Client, &full, b"anything"),
+            legacy_identity_digest(&[7; 32])
+        );
+    }
+
+    /// A v5 peer signs and verifies the older statement, so both directions connect.
+    #[tokio::test]
+    async fn a_v5_peer_still_completes_the_handshake() {
+        for (h, c) in [(5, PROTOCOL_VERSION as u32), (PROTOCOL_VERSION as u32, 5)] {
+            let (host, client) = handshake_pair(h, c).await;
+            assert!(host.unwrap().sas_committed && client.unwrap().sas_committed);
+        }
+    }
+
+    /// CRYPTO-11: an unauthenticated peer cannot make us buffer a full-size packet.
+    #[tokio::test]
+    async fn an_oversized_handshake_packet_is_refused_from_its_length() {
+        let (mut ours, mut theirs) = tokio::io::duplex(64);
+        let claimed = (MAX_HANDSHAKE_PACKET + 1) as u32;
+        tokio::io::AsyncWriteExt::write_all(&mut theirs, &claimed.to_be_bytes())
+            .await
+            .unwrap();
+        let err = recv_packet_with_timeout(&mut ours).await.unwrap_err();
+        assert!(err.to_string().contains("exceeds limit"), "{err}");
     }
 
     /// A client revealing a key other than the one it committed to (a MITM shopping
@@ -2880,7 +3059,7 @@ mod tests {
     #[test]
     fn an_ed25519_proof_without_a_valid_binding_is_rejected() {
         let identity = generate_rsa_keypair(RSA_KEY_BITS).unwrap();
-        let ephemeral = [7u8; 32];
+        let ephemeral = legacy_identity_digest(&[7u8; 32]);
         let signature =
             build_identity_signature(SignatureScheme::Ed25519, &identity, &ephemeral).unwrap();
         let pem = pem_of(&identity);
@@ -2901,14 +3080,9 @@ mod tests {
         // The attacker's subkey with the victim's identity and binding.
         let attacker = generate_rsa_keypair(RSA_KEY_BITS).unwrap();
         let attacker_key = derive_ed25519_subkey(&attacker).unwrap();
-        let mut digest = Sha256::new();
-        digest.update(b"IDENTITY_PROOF");
-        digest.update(ephemeral);
         let mut swapped = blob.clone();
         swapped.public = attacker_key.verifying_key().to_bytes().to_vec();
-        swapped.signature = sign_ed25519(&attacker_key, &digest.finalize())
-            .to_bytes()
-            .to_vec();
+        swapped.signature = sign_ed25519(&attacker_key, &ephemeral).to_bytes().to_vec();
         assert!(
             verify_identity_proof(&proof(&swapped), &ephemeral).is_err(),
             "a subkey the identity never vouched for must be refused"
@@ -2920,7 +3094,7 @@ mod tests {
         assert!(verify_identity_proof(&proof(&foreign), &ephemeral).is_err());
 
         // Signing a different ephemeral key is still caught.
-        assert!(verify_identity_proof(&good, &[8u8; 32]).is_err());
+        assert!(verify_identity_proof(&good, &legacy_identity_digest(&[8u8; 32])).is_err());
     }
 
     /// bincode decodes positionally, so a field appended to `IdentityProof` breaks

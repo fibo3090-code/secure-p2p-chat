@@ -3354,3 +3354,39 @@ async fn disk_reads_work_on_a_single_threaded_runtime() {
     state.delete_file(owner, &hash, general).unwrap();
     assert_eq!(state.blob_bytes(&hash), None);
 }
+
+/// Who is in a DM is known from the share itself, before and after a restart. It was
+/// found by deriving a thread id per member for every file, under the state lock.
+#[test]
+fn dm_files_stay_with_their_two_members_across_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (alice, bob, carol);
+    let check = |s: &PartyState, a: Uuid, b: Uuid, c: Uuid| {
+        assert_eq!(s.files_for(a)[0].location_name, "DM with bob");
+        assert_eq!(s.files_for(b)[0].location_name, "DM with alice");
+        assert!(s.files_for(c).is_empty());
+    };
+    {
+        let mut s = PartyState::load("Srv", None, dir.path()).unwrap();
+        alice = s.join("alice", None, Some("a".repeat(64))).unwrap();
+        bob = s.join("bob", None, Some("b".repeat(64))).unwrap();
+        carol = s.join("carol", None, Some("c".repeat(64))).unwrap();
+        s.post_file_dm(alice, bob, "f".into(), "a/b".into(), b"x".to_vec())
+            .unwrap();
+        check(&s, alice, bob, carol);
+    }
+    let s = PartyState::load("Srv", None, dir.path()).unwrap();
+    check(&s, alice, bob, carol);
+}
+
+/// Listings are refused past their own budget, which does not eat into writes.
+#[test]
+fn listings_have_their_own_budget() {
+    let mut s = PartyState::new("Srv", None);
+    let member = s.join("alice", None, Some("a".repeat(64))).unwrap();
+    let allowed = (0..1000)
+        .take_while(|_| s.check_listing_rate(member).is_ok())
+        .count();
+    assert!((200..1000).contains(&allowed), "{allowed}");
+    s.check_write_rate(member, 1).unwrap();
+}

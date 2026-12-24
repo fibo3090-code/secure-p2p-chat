@@ -4438,3 +4438,97 @@ fn contacts_by_chat_agrees_with_the_single_lookup() {
     assert_eq!(all.get(&linked).map(|c| c.id), Some(b));
     assert_eq!(all.len(), 2);
 }
+
+/// A conversation whose key only the auto-trust setting accepted.
+fn manager_with_unconfirmed_key(fp: &str) -> (ChatManager, Uuid) {
+    let mut mgr = ChatManager::new(Config {
+        auto_trust_on_first_use: true,
+        ..Config::default()
+    });
+    let chat_id = Uuid::new_v4();
+    mgr.create_local_chat_for_test(chat_id, "Sam".into());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    mgr.add_fingerprint_confirm_sender_for_test(chat_id, tx);
+    mgr.handle_tofu_verification(chat_id, fp, "Sam", "");
+    assert!(mgr.get_chat(chat_id).unwrap().key_unconfirmed);
+    (mgr, chat_id)
+}
+
+/// Nobody compared this key, so neither blocking and unblocking the contact nor
+/// importing their signed link may call it verified.
+#[test]
+fn an_unconfirmed_key_is_never_promoted_to_verified() {
+    let fp = "ab".repeat(32);
+    let (mut mgr, chat_id) = manager_with_unconfirmed_key(&fp);
+    let c = mgr.save_chat_as_contact(chat_id).unwrap();
+    mgr.block_contact(c).unwrap();
+    mgr.unblock_contact(c).unwrap();
+    assert_eq!(
+        mgr.get_contact(c).unwrap().trust_state,
+        TrustState::Unverified
+    );
+
+    let (mut mgr, _) = manager_with_unconfirmed_key(&fp);
+    let link = contact_with("Sam", &fp, TrustState::Unverified);
+    let c = mgr.import_contact_from_link(link, true).unwrap();
+    assert_eq!(
+        mgr.get_contact(c).unwrap().trust_state,
+        TrustState::Unverified
+    );
+}
+
+/// The caller picks the conversation id it offers. Offering the host's own session
+/// id (which the host's identity proof had just disclosed) deleted the conversation
+/// under the prompt: no prompt, and a session nobody could see for half an hour.
+#[tokio::test]
+async fn a_caller_offering_the_hosts_session_id_is_still_shown_to_the_user() {
+    let mut mgr = ChatManager::new(Config::default());
+    let key = messenger_core::core::generate_rsa_keypair(2048).unwrap();
+    let session = mgr.start_host(0, key).await.unwrap();
+    mgr.handle_session_event(
+        session,
+        SessionEvent::NewConnection {
+            peer_addr: "203.0.113.9:5000".into(),
+            fingerprint: "ab".repeat(32),
+            sas: "123456".into(),
+            chat_id: session,
+        },
+    );
+    assert_eq!(mgr.pending_fingerprint_count(), 1);
+    let chat = mgr.chat_for_session(session);
+    assert_ne!(chat, session);
+    assert!(mgr.get_chat(chat).is_some());
+}
+
+/// Nor may a stranger take over the conversation of someone who is connected; the
+/// same verified peer coming back before its old session timed out still may.
+#[test]
+fn only_its_own_peer_may_reuse_a_live_conversation() {
+    let fp = "ab".repeat(32);
+    for (caller, reuses) in [("cd".repeat(32), false), (fp.clone(), true)] {
+        let mut mgr = ChatManager::new(Config::default());
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut _open = Vec::new();
+        for session in [first, second] {
+            let (tx, rx) = mpsc::unbounded_channel();
+            mgr.add_session_for_test(session, SessionHandle::for_test_control(tx));
+            let (confirm, confirm_rx) = mpsc::unbounded_channel();
+            mgr.add_fingerprint_confirm_sender_for_test(session, confirm);
+            _open.push((rx, confirm_rx));
+        }
+        let conversation = Uuid::new_v4();
+        let connect = |fingerprint: &str| SessionEvent::NewConnection {
+            peer_addr: "203.0.113.9:5000".into(),
+            fingerprint: fingerprint.into(),
+            sas: "123456".into(),
+            chat_id: conversation,
+        };
+        mgr.handle_session_event(first, connect(&fp));
+        mgr.confirm_fingerprint(first, true).unwrap();
+        mgr.handle_session_event(second, connect(&caller));
+        assert_eq!(mgr.chat_for_session(second) == conversation, reuses);
+        if !reuses {
+            assert_eq!(mgr.session_for_chat(conversation), first);
+        }
+    }
+}

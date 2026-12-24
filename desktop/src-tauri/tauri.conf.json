@@ -12,6 +12,8 @@
     "withGlobalTauri": false,
     "windows": [
       {
+        "label": "main",
+        "create": false,
         "title": "P2PEM",
         "width": 1040,
         "height": 720,

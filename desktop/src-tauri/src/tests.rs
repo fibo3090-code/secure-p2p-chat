@@ -786,6 +786,46 @@ fn open_url_rejects_non_web_schemes() {
     }
 }
 
+/// The window may only ever show the app's own pages: a peer's link that
+/// slipped past the click handler must not load inside the app's frame.
+#[test]
+fn the_window_only_navigates_to_the_apps_own_pages() {
+    let own = |url: &str, dev| crate::is_app_page(&url.parse().unwrap(), dev);
+    for url in [
+        "tauri://localhost/index.html",
+        "http://tauri.localhost/",
+        "https://tauri.localhost/",
+    ] {
+        assert!(own(url, false), "{url}");
+    }
+    for url in [
+        "https://example.org/",
+        "http://tauri.localhost.example.org/",
+        "http://tauri.localhost:8080/",
+        "http://user@example.org/tauri.localhost",
+        "file:///etc/passwd",
+        "data:text/html,hello",
+        "about:blank",
+        "http://127.0.0.1:5173/",
+    ] {
+        assert!(!own(url, false), "{url}");
+    }
+    assert!(own("http://127.0.0.1:5173/", true));
+    assert!(!own("http://127.0.0.1:9000/", true));
+}
+
+/// `create: false` means nothing opens unless `open_main_window` finds this
+/// entry, and the capability file names the window by this label.
+#[test]
+fn the_configured_window_is_the_one_the_capability_covers() {
+    let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    let cap: serde_json::Value =
+        serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+    let window = &conf["app"]["windows"][0];
+    assert_eq!(window["create"], false);
+    assert_eq!(cap["windows"], json!([window["label"]]));
+}
+
 /// The accepting half of `open_url`: plain web links, in any case, reach the
 /// system browser exactly as written (recorded under test, not launched).
 #[test]

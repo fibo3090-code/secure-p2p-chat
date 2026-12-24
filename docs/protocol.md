@@ -66,13 +66,18 @@ Oversized packets are rejected.
 
 ### Protocol generation
 
-Current peers announce version **5** and accept `>= 3`. v5 changes only the
-connection-password gate (below): the client proves the password instead of
-sending it. v4 adds the
+Current peers announce version **6** and accept `>= 3`; two peers speak the
+lower of their versions. v6 makes the identity proof sign the whole exchange
+(see [IdentityProof](#identityproof)) and the connection-password proof slow to
+guess (below). v5 made the client prove that password instead of sending it. v4
+adds the
 ephemeral-key commitment (step 2 below); with a v3 peer on either side it is
-skipped, the handshake otherwise proceeds as before, and both apps warn that
-the safety code is a weak check for that peer and the fingerprint should be
-compared instead.
+skipped and the handshake otherwise proceeds as before, but **no safety code is
+shown** (`sas` is empty): the version is announced in clear, so anyone on the
+path can force this case, and the code can then be made to match. Both apps say
+so and ask for the full fingerprint instead.
+
+Handshake and password-gate packets are refused above 16 KiB.
 
 ### Handshake flow
 
@@ -111,7 +116,7 @@ until the codes matched (about 2^20 tries for the six digits — under a second
 — and about 2^35 for the whole code). With the client committed before the
 host reveals its key, each half of an interposed session fixes the attacker's
 key before the code it must match is known, so it gets one guess per attempt.
-Against a v3 peer there is no commitment, which is why the apps warn. Reading the code aloud over any
+Against a v3 peer there is no commitment, which is why no code is shown. Reading the code aloud over any
 out-of-band channel (a call, in person) therefore detects interception with
 far less friction than a full-fingerprint compare. The SAS is display-only
 verification aid: it is never sent on the wire, and trust is still pinned by
@@ -126,14 +131,17 @@ the established, transcript-bound tunnel *after* identity verification and *befo
 the peer is surfaced for fingerprint confirmation:
 
 - The host sends an encrypted one-byte flag indicating whether a password is required.
-- A **v5** client replies with a *proof*, never the password:
-  `HKDF-SHA256(salt = "p2pem-v5-connection-password-proof" || transport_aad,
-  ikm = password, info = "client", L = 32)` — an HMAC keyed by the transcript
-  (`session::password_proof`, pinned by a known-answer test). An empty payload
-  when no password is required.
-- The host compares in constant time: against the proof for a v5+ client, against
-  the password itself for an older one. A mismatch (or a missing password) aborts
-  the session before any TOFU prompt.
+- The client replies with a *proof*, never the password. **v6:**
+  `Argon2id(password, salt = SHA-256("p2pem-v6-connection-password-proof" ||
+  transport_aad), m = 19 MiB, t = 2, p = 1, L = 32)`
+  (`session::slow_password_proof`). An empty payload when no password is
+  required.
+- The host compares in constant time. It still admits older clients: a v5 one by
+  its proof, `HKDF-SHA256(salt = "p2pem-v5-connection-password-proof" ||
+  transport_aad, ikm = password, info = "client", L = 32)`, a v4 one by the
+  password itself, which exposes only that client. A mismatch (or a missing
+  password) aborts the session before any TOFU prompt. Both proofs are pinned by
+  known-answer tests.
 
 The gate runs before the user has compared the safety code, so the peer may be
 posing as the host. Sending the password there — as every client before v5 did —
@@ -141,12 +149,13 @@ handed it to anyone who could impersonate the host (a malicious relay, a spoofed
 invite address, a LAN attacker), who then used it on the real one (audit
 CRYPTO-05). The proof is bound to this handshake's transcript, which a man in the
 middle cannot share with the real host (it runs two handshakes), so it cannot be
-relayed; a fake host can only try guesses offline, which a strong password
-defeats. **Downgrade:** a fake host could simply announce v4 to be sent the
-password, so a v5 client never sends it to a host older than v5 — it sends an
-empty reply and reports that the host must be updated. A v5 host still admits a
-v4 client's plaintext answer: that exposes only the old client. When the host has
-no password configured, the flag is `0` and the exchange is a no-op.
+relayed. A fake host can still test guesses offline: the v5 proof allowed that at
+hash speed, v6 makes each guess an Argon2id run, and a long random password (the
+desktop app generates one) puts it out of reach. **Downgrade:** a fake host could
+simply announce an older version, so a v6 client answers no older host that asks
+for a password — it sends an empty reply and reports that the host must be
+updated. When the host has no password configured, the flag is `0` and the
+exchange is a no-op.
 
 ### Transcript binding
 
@@ -166,6 +175,15 @@ The proof contains:
 - `version`
 - `chat_id`
 - `signature_scheme`
+
+What is signed, from **v6** (`session::identity_digest`):
+`SHA-256("p2pem-v6-identity-proof" || 0x00 || role || scheme || len(host_offer) ||
+host_offer || len(client_offer) || client_offer || identity_proof_aad)`, with
+role 0 for the host and 1 for the client, `u32` big-endian lengths, and an AAD
+that carries the transcript hash (both versions, both ephemeral keys). A proof is
+therefore valid for one exchange in one direction, and altering either scheme
+offer on the path breaks it. With an older peer both sides sign
+`SHA-256("IDENTITY_PROOF" || own_ephemeral)`, as before.
 
 Current runtime support:
 

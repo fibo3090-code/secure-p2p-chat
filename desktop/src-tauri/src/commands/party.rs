@@ -923,5 +923,7 @@ pub(crate) async fn party_download_file<R: tauri::Runtime>(
     };
     tokio::fs::write(&path, &data)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    messenger_core::util::mark_as_downloaded(&path);
+    Ok(())
 }

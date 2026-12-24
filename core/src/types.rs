@@ -389,7 +389,8 @@ pub enum SessionEvent {
     NewConnection {
         peer_addr: String,
         fingerprint: String,
-        /// Short authentication string (same on both ends unless MITM'd).
+        /// Short authentication string (same on both ends unless MITM'd). Empty when
+        /// the handshake could not make it trustworthy: compare the fingerprint.
         sas: String,
         chat_id: Uuid,
     },
