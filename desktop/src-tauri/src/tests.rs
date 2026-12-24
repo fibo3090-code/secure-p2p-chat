@@ -751,7 +751,6 @@ fn frontend_payload_keys_bind_to_command_args() {
         "list_contacts",
         "list_discovered_peers",
         "my_addresses",
-        "my_identity",
         "my_invite_link",
         "lock_state",
         "pending_fingerprint",
@@ -996,14 +995,14 @@ fn display_name_changes_are_persisted_and_validated() {
         .ipc("set_display_name", json!({ "name": "  Alice  " }))
         .expect("set_display_name");
     assert_eq!(status["name"], "Alice", "name should be trimmed");
-    assert_eq!(h.ipc("my_identity", json!({})).unwrap()["name"], "Alice");
+    assert_eq!(h.ipc("auth_status", json!({})).unwrap()["name"], "Alice");
 
     // Whitespace-only names are refused and leave the identity untouched.
     let err = h
         .ipc("set_display_name", json!({ "name": "   " }))
         .expect_err("blank name accepted");
     assert!(!err_text(&err).is_empty());
-    assert_eq!(h.ipc("my_identity", json!({})).unwrap()["name"], "Alice");
+    assert_eq!(h.ipc("auth_status", json!({})).unwrap()["name"], "Alice");
 }
 
 #[test]

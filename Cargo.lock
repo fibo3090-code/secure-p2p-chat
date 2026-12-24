@@ -2923,7 +2923,6 @@ dependencies = [
  "subtle",
  "tempfile",
  "tokio",
- "tokio-test",
  "tracing",
  "uuid",
  "x25519-dalek",
@@ -3496,13 +3495,11 @@ dependencies = [
  "directories",
  "hex",
  "hkdf",
- "image",
  "messenger-core",
  "messenger-server",
  "notify-rust",
  "p2pem-classic",
  "proptest",
- "qrcode",
  "rand 0.8.7",
  "ratatui",
  "ratatui-crossterm",
@@ -3512,7 +3509,6 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
- "tokio-test",
  "tracing",
  "tracing-subscriber",
  "unicode-width",
@@ -4032,15 +4028,6 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
-
-[[package]]
-name = "qrcode"
-version = "0.14.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
-dependencies = [
- "image",
-]
 
 [[package]]
 name = "quick-error"
@@ -5668,28 +5655,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "tokio-stream"
-version = "0.1.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32da49809aab5c3bc678af03902d4ccddea2a87d028d86392a4b1560c6906c70"
-dependencies = [
- "futures-core",
- "pin-project-lite",
- "tokio",
-]
-
-[[package]]
-name = "tokio-test"
-version = "0.4.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12bc5db7778a8e08ee255090861e0e7aac55e784300077e7ed293c7be36168b2"
-dependencies = [
- "futures-core",
- "tokio",
- "tokio-stream",
 ]
 
 [[package]]

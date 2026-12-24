@@ -375,11 +375,6 @@ impl ChatManager {
             .unwrap_or(0)
     }
 
-    /// Total unseen messages across every conversation.
-    pub fn total_unread(&self) -> usize {
-        self.chats.values().map(|c| c.unread_count()).sum()
-    }
-
     /// Map a session id back to the chat the UI displays. An id that already
     /// names a chat wins, so UI callers may pass either end of the mapping.
     pub fn resolve_display_chat_id(&self, chat_id: Uuid) -> Uuid {
