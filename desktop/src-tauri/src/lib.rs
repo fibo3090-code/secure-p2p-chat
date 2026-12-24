@@ -98,12 +98,27 @@ fn lock_identity(identity: &StdMutex<Identity>) -> MutexGuard<'_, Identity> {
     lock_or_recover(identity)
 }
 
-/// Signature of the state as of the last successful save, shared between the
-/// poll loop and the commands. Both write the *whole* encrypted history, so
-/// without a shared marker every user action cost two full rewrites: the command
-/// saved, then the next poll tick saw a signature it had not recorded and saved
-/// the identical bytes again. That write is O(total history) and fsynced.
-type SavedSig = Arc<StdMutex<Option<u64>>>;
+/// How the last history save went, shared between the poll loop, the commands
+/// and the window-close handler.
+#[derive(Default)]
+struct SaveState {
+    /// Signature of the state as of the last successful save. Both the poll
+    /// loop and the commands write the *whole* encrypted history, so without a
+    /// shared marker every user action cost two full rewrites: the command
+    /// saved, then the next poll tick saw a signature it had not recorded and
+    /// saved the identical bytes again. That write is O(total history) and
+    /// fsynced.
+    sig: Option<u64>,
+    /// Why the last save failed; `None` once one succeeds. While it is set,
+    /// everything since the last good save exists only in memory, so the UI
+    /// must say so (`history_status`).
+    error: Option<String>,
+    /// The user tried to close the window while saving was failing and has been
+    /// told what closing again will lose (see [`flush_before_close`]).
+    close_warned: bool,
+}
+
+type SavedSig = Arc<StdMutex<SaveState>>;
 
 /// Minimum gap between poll-loop history writes.
 ///
@@ -116,9 +131,11 @@ type SavedSig = Arc<StdMutex<Option<u64>>>;
 const HISTORY_SAVE_MIN_INTERVAL: Duration = Duration::from_secs(3);
 
 /// Best-effort encrypted history save. A no-op while the identity is still
-/// locked (no history key) or when there is nothing to persist. Errors are
-/// logged, never propagated — a transient disk failure must not break a live
-/// command.
+/// locked (no history key) or when there is nothing to persist. Errors are not
+/// returned — a transient disk failure must not break a live command — but they
+/// are recorded in `saved_sig`, and the poll loop tells the UI: a failure that
+/// was only logged let a user on a full disk go on talking with nothing said,
+/// and lose all of it at the next restart.
 ///
 /// Without this the desktop app never wrote history back: `unlock` loaded it,
 /// but every message sent or received in a session was lost on restart.
@@ -127,7 +144,7 @@ const HISTORY_SAVE_MIN_INTERVAL: Duration = Duration::from_secs(3);
 /// `saved_sig`. It is captured under the same lock as the snapshot, so it
 /// describes the bytes that actually went to disk even if state changes while
 /// the encrypt+write runs off-thread. A failed save deliberately leaves the
-/// marker alone, so the poll loop retries.
+/// signature alone, so the poll loop retries.
 async fn persist_history(manager: &Arc<Mutex<ChatManager>>, path: &Path, saved_sig: &SavedSig) {
     // `history_snapshot()` fails only when the identity is still locked (no
     // history key); in that state there is nothing to persist. An unlocked but
@@ -137,14 +154,52 @@ async fn persist_history(manager: &Arc<Mutex<ChatManager>>, path: &Path, saved_s
         (m.history_snapshot(), state_signature(&m))
     };
     let Ok((history, key)) = snapshot else {
+        // Nothing to save means nothing that failed to be saved.
+        let mut saved = lock_or_recover(saved_sig);
+        saved.error = None;
+        saved.close_warned = false;
         return;
     };
     let path = path.to_path_buf();
-    match tokio::task::spawn_blocking(move || history.save_encrypted(&path, &key)).await {
-        Ok(Ok(())) => *lock_or_recover(saved_sig) = Some(sig),
-        Ok(Err(e)) => tracing::warn!("desktop history save failed: {e}"),
-        Err(e) => tracing::warn!("desktop history save task join failed: {e}"),
+    let error = match tokio::task::spawn_blocking(move || history.save_encrypted(&path, &key)).await
+    {
+        Ok(Ok(())) => None,
+        Ok(Err(e)) => Some(format!("{e:#}")),
+        Err(e) => Some(format!("the save task stopped: {e}")),
+    };
+    let mut saved = lock_or_recover(saved_sig);
+    match error {
+        None => {
+            *saved = SaveState {
+                sig: Some(sig),
+                ..SaveState::default()
+            }
+        }
+        Some(e) => {
+            tracing::warn!("desktop history save failed: {e}");
+            saved.error = Some(e);
+        }
     }
+}
+
+/// Save one last time as the window closes, and say whether it may close.
+///
+/// When that save fails, closing would destroy everything since the last good
+/// one, so the first attempt is refused and the UI explains it (`history_status`
+/// reports `close_warned`). A second attempt goes through: a user who cannot
+/// free the disk must still be able to quit.
+async fn flush_before_close(
+    manager: &Arc<Mutex<ChatManager>>,
+    path: &Path,
+    saved_sig: &SavedSig,
+) -> bool {
+    persist_history(manager, path, saved_sig).await;
+    let mut saved = lock_or_recover(saved_sig);
+    if saved.error.is_none() || saved.close_warned {
+        return true;
+    }
+    saved.close_warned = true;
+    false
 }
 
 /// A cheap signature of the persisted-state surface (chat count + per-chat
@@ -400,13 +455,15 @@ pub fn run() {
         .on_window_event(|window, event| {
             // Flush history synchronously on close so the final session state
             // (last messages, deletions) is never lost between poll-loop ticks.
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let bridge = window.state::<Bridge>();
                 let manager = bridge.manager.clone();
                 let path = bridge.history_path.clone();
                 let sig = bridge.saved_sig.clone();
-                tauri::async_runtime::block_on(async {
-                    persist_history(&manager, &path, &sig).await;
+                let may_close = tauri::async_runtime::block_on(async {
+                    if !flush_before_close(&manager, &path, &sig).await {
+                        return false;
+                    }
                     // Each peer sees that we left, not a lost connection. The
                     // sessions write their `Bye` on the runtime's own threads;
                     // a moment is enough for one frame each.
@@ -414,7 +471,12 @@ pub fn run() {
                     if said > 0 {
                         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                     }
+                    true
                 });
+                if !may_close {
+                    api.prevent_close();
+                    let _ = window.emit("history-status", ());
+                }
             }
         })
         .run(tauri::generate_context!())
@@ -546,7 +608,7 @@ impl Bridge {
             history_path,
             pending_fp: Arc::new(StdMutex::new(None)),
             init_error,
-            saved_sig: Arc::new(StdMutex::new(None)),
+            saved_sig: SavedSig::default(),
             _instance_lock: None,
         }
     }
@@ -722,6 +784,11 @@ struct PollMemory {
     passwords_recorded: std::collections::HashMap<Uuid, Option<String>>,
     /// The saved communities were rejoined after unlock (once per launch).
     saved_parties_joined: bool,
+    /// Whether the webview was last told that the history is not being saved.
+    save_failing: bool,
+    /// `parties.json` could not be written and the user has been told; one
+    /// toast per outage, not one per tick.
+    parties_unsaved: bool,
 }
 
 impl PollMemory {
@@ -864,6 +931,14 @@ impl PollContext {
         if self.save_history_if_changed(sig, state.last_save).await {
             state.last_save = std::time::Instant::now();
         }
+        // Checked every tick, not only after this loop's own save: a command's
+        // save can be the one that failed.
+        let save_failing = lock_or_recover(&self.saved_sig).error.is_some();
+        if save_failing != state.memory.save_failing {
+            state.memory.save_failing = save_failing;
+            moved = true;
+            let _ = app.emit("history-status", ());
+        }
         for (level, message) in toasts {
             let _ = app.emit(
                 "toast",
@@ -900,13 +975,15 @@ impl PollContext {
     async fn poll_parties(&self, memory: &mut PollMemory) -> u64 {
         let key = self.manager.lock().await.history_key;
         let mut p = self.party.lock().await;
+        // Why `parties.json` could not be written on this tick, if it could not.
+        let mut unsaved: Option<String> = None;
         p.poll_events();
         for sid in p.server_ids() {
             let Some(conn) = p.server(sid) else { continue };
             match conn.status {
                 PartyStatus::Joined => {
-                    if memory.joined_recorded.insert(sid) {
-                        upsert_saved_party(
+                    if !memory.joined_recorded.contains(&sid) {
+                        let saved = upsert_saved_party(
                             &self.parties_path,
                             SavedParty {
                                 address: conn.address.clone(),
@@ -916,6 +993,15 @@ impl PollContext {
                                 password: None,
                             },
                         );
+                        // Recorded only once it is on disk, so a failure is
+                        // tried again on the next tick.
+                        match saved {
+                            Ok(()) => memory.joined_recorded.insert(sid),
+                            Err(e) => {
+                                unsaved = Some(e);
+                                continue;
+                            }
+                        };
                     }
                     // Kept, sealed, so the next launch rejoins without asking
                     // (and dropped again when it stops being good, e.g. a spent
@@ -928,8 +1014,12 @@ impl PollContext {
                     let sealed = wanted.as_deref().and_then(|pw| {
                         seal_party_password(&key, &conn.address, &conn.server_fingerprint, pw)
                     });
-                    set_saved_party_password(&self.parties_path, &conn.address, sealed);
-                    memory.passwords_recorded.insert(sid, wanted);
+                    match set_saved_party_password(&self.parties_path, &conn.address, sealed) {
+                        Ok(()) => {
+                            memory.passwords_recorded.insert(sid, wanted);
+                        }
+                        Err(e) => unsaved = Some(e),
+                    }
                 }
                 // A refused password is not tried again at the next launch —
                 // when it *is* the saved one. A password typed by hand and
@@ -939,13 +1029,25 @@ impl PollContext {
                     if conn.joined_with_remembered_password()
                         && memory.passwords_recorded.get(&sid) != Some(&None) =>
                 {
-                    memory.passwords_recorded.insert(sid, None);
-                    set_saved_party_password(&self.parties_path, &conn.address, None);
+                    match set_saved_party_password(&self.parties_path, &conn.address, None) {
+                        Ok(()) => {
+                            memory.passwords_recorded.insert(sid, None);
+                        }
+                        Err(e) => unsaved = Some(e),
+                    }
                 }
                 _ => {}
             }
         }
-        party_signature(&p)
+        let sig = party_signature(&p);
+        drop(p);
+        let failing = unsaved.is_some();
+        if let Some(e) = unsaved.filter(|_| !memory.parties_unsaved) {
+            tracing::error!("{e}");
+            self.manager.lock().await.add_toast(ToastLevel::Error, e);
+        }
+        memory.parties_unsaved = failing;
+        sig
     }
 
     /// Rejoin every saved community once the identity is unlocked, with its
@@ -993,7 +1095,13 @@ impl PollContext {
                     let resealed =
                         seal_party_password(&key, &entry.address, &entry.fingerprint, &password);
                     if resealed.is_some() {
-                        set_saved_party_password(&self.parties_path, &entry.address, resealed);
+                        // The old seal still opens, so a failure only means
+                        // doing this again at the next launch.
+                        if let Err(e) =
+                            set_saved_party_password(&self.parties_path, &entry.address, resealed)
+                        {
+                            tracing::warn!("{e}");
+                        }
                     }
                     Some(password)
                 }
@@ -1110,7 +1218,12 @@ impl PollContext {
     /// synchronously, and the marker means a deferred change is still pending,
     /// not lost.
     async fn save_history_if_changed(&self, sig: u64, last_save: std::time::Instant) -> bool {
-        let already_saved = *lock_or_recover(&self.saved_sig) == Some(sig);
+        // While saves are failing, keep trying even if nothing changed since:
+        // that is what clears the warning once the disk is usable again.
+        let already_saved = {
+            let saved = lock_or_recover(&self.saved_sig);
+            saved.error.is_none() && saved.sig == Some(sig)
+        };
         if already_saved || last_save.elapsed() < HISTORY_SAVE_MIN_INTERVAL {
             return false;
         }

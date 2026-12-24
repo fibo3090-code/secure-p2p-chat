@@ -37,6 +37,19 @@ predate tagged releases.
 
 ### Fixed
 
+- The desktop app now says when your messages are no longer being saved (a full
+  disk, a read-only folder). It used to carry on without a word and lose
+  everything since the last good save at the next restart. The notice stays
+  until saving works again, and the first attempt to close the window is held
+  back so nothing is lost by surprise.
+- A community server that cannot write a change to its database (a role, a
+  channel's access, a deletion, a shared file) refuses and undoes it, instead
+  of confirming something the next restart would reverse.
+- Leaving a community, or remembering one, is no longer reported as done when
+  the list could not be written.
+- The terminal client no longer says "Fingerprint accepted" for a connection
+  that had already ended, or "History cleared" when the saved file is still
+  there.
 - A safety-code warning about a changed key now names the conversation it is
   about. A conversation used to be renamed to whichever saved contact held the
   presented key *before* the key check, so Alice's conversation could warn

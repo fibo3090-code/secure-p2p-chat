@@ -111,6 +111,8 @@ The identity file is the **only** key to the message history (`history_key` is d
 - **Every write is atomic** (`messenger_core::util::write_file_atomic`): the content goes to a uniquely-named temporary file in the same directory, is `fsync`ed, and is then renamed over the destination; on Unix the directory is `fsync`ed too, and the file is created `0600` rather than widened and narrowed. An interrupted write therefore leaves the *old* identity, never a truncated one. The same path is used for the encrypted history.
 - **An unreadable identity is a hard error, never replaced.** If `identity.json` exists but cannot be parsed, the app refuses to start and says so, leaving the file untouched for restoration from a backup. Generating a replacement would look like a graceful fallback while silently making all stored messages undecryptable and changing the fingerprint every contact had verified — presented to the user as a blank, freshly-installed app. Absence of the file is still a normal first run.
 
+A history that can no longer be written (a full disk, a folder made read-only) is reported, not only logged: the desktop app shows a banner until a save succeeds, and holds back the first attempt to close the window, because closing is what would lose the unsaved messages.
+
 Migrating a legacy plaintext history escalates rather than shrugs: the plaintext file is deleted; if it cannot be unlinked it is truncated to zero bytes so the content is gone anyway; and if even that fails the user gets an error naming the file, instead of a log line saying their messages are still readable on disk.
 
 ### Desktop app (Tauri) attack surface

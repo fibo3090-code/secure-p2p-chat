@@ -1,6 +1,12 @@
-// Shown when the history file on disk exists but could not be read.
+// Shown when the history file on disk exists but could not be read, or when it
+// can no longer be written.
 //
-// The backend refuses to save while this is the case (saving would replace the
+// Unwritable (`save_error`): everything said since the last good save is only in
+// memory. There is nothing to click — the app keeps retrying and the banner goes
+// away when a save succeeds — but the user must know before they quit, and a
+// close is held back once (`close_warned`) to tell them.
+//
+// Unreadable (`error`): the backend refuses to save while this is the case (saving would replace the
 // unreadable file — every conversation, contact and trust decision — with the
 // empty state the failed load left behind). This banner is how the user finds
 // out, and the one place they can choose to start over: the old file is moved
@@ -26,6 +32,24 @@ export function HistoryBanner({ issue, onSetAside }) {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (!issue.error) {
+    return (
+      <div className="history-banner" role="alert">
+        <Icon name="alert" size={16} />
+        <div className="history-banner-body">
+          <strong>{t("Your messages are not being saved.")}</strong>{" "}
+          {t("The history file can't be written, so new messages and changes will be lost when the app closes. Free some disk space, or check that the folder is not read-only: the app keeps trying, and this notice goes away once it works.")}
+          {issue.close_warned && (
+            <>{" "}<strong>{t("Close the window again to quit without saving.")}</strong></>
+          )}
+          <div className="history-banner-detail">
+            <code>{issue.path}</code> — {issue.save_error}
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (
