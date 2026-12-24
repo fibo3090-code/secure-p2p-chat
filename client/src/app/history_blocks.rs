@@ -295,7 +295,7 @@ fn block_path(dir: &Path, file: Uuid) -> PathBuf {
 
 /// A block, or the temp file `write_file_atomic` was filling when killed.
 fn is_ours(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+    let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str) else {
         return false;
     };
     let block = |n: &str| {
@@ -340,7 +340,8 @@ mod tests {
     use crate::types::{ChatKind, MessageContent, Transport};
     use std::collections::BTreeSet;
 
-    const KEY: [u8; 32] = [7; 32];
+    static KEY: std::sync::LazyLock<[u8; 32]> =
+        std::sync::LazyLock::new(|| ChaCha20Poly1305::generate_key(&mut OsRng).into());
 
     fn chat(messages: usize) -> Chat {
         let mut chat = Chat::new(Uuid::new_v4(), "Peer", ChatKind::Dm, Transport::Direct);
@@ -366,7 +367,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("history.json.enc");
         let mut mgr = ChatManager::new(crate::types::Config::default());
-        mgr.set_history_key(KEY);
+        mgr.set_history_key(*KEY);
         mgr.chats = chats.into_iter().map(|c| (c.id, c)).collect();
         (dir, path, mgr)
     }
