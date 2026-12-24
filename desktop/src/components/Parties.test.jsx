@@ -247,7 +247,7 @@ describe("Parties — a joined community", () => {
     render(<Parties />);
     const log = await screen.findByRole("log");
     await within(log).findByText("same day");
-    expect(within(log).getByRole("link", { name: /example\.org/ })).toBeTruthy();
+    expect(within(log).getByRole("link", { name: "https://example.org/a" })).toBeTruthy();
     expect(within(log).getAllByRole("separator")).toHaveLength(2);
     expect(within(log).getByText("same day").closest(".msg-bubble").textContent).toMatch(/^You: /);
   });
