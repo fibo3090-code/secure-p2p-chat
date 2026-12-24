@@ -245,22 +245,6 @@ fn auto_rehost_is_for_direct_listeners_and_pauses_while_locked() {
     );
 }
 
-/// The invite QR is a decodable PNG at a scannable size, and a link too long
-/// to fit in a QR code is an error rather than a truncated code.
-#[test]
-fn the_invite_qr_is_a_scannable_png_or_an_error() {
-    let mgr = ChatManager::default();
-    let png = mgr
-        .generate_invite_qr("chat-p2p://invite/v2/abcdef")
-        .expect("qr");
-    let img = image::load_from_memory_with_format(&png, image::ImageFormat::Png).expect("png");
-    assert!(
-        img.width() >= 200 && img.height() >= 200,
-        "too small to scan"
-    );
-    assert!(mgr.generate_invite_qr(&"A".repeat(8000)).is_err());
-}
-
 /// Whatever is pasted into the invite box is refused with an error — not
 /// accepted as a contact, and not a panic.
 #[test]

@@ -2,7 +2,7 @@ use anyhow::{anyhow, Result};
 use rsa::{PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
 use sha2::{Digest, Sha256};
 use std::net::IpAddr;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -30,28 +30,37 @@ const HKDF_INFO: &[u8] = b"p2p-messenger-v2-forward-secrecy";
 const RATE_LIMIT_MAX_CONNECTIONS: usize = 5;
 const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(10);
 
-/// Global rate limiter. The shared [`RateLimiter`] ages entries out and caps how many
-/// addresses it tracks, so a scan across a /64 cannot grow it without bound.
-static RATE_LIMITER: std::sync::LazyLock<Mutex<RateLimiter>> = std::sync::LazyLock::new(|| {
-    Mutex::new(RateLimiter::with_limits(
-        RATE_LIMIT_MAX_CONNECTIONS,
-        RATE_LIMIT_WINDOW,
-    ))
-});
+/// The per-address connection limit for hosting. Whoever hosts owns one and
+/// passes a clone to every [`run_host_session`]: each accepted peer ends that
+/// session's listener, so a limit kept by the session would start again from
+/// zero at every rehost. The [`RateLimiter`] inside ages entries out and caps how
+/// many addresses it tracks, so a scan across a /64 cannot grow it without bound.
+#[derive(Clone)]
+pub struct HostRateLimiter(Arc<Mutex<RateLimiter>>);
 
-/// Check if an IP is rate-limited. Returns true if connection should be rejected.
-fn is_rate_limited(ip: IpAddr) -> bool {
-    let mut limiter = RATE_LIMITER.lock().unwrap_or_else(|e| e.into_inner());
-    let limited = limiter.check(ip);
-    if limited {
-        tracing::warn!(
-            "Rate limiting IP {}: more than {} connections in {:?}",
-            ip,
+impl Default for HostRateLimiter {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(RateLimiter::with_limits(
             RATE_LIMIT_MAX_CONNECTIONS,
-            RATE_LIMIT_WINDOW
-        );
+            RATE_LIMIT_WINDOW,
+        ))))
     }
-    limited
+}
+
+impl HostRateLimiter {
+    /// Count a connection from `ip`; `true` when it must be refused.
+    fn is_limited(&self, ip: IpAddr) -> bool {
+        let limited = self.0.lock().unwrap_or_else(|e| e.into_inner()).check(ip);
+        if limited {
+            tracing::warn!(
+                "Rate limiting IP {}: more than {} connections in {:?}",
+                ip,
+                RATE_LIMIT_MAX_CONNECTIONS,
+                RATE_LIMIT_WINDOW
+            );
+        }
+        limited
+    }
 }
 
 /// Receive packet with handshake timeout to prevent Slowloris attacks
@@ -154,6 +163,7 @@ pub async fn run_host_session(
     confirm_rx: mpsc::UnboundedReceiver<bool>,
     chat_id: uuid::Uuid,
     connection_password: Option<String>,
+    limiter: HostRateLimiter,
 ) -> Result<()> {
     // Report the port we actually bound (the caller may have asked for 0).
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
@@ -179,7 +189,7 @@ pub async fn run_host_session(
                         continue;
                     }
                 };
-                if is_rate_limited(addr.ip()) {
+                if limiter.is_limited(addr.ip()) {
                     tracing::warn!("Rejecting connection from {} due to rate limiting", addr);
                     continue;
                 }
