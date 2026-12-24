@@ -297,6 +297,32 @@ impl ChatManager {
             .find(|c| same_fingerprint(c.fingerprint.as_deref(), fp))
     }
 
+    /// [`Self::contact_for_chat`] for every conversation at once. That lookup
+    /// scans all contacts, so asking it per row made listing conversations cost
+    /// conversations × contacts.
+    pub fn contacts_by_chat(&self) -> HashMap<Uuid, &Contact> {
+        let linked: HashMap<Uuid, &Contact> = self
+            .contact_to_chat
+            .iter()
+            .filter_map(|(id, chat)| Some((*chat, self.contacts.get(id)?)))
+            .collect();
+        let by_key: HashMap<String, &Contact> = self
+            .contacts
+            .values()
+            .filter_map(|c| Some((c.fingerprint.as_deref()?.to_ascii_lowercase(), c)))
+            .collect();
+        self.chats
+            .values()
+            .filter_map(|chat| {
+                let contact = linked.get(&chat.id).copied().or_else(|| {
+                    let key = chat.peer_fingerprint.as_deref()?.to_ascii_lowercase();
+                    by_key.get(&key).copied()
+                })?;
+                Some((chat.id, contact))
+            })
+            .collect()
+    }
+
     /// The name of the (unblocked) contact holding `fingerprint`, if any.
     pub(super) fn contact_name_for_fingerprint(&self, fingerprint: &str) -> Option<String> {
         self.contacts
@@ -314,11 +340,9 @@ impl ChatManager {
     /// a shell marks such a title rather than presenting it like a name the
     /// user chose.
     pub fn title_is_peer_chosen(&self, chat_id: Uuid) -> bool {
-        self.chats.get(&chat_id).is_some_and(|c| {
-            !c.title_is_custom
-                && c.peer_name.as_deref() == Some(c.title.as_str())
-                && self.contact_for_chat(chat_id).is_none()
-        })
+        self.chats
+            .get(&chat_id)
+            .is_some_and(|c| c.title_is_announced() && self.contact_for_chat(chat_id).is_none())
     }
 
     /// Save the person behind a conversation as a contact (or return the

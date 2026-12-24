@@ -86,6 +86,38 @@ impl Chat {
         }
     }
 
+    /// The title is the name the peer announced for itself, not one the user
+    /// gave the conversation.
+    pub fn title_is_announced(&self) -> bool {
+        !self.title_is_custom && self.peer_name.as_deref() == Some(self.title.as_str())
+    }
+
+    /// Everything about this conversation except its messages, so a caller that
+    /// needs a few of them does not copy the whole history. Written out field
+    /// by field: a new field must be considered here to compile.
+    pub fn without_messages(&self) -> Self {
+        Self {
+            id: self.id,
+            title: self.title.clone(),
+            peer_fingerprint: self.peer_fingerprint.clone(),
+            participants: self.participants.clone(),
+            messages: Vec::new(),
+            created_at: self.created_at,
+            send_seq: self.send_seq,
+            recv_seq: self.recv_seq,
+            peer_typing: self.peer_typing,
+            typing_since: self.typing_since,
+            is_host_placeholder: self.is_host_placeholder,
+            kind: self.kind,
+            transport: self.transport,
+            read_count: self.read_count,
+            title_is_custom: self.title_is_custom,
+            dial_address: self.dial_address.clone(),
+            peer_name: self.peer_name.clone(),
+            key_unconfirmed: self.key_unconfirmed,
+        }
+    }
+
     /// Accept `seq` if it climbs strictly above the last accepted one on this
     /// chat (the app-layer half of replay protection), else refuse a replay.
     pub fn accept_seq(&mut self, seq: u64) -> bool {
@@ -345,6 +377,22 @@ pub enum SessionStatus {
     Error(String),
 }
 
+/// A held place in a session's allowance of unwritten file chunks.
+#[derive(Clone, Default)]
+pub struct ChunkSlot(#[allow(dead_code)] Option<std::sync::Arc<tokio::sync::OwnedSemaphorePermit>>);
+
+impl ChunkSlot {
+    pub(crate) fn new(permit: tokio::sync::OwnedSemaphorePermit) -> Self {
+        Self(Some(std::sync::Arc::new(permit)))
+    }
+}
+
+impl std::fmt::Debug for ChunkSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ChunkSlot")
+    }
+}
+
 /// Events sent from a network session to the app.
 #[derive(Debug, Clone)]
 pub enum SessionEvent {
@@ -369,7 +417,17 @@ pub enum SessionEvent {
         chat_id: Uuid,
     },
     Ready,
+    /// Any frame from the peer except a file chunk (see `FileChunk`).
     MessageReceived(crate::core::ProtocolMessage),
+    /// A piece of the file the peer is sending. The session reads only a few
+    /// of these ahead of the app: `slot` is one of them, and dropping the
+    /// event is what lets the next be read. Keep it until the bytes are
+    /// written, or a slow disk fills memory with the rest of the file.
+    FileChunk {
+        chunk: Vec<u8>,
+        seq: u64,
+        slot: ChunkSlot,
+    },
     /// The outgoing transfer's final `FileEnd` (this seq) hit the wire; only
     /// now is it complete.
     FileSendComplete {

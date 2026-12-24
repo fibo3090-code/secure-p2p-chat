@@ -172,6 +172,20 @@ describe("Parties — a joined community", () => {
     expect(await screen.findByText("welcome")).toBeTruthy();
   });
 
+  // Only the newest messages are loaded; the rest is on the server.
+  it("counts the messages still on the server, and asks for them", async () => {
+    const api = installApi({
+      partyList: [{ ...joinedServer, channels: [{ ...joinedServer.channels[0], messages: 1000, earlier: 800 }] }],
+      partySaved: [], partyEarlier: vi.fn(async () => {}),
+      partyHistory: Array.from({ length: 200 }, (_, i) => (
+        { seq: 801 + i, sender_name: "nova", from_me: false, kind: "text", text: `m${801 + i}`, size: null, timestamp: 1000 + i })),
+    });
+    render(<Parties />);
+    await userEvent.click(await screen.findByRole("button", { name: /850 more/ }));
+    expect(screen.getByText("m801")).toBeTruthy();
+    expect(api.partyEarlier).toHaveBeenCalledWith("s1", "ch1", null);
+  });
+
   // UI-03: one draft per thread. A shared draft followed the user from a
   // private DM into a public channel, and Enter posted it to everyone.
   it("keeps a DM's unsent text in the DM, never in a channel", async () => {

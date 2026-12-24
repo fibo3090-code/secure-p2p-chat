@@ -2740,6 +2740,14 @@ fn only_the_newest_history_stays_in_memory_and_older_pages_come_from_disk() {
         page_all(|since| s.history_since(alice, chan, since)),
         (1..=total as u64 + 1).collect::<Vec<_>>()
     );
+    // The page a client opens on ends at the last message.
+    let newest = seqs(s.history_since(alice, chan, NEWEST_PAGE));
+    let last = total as u64 + 1;
+    assert_eq!(newest, (last - 199..=last).collect::<Vec<_>>());
+    assert!(s
+        .history_since(Uuid::new_v4(), chan, NEWEST_PAGE)
+        .is_empty());
+
     // A page entirely inside the resident tail is served from memory.
     let recent = s.history_since(alice, chan, total as u64 - 3);
     assert_eq!(recent.len(), 4);

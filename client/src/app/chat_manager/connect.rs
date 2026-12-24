@@ -133,7 +133,17 @@ impl ChatManager {
         F: FnOnce(SessionChannels) -> Fut,
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
-        let (to_app_tx, to_app_rx) = mpsc::unbounded_channel();
+        let (to_app_tx, from_session) = mpsc::unbounded_channel();
+        let (to_manager, to_app_rx) = mpsc::unbounded_channel();
+        let (answer_tx, answers) = mpsc::unbounded_channel();
+        // Ends by itself when the session's sender or the manager's receiver
+        // goes away.
+        tokio::spawn(spool::forward_session_events(
+            from_session,
+            to_manager,
+            answers,
+        ));
+        self.spool_answers.insert(chat_id, answer_tx);
         let (from_app_tx, from_app_rx) = mpsc::unbounded_channel();
         let (file_tx, file_rx) = mpsc::channel(FILE_LANE_CAPACITY);
         let (confirm_tx, confirm_rx) = mpsc::unbounded_channel();

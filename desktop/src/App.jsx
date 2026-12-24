@@ -93,6 +93,11 @@ function AppShell() {
   const readyRef = useRef(null);
   const creatorOpenRef = useRef(false);
   const openConvRef = useRef(null);
+  // How many messages of the open conversation are asked for. Grows when the
+  // user goes back through it, and returns to the bridge's default on a switch.
+  const limitRef = useRef(undefined);
+  const convsRef = useRef(convs);
+  convsRef.current = convs;
   const visibleRef = useRef(true);
   // The open conversation is only "on screen" while the Chats section is: a
   // conversation left open behind Communities or Settings had its arrivals
@@ -203,6 +208,18 @@ function AppShell() {
     api.setPresence(focused, nav === "chats" ? activeId : null).catch(() => {});
   }, [ready, focused, activeId, nav]);
 
+  // Fetch a conversation and put it on screen, unless the user has moved on.
+  const loadActive = useCallback(async (id, list) => {
+    const limit = limitRef.current;
+    const chat = await api.getConversation(id, limit);
+    // The user may have switched while this was in flight; showing it now would
+    // put A on screen with B as the recipient. The same goes for an answer that
+    // holds fewer messages than have been asked for since.
+    if (activeIdRef.current !== id || limitRef.current !== limit) return;
+    const row = list.find((c) => c.id === id);
+    setActive(chatToContact(chat, row?.connected, row?.ready, row?.awaiting_peer, row?.name_from_peer));
+  }, []);
+
   const refresh = useCallback(async () => {
     if (!ready) return;
     try {
@@ -257,18 +274,12 @@ function AppShell() {
       api.listContacts().then((l) => setSavedContacts(l || [])).catch(() => {});
       setActiveId((cur) => {
         if (cur) {
-          api.getConversation(cur).then((chat) => {
-            // The user may have switched while this was in flight; showing it
-            // now would put A on screen with B as the recipient.
-            if (activeIdRef.current !== cur) return;
-            const row = list.find((c) => c.id === cur);
-            setActive(chatToContact(chat, row?.connected, row?.ready, row?.awaiting_peer, row?.name_from_peer));
-          }).catch(() => {});
+          loadActive(cur, list).catch(() => {});
         }
         return cur;
       });
     } catch { /* ignore */ }
-  }, [ready]);
+  }, [ready, loadActive]);
 
   useEffect(() => {
     if (!ready) return;
@@ -294,6 +305,31 @@ function AppShell() {
     });
     return () => { [u1, u2, u3, u4, u5].forEach((u) => u.then((f) => f())); };
   }, [ready, refresh]);
+
+  // Stable: every row of the conversation list is memoised on it.
+  const openConv = useCallback(async (id) => {
+    setActiveId(id);
+    activeIdRef.current = id;
+    limitRef.current = undefined;
+    // Opening a conversation reads it. Clear the badge locally for an instant
+    // response; `mark_read` persists it so the badge stays cleared next launch.
+    setConvs((cs) => cs.map((c) => (c.id === id ? { ...c, unread: 0 } : c)));
+    api.markRead(id).catch(() => {});
+    setNav("chats");
+    // Drafts are per-conversation: clear on switch so unsent text can't follow
+    // the user into another thread and be sent to the wrong recipient.
+    setDraft("");
+    try { await loadActive(id, convsRef.current); } catch { /* ignore */ }
+  }, [loadActive, setNav]);
+
+  // The user went back past what the bridge sent. Ask for double what is
+  // needed, so a long read back costs few round trips.
+  const loadEarlier = useCallback((needed) => {
+    const id = activeIdRef.current;
+    if (!id) return;
+    limitRef.current = needed * 2;
+    loadActive(id, convsRef.current).catch((e) => toast(friendlyError(e), "error"));
+  }, [loadActive]);
 
   // A message still waiting on this device: send it now (a held one — the
   // peer's key changed after it was written — goes only this way), or delete
@@ -372,25 +408,6 @@ function AppShell() {
 
   creatorOpenRef.current = creatorOpen;
   openConvRef.current = openConv;
-  async function openConv(id) {
-    setActiveId(id);
-    activeIdRef.current = id;
-    // Opening a conversation reads it. Clear the badge locally for an instant
-    // response; `mark_read` persists it so the badge stays cleared next launch.
-    setConvs((cs) => cs.map((c) => (c.id === id ? { ...c, unread: 0 } : c)));
-    api.markRead(id).catch(() => {});
-    setNav("chats");
-    // Drafts are per-conversation: clear on switch so unsent text can't follow
-    // the user into another thread and be sent to the wrong recipient.
-    setDraft("");
-    try {
-      const chat = await api.getConversation(id);
-      // A slower response for an earlier click must not replace a later one.
-      if (activeIdRef.current !== id) return;
-      const row = convs.find((c) => c.id === id);
-      setActive(chatToContact(chat, row?.connected, row?.ready, row?.awaiting_peer, row?.name_from_peer));
-    } catch { /* ignore */ }
-  }
 
   async function send() {
     const text = draft.trim();
@@ -583,7 +600,7 @@ function AppShell() {
                 return row ? { ...active, isContact: row.isContact, blocked: row.blocked } : active;
               })()} draft={draft} setDraft={setDraft} onSend={send}
                 onSendQueued={sendQueued} onDiscardQueued={discardQueued}
-                onSendFile={sendFile}
+                onSendFile={sendFile} onLoadEarlier={loadEarlier}
                 reconnectContact={contactFor(active)}
                 onReconnect={reconnect}
                 // A user with no conversations at all gets the get-started
