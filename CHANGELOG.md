@@ -14,6 +14,28 @@ predate tagged releases.
 > **Hosts that use a connection password: update them first.** The password proof
 > changed (protocol v6), and an updated client refuses to answer a host on 1.18 or
 > older that asks for one. Connections without a password are unaffected.
+>
+> **Going back to an older version:** once a conversation has more than about
+> 60 messages, your history is stored in a new format that 1.18 and older
+> refuse to open. They say so and change nothing.
+
+### Performance
+
+- **Typing no longer slows down with many conversations.** The list is not
+  redrawn at each key press, and dates are formatted with shared formatters.
+- **Long conversations open quickly.** The app loads the last 300 messages and
+  fetches earlier ones when you ask for them, instead of sending the whole
+  conversation to the screen at every update.
+- Image previews appear one by one as they load, newest first, reduced to the
+  size shown, within a fixed memory budget.
+- **Receiving a large file no longer fills the memory.** Data goes straight to
+  disk, and a receiver that cannot keep up now slows the sender down.
+- **Communities open on their latest messages.** They used to load every channel
+  from its first message at each launch. **Show earlier messages** fetches the
+  rest. Works with older community servers, without the speed-up.
+- **Saving writes only what changed** instead of the whole history. Messages of
+  longer conversations move to encrypted files in `history.json.enc.d`, beside
+  `history.json.enc`; keep the two together if you copy your data by hand.
 
 ### Added
 

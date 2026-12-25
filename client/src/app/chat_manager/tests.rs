@@ -3924,6 +3924,7 @@ fn a_verified_conversation_can_be_saved_and_blocked() {
     assert_eq!(mgr.contacts[&id].name, "Sam");
     assert_eq!(mgr.contacts[&id].trust_state, TrustState::Verified);
     assert_eq!(mgr.contact_for_chat(chat).map(|c| c.id), Some(id));
+    assert_eq!(mgr.contacts_by_chat().get(&chat).map(|c| c.id), Some(id));
     assert_eq!(mgr.save_chat_as_contact(chat).unwrap(), id, "saved twice");
 
     mgr.block_chat_peer(chat).unwrap();
@@ -3985,6 +3986,7 @@ fn a_signed_invite_for_a_verified_conversation_names_it_and_is_verified() {
         .import_contact_from_link(contact.clone(), true)
         .unwrap();
     assert!(mgr2.contact_for_chat(chat2).is_none());
+    assert!(!mgr2.contacts_by_chat().contains_key(&chat2));
     mgr2.get_chat_mut(chat2).unwrap().peer_fingerprint = Some(PEER_KEY.into());
     assert_eq!(
         mgr2.import_contact_from_link(contact.clone(), true)
@@ -4407,6 +4409,34 @@ fn a_chat_from_older_history_loads_without_key_unconfirmed() {
     value.as_object_mut().unwrap().remove("key_unconfirmed");
     let chat: Chat = serde_json::from_value(value).unwrap();
     assert!(!chat.key_unconfirmed);
+}
+
+/// The list-wide lookup answers exactly what the per-conversation one does:
+/// through the link, through the key (whatever its case), and not at all.
+#[test]
+fn contacts_by_chat_agrees_with_the_single_lookup() {
+    let mut mgr = ChatManager::new(Config::default());
+    let key = "ab".repeat(32);
+    let [by_key, linked, nobody] = ["by key", "linked", "nobody"].map(|title| {
+        let chat = Chat::new(Uuid::new_v4(), title, ChatKind::Dm, Transport::Direct);
+        let id = chat.id;
+        mgr.chats.insert(id, chat);
+        id
+    });
+    mgr.chats.get_mut(&by_key).unwrap().peer_fingerprint = Some(key.to_uppercase());
+    let a = mgr.add_contact("A".into(), None, Some(key), None);
+    let b = mgr.add_contact("B".into(), None, None, None);
+    mgr.contact_to_chat.insert(b, linked);
+    let all = mgr.contacts_by_chat();
+    for chat in [by_key, linked, nobody] {
+        assert_eq!(
+            all.get(&chat).map(|c| c.id),
+            mgr.contact_for_chat(chat).map(|c| c.id)
+        );
+    }
+    assert_eq!(all.get(&by_key).map(|c| c.id), Some(a));
+    assert_eq!(all.get(&linked).map(|c| c.id), Some(b));
+    assert_eq!(all.len(), 2);
 }
 
 /// A conversation whose key only the auto-trust setting accepted.
