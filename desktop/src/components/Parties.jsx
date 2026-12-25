@@ -1,7 +1,7 @@
 // Communities (Party servers) — administered, multi-channel, persistent rooms
 // served by the `messenger-server` crate, driven live through the Tauri bridge
 // (party_* commands) and refreshed on the `party-updated` event.
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
 import { cx, Avatar, Button, ConfirmDialog, FormError, Input, PasswordInput, Page } from "./ui.jsx";
 import { DaySeparator, LinkifiedText } from "./Messages.jsx";
@@ -287,7 +287,14 @@ function sameDay(a, b) {
   return a != null && new Date(a).toDateString() === new Date(b).toDateString();
 }
 
-function MessageRow({ m, onDownload, downloading }) {
+// Every `party-updated` brings new objects for the same messages; compare what
+// they say, or each arrival re-rendered the whole thread.
+function messageRowsEqual(a, b) {
+  return a.onDownload === b.onDownload && a.downloading === b.downloading &&
+    Object.keys(b.m).every((k) => a.m[k] === b.m[k]);
+}
+
+const MessageRow = memo(function MessageRow({ m, onDownload, downloading }) {
   const { t } = useT();
   const mine = m.from_me;
   const isFile = m.kind === "file";
@@ -318,7 +325,7 @@ function MessageRow({ m, onDownload, downloading }) {
       </div>
     </div>
   );
-}
+}, messageRowsEqual);
 
 export function Parties() {
   const { t } = useT();
@@ -348,6 +355,8 @@ export function Parties() {
   const [permsFor, setPermsFor] = useState(null);    // file whose grants are being edited
   const [shareFor, setShareFor] = useState(null);    // file being re-shared elsewhere
   const scrollRef = useRef(null);
+  const downloadRef = useRef(null);
+  const onDownload = useCallback((m) => downloadRef.current(m), []);
   useEffect(() => setShown(150), [sid, cid, dm]);
   // Leaving a community must not strand you on its Drive. Only leaving one: the
   // first selection lands just after the header is drawn, and resetting there
@@ -433,11 +442,15 @@ export function Parties() {
     }
   }, [server, cid, dm]);
 
+  const lastMsg = msgs[msgs.length - 1];
+  const lastKey = lastMsg ? `${lastMsg.seq}|${lastMsg.timestamp}` : "";
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     // `view` matters: the chat pane unmounts for the Drive and log, so coming
     // back mounts a fresh node at scrollTop 0 and the thread looks scrolled up.
-  }, [msgs.length, cid, dm, view]);
+    // The last message, not the count: loading earlier ones must leave the
+    // reader where they are.
+  }, [lastKey, cid, dm, view]);
 
   // Joining replaces the form with the community: move to its title, which says
   // where the user now is (see the same move in `JoinForm`).
@@ -461,6 +474,10 @@ export function Parties() {
   const channel = !dm ? server?.channels.find((c) => c.id === cid) : null;
   const peerName = peer?.username || t("member");
   const threadName = dm ? peerName : `#${channel?.name || ""}`;
+  // Messages above the ones on screen: loaded but not drawn, or still on the
+  // server.
+  const earlier = (dm ? peer?.dm_earlier : channel?.earlier) || 0;
+  const hidden = Math.max(0, msgs.length - shown) + earlier;
   const connected = server?.status === "joined";
   const isAdmin = server?.my_role === "admin" || server?.my_role === "owner";
   // A guest is read-only everywhere; a channel's kind can also refuse an
@@ -522,6 +539,18 @@ export function Parties() {
         delete next[m.hash];
         return next;
       });
+    }
+  }
+
+  // Stable, for `MessageRow`'s memo.
+  downloadRef.current = downloadFile;
+
+  // Widen the window; past what is loaded, ask the server for more.
+  function showEarlier() {
+    const next = shown + 150;
+    setShown(next);
+    if (next > msgs.length && earlier > 0) {
+      api.partyEarlier(sid, dm ? null : cid, dm).catch((e) => toast(friendlyError(e), "error"));
     }
   }
 
@@ -850,15 +879,15 @@ export function Parties() {
               aria-label={t("Messages with {name}", { name: threadName })}>
               <div className="chat-thread">
                 {msgs.length === 0 && <div className="conv-empty">{t("No messages yet.")}</div>}
-                {msgs.length > shown && (
-                  <button className="thread-more" onClick={() => setShown((s) => s + 150)}>
-                    {t("Show earlier messages ({n} more)", { n: msgs.length - shown })}
+                {hidden > 0 && (
+                  <button className="thread-more" onClick={showEarlier}>
+                    {t("Show earlier messages ({n} more)", { n: hidden })}
                   </button>
                 )}
-                {msgs.slice(-shown).map((m, i, all) => (
-                  <Fragment key={i}>
-                    {!sameDay(all[i - 1]?.timestamp, m.timestamp) && <DaySeparator day={fmtDay(m.timestamp)} />}
-                    <MessageRow m={m} onDownload={downloadFile}
+                {msgs.slice(-shown).map((m, i, page) => (
+                  <Fragment key={m.seq || `pending-${page.length - i}`}>
+                    {!sameDay(page[i - 1]?.timestamp, m.timestamp) && <DaySeparator day={fmtDay(m.timestamp)} />}
+                    <MessageRow m={m} onDownload={onDownload}
                       downloading={!!(m.hash && downloading[m.hash])} />
                   </Fragment>
                 ))}

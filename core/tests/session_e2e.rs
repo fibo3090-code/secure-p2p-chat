@@ -224,8 +224,15 @@ async fn full_pipeline_handshake_messages_typing_file_and_disconnect() {
         chunk: payload.clone(),
         seq: 5,
     });
-    match next_message(&mut client.events, "client").await {
-        ProtocolMessage::FileChunk { chunk, .. } => assert_eq!(chunk, payload),
+    let ev = wait_until(&mut client.events, "client", |ev| {
+        matches!(
+            ev,
+            SessionEvent::FileChunk { .. } | SessionEvent::MessageReceived(_)
+        )
+    })
+    .await;
+    match ev {
+        SessionEvent::FileChunk { chunk, .. } => assert_eq!(chunk, payload),
         other => panic!("expected FileChunk, got {other:?}"),
     }
     host.send(ProtocolMessage::FileEnd { seq: 6 });
@@ -637,4 +644,48 @@ async fn a_peer_that_leaves_says_bye_inside_the_session() {
         .await
         .expect("the leaving side ends cleanly");
     host.handle.abort();
+}
+
+/// A receiver that has not written what it was given is not given more: the
+/// session stops reading at `INBOUND_CHUNKS_IN_FLIGHT` chunks (which stops the
+/// sender), and goes on writing meanwhile. Without the bound, a slow disk put
+/// the whole file in memory.
+#[tokio::test]
+async fn unwritten_file_chunks_hold_back_the_reader_but_not_the_writer() {
+    use messenger_core::network::INBOUND_CHUNKS_IN_FLIGHT;
+    let (mut host, mut client) = connect_pair().await;
+    reach_ready(&mut host, &mut client).await;
+    let extra = 5;
+    for i in 0..INBOUND_CHUNKS_IN_FLIGHT + extra {
+        host.send(ProtocolMessage::FileChunk {
+            chunk: vec![i as u8; 64],
+            seq: 0,
+        });
+    }
+
+    let is_chunk = |ev: &SessionEvent| matches!(ev, SessionEvent::FileChunk { .. });
+    let mut held = Vec::new();
+    while held.len() < INBOUND_CHUNKS_IN_FLIGHT {
+        held.push(wait_until(&mut client.events, "client", is_chunk).await);
+    }
+    // Each answer is a full turn of the client's loop, in which it would have
+    // read a waiting chunk if it still were reading.
+    for i in 0..5 {
+        client.send(text(&format!("still here {i}"), 1, 1));
+        assert_eq!(
+            next_text(&mut host.events, "host").await,
+            format!("still here {i}")
+        );
+    }
+    while let Ok(ev) = client.events.try_recv() {
+        assert!(!is_chunk(&ev), "read past the bound");
+    }
+
+    held.clear();
+    for i in INBOUND_CHUNKS_IN_FLIGHT..INBOUND_CHUNKS_IN_FLIGHT + extra {
+        match wait_until(&mut client.events, "client", is_chunk).await {
+            SessionEvent::FileChunk { chunk, .. } => assert_eq!(chunk, vec![i as u8; 64]),
+            _ => unreachable!(),
+        }
+    }
 }

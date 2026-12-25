@@ -300,7 +300,10 @@ input[type="password"]::-ms-reveal,input[type="password"]::-ms-clear{display:non
 .conv-search input::placeholder{color:var(--faint)}
 .conv-scroll{flex:1;overflow-y:auto;padding:2px 8px 8px}
 .conv-row{display:flex;gap:12px;align-items:center;width:100%;text-align:left;padding:9px 10px;
-  border-radius:12px;transition:background .1s}
+  border-radius:12px;transition:background .1s;
+  /* Rows off screen are neither laid out nor painted; the list has no other
+     virtualisation, so every row stays reachable by keyboard and reader. */
+  content-visibility:auto;contain-intrinsic-size:auto 62px}
 .conv-row+.conv-row{margin-top:2px}
 .conv-row:hover{background:var(--s2)}
 .conv-row.is-active{background:color-mix(in oklab,var(--accent) 16%,var(--s1))}

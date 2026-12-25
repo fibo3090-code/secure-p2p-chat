@@ -68,8 +68,10 @@ pub(crate) async fn list_conversations(
     ensure_ready(&state)?;
     let mgr = state.manager.lock().await;
     let mut out = Vec::new();
+    let contacts = mgr.contacts_by_chat();
     for id in mgr.chat_ids() {
         if let Some(chat) = mgr.get_chat(id) {
+            let contact = contacts.get(&id);
             let last = chat.messages.last().map(|m| match &m.content {
                 // A preview line, not a 24 MiB message (PERF-02).
                 MessageContent::Text { text } => preview_of(text),
@@ -92,11 +94,10 @@ pub(crate) async fn list_conversations(
                 unread: chat.unread_count(),
                 dial_address: chat.dial_address.clone(),
                 last_at: chat.messages.last().map(|m| m.timestamp.to_rfc3339()),
-                contact: mgr.contact_for_chat(id).is_some(),
-                blocked: mgr
-                    .contact_for_chat(id)
+                contact: contact.is_some(),
+                blocked: contact
                     .is_some_and(|c| c.trust_state == messenger_core::types::TrustState::Blocked),
-                name_from_peer: mgr.title_is_peer_chosen(id),
+                name_from_peer: contact.is_none() && chat.title_is_announced(),
             });
         }
     }
@@ -237,11 +238,19 @@ pub(crate) fn display_text(text: &str) -> std::borrow::Cow<'_, str> {
     ))
 }
 
-/// The conversation (with messages) as JSON for the chat pane; only oversized
-/// texts are cut (see [`MAX_DISPLAY_TEXT_BYTES`]).
+/// Messages `get_conversation` sends when the page does not say how many: twice
+/// what the chat pane renders at first. The pane asks again on every change, so
+/// sending the whole history made each message cost more than the last (634 ms
+/// at 100,000 messages).
+pub(crate) const CONVERSATION_PAGE: usize = 300;
+
+/// The conversation and its newest `limit` messages as JSON for the chat pane,
+/// with `total` holding how many it has. Oversized texts are cut (see
+/// [`MAX_DISPLAY_TEXT_BYTES`]).
 #[tauri::command]
 pub(crate) async fn get_conversation(
     id: String,
+    limit: Option<usize>,
     state: tauri::State<'_, Bridge>,
 ) -> Result<serde_json::Value, String> {
     ensure_ready(&state)?;
@@ -255,23 +264,21 @@ pub(crate) async fn get_conversation(
     let chat = mgr
         .get_chat(mgr.resolve_display_chat_id(uuid))
         .ok_or_else(|| "No such conversation".to_string())?;
-    let mut value = serde_json::to_value(chat).map_err(|e| e.to_string())?;
-    if let Some(messages) = value.get_mut("messages").and_then(|m| m.as_array_mut()) {
-        for m in messages {
-            // `MessageContent` is internally tagged: {"type":"text","text":…}.
-            if m.pointer("/content/type").and_then(|t| t.as_str()) != Some("text") {
-                continue;
-            }
-            let Some(text) = m.pointer_mut("/content/text") else {
-                continue;
-            };
-            if let Some(s) = text.as_str() {
-                if s.len() > MAX_DISPLAY_TEXT_BYTES {
-                    *text = serde_json::Value::String(display_text(s).into_owned());
-                }
+    let total = chat.messages.len();
+    let first = total.saturating_sub(limit.unwrap_or(CONVERSATION_PAGE));
+    let mut page = chat.without_messages();
+    page.messages = chat.messages[first..].to_vec();
+    // The copy is what gets cut and serialised, with the manager free again.
+    drop(mgr);
+    for m in &mut page.messages {
+        if let MessageContent::Text { text } = &mut m.content {
+            if text.len() > MAX_DISPLAY_TEXT_BYTES {
+                *text = display_text(text).into_owned();
             }
         }
     }
+    let mut value = serde_json::to_value(&page).map_err(|e| e.to_string())?;
+    value["total"] = total.into();
     Ok(value)
 }
 

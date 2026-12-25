@@ -162,7 +162,9 @@ const realApi = {
   // Refuse a caller at the safety-code prompt and block their key.
   rejectAndBlock: (id) => invoke("reject_and_block", { id }),
   listConversations: () => invoke("list_conversations"),
-  getConversation: (id) => invoke("get_conversation", { id }),
+  // The newest `limit` messages (the bridge's own default when omitted), with
+  // `total` saying how many there are.
+  getConversation: (id, limit) => invoke("get_conversation", { id, limit: limit ?? null }),
   markRead: (id) => invoke("mark_read", { id }),
   // Window focus + open conversation, so the backend can tell a background
   // message from one the user is reading. Single-word params by convention.
@@ -224,6 +226,9 @@ const realApi = {
     invoke("party_join", { address, username, password, fingerprint }),
   partyList: () => invoke("party_list"),
   partyHistory: (server, channel) => invoke("party_history", { server, channel }),
+  // Load the messages before the oldest one here, for a channel or (peer) a DM.
+  partyEarlier: (server, channel, peer) =>
+    invoke("party_earlier", { server, channel: channel ?? null, peer: peer ?? null }),
   partyPost: (server, channel, text) => invoke("party_post", { server, channel, text }),
   partyCreateChannel: (server, name) => invoke("party_create_channel", { server, name }),
   partySendDm: (server, to, text) => invoke("party_send_dm", { server, to, text }),
@@ -414,7 +419,9 @@ function makeMock() {
     disconnect: async (id) => { const was = !!connected[id]; connected[id] = false; return was; },
     rejectAndBlock: ok,
     listConversations: async () => summaries(),
-    getConversation: async (id) => chats[id],
+    getConversation: async (id, limit = 300) => chats[id] && {
+      ...chats[id], total: chats[id].messages.length, messages: chats[id].messages.slice(-limit),
+    },
     markRead: async (id) => { if (chats[id]) readMarks[id] = chats[id].messages.length; },
     setPresence: async () => {},
     // Mirrors `send_or_queue`: live → sent; offline with a verified peer →
@@ -515,6 +522,7 @@ function makeMock() {
     },
     partyList: async () => partyState.servers,
     partyHistory: async (server, channel) => partyState.msgs[`${server}|${channel}`] || [],
+    partyEarlier: async () => {},
     partyPost: async (server, channel, text) => {
       (partyState.msgs[`${server}|${channel}`] ||= []).push({ sender_name: "you", from_me: true, kind: "text", text, size: null, timestamp: Date.now() });
     },
@@ -620,24 +628,32 @@ export function fmtTime(ts) {
   const d = parseStamp(ts);
   if (!d) return "";
   try {
-    return timeFormat().format(d);
+    return dateFormat("time").format(d);
   } catch { return ""; }
 }
 
-// One formatter, built on first use. `toLocaleTimeString` with an options
-// object constructs a new `Intl.DateTimeFormat` on every call, which is the
-// slow path in WebKitGTK and WKWebView — and it ran once per message per
-// refresh (PERF-01).
+// One formatter per shape, built on first use. `toLocaleTimeString` and
+// `toLocaleDateString` with an options object construct a new
+// `Intl.DateTimeFormat` on every call, which is the slow path in every engine.
+// It ran once per message per refresh (PERF-01), and once per conversation per
+// keystroke: at 1,000 conversations that was most of the cost of typing.
 // Rebuilt only when the interface language changes.
-let cachedTimeFormat = null;
-let cachedTimeLocale = "";
-function timeFormat() {
+let cachedFormats = {};
+let cachedFormatLocale = "";
+const DATE_FORMATS = {
+  time: { hour: "numeric", minute: "2-digit" },
+  weekday: { weekday: "short" },
+  shortDate: { month: "short", day: "numeric" },
+  day: { weekday: "long", month: "long", day: "numeric" },
+};
+function dateFormat(kind) {
   const loc = locale();
-  if (!cachedTimeFormat || cachedTimeLocale !== loc) {
-    cachedTimeFormat = new Intl.DateTimeFormat(loc, { hour: "numeric", minute: "2-digit" });
-    cachedTimeLocale = loc;
+  if (cachedFormatLocale !== loc) {
+    cachedFormats = {};
+    cachedFormatLocale = loc;
   }
-  return cachedTimeFormat;
+  cachedFormats[kind] ??= new Intl.DateTimeFormat(loc, DATE_FORMATS[kind]);
+  return cachedFormats[kind];
 }
 
 // Compact "last activity" stamp for the conversation list: time-of-day for
@@ -649,8 +665,8 @@ export function fmtWhen(ts) {
     const now = new Date();
     if (d.toDateString() === now.toDateString()) return fmtTime(d);
     const days = (now - d) / 86400000;
-    if (days < 7) return d.toLocaleDateString(locale(), { weekday: "short" });
-    return d.toLocaleDateString(locale(), { month: "short", day: "numeric" });
+    if (days < 7) return dateFormat("weekday").format(d);
+    return dateFormat("shortDate").format(d);
   } catch { return ""; }
 }
 
@@ -662,7 +678,7 @@ export function fmtDay(ts) {
   const yesterday = new Date(today.getTime() - 86400000);
   if (d.toDateString() === today.toDateString()) return t("Today");
   if (d.toDateString() === yesterday.toDateString()) return t("Yesterday");
-  return d.toLocaleDateString(locale(), { weekday: "long", month: "long", day: "numeric" });
+  return dateFormat("day").format(d);
 }
 
 function msgText(c) {
@@ -739,6 +755,7 @@ export function chatToContact(chat, connected, ready, awaitingPeer, nameFromPeer
     transport,
     relay: transport === "relay" || transport === "server",
     members: 0, typing: false,
+    total: chat.total ?? (chat.messages || []).length,
     messages: (chat.messages || []).map((m) => {
       const c = m.content || {};
       if (c.type === "file") {

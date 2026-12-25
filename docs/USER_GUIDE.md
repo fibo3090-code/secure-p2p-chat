@@ -609,7 +609,9 @@ The app also supports panic/crash logging to help support and debugging.
 ### History does not load
 
 - verify you used the correct password
-- confirm the encrypted history file still exists
+- confirm the encrypted history file still exists. It is `history.json.enc`
+  **and** the folder `history.json.enc.d` beside it, which holds the messages of
+  longer conversations: back up, move or restore the two together
 - inspect diagnostics and crash logs if the app terminated unexpectedly
 
 ### TUI looks wrong

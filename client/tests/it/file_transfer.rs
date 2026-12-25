@@ -287,3 +287,45 @@ async fn a_second_offer_while_the_first_awaits_acceptance_leaves_both_intact() {
         );
     }
 }
+
+/// Chunks are written by the session's own task, not by the manager's poll:
+/// while nothing polls the receiver, the file still reaches the disk whole.
+/// They used to wait in an unlimited queue, so a stalled receiver held the
+/// rest of the file in memory (2 GB after 4 s).
+#[tokio::test]
+async fn a_file_reaches_the_disk_while_nobody_polls_the_receiver() {
+    let mut p = connected_pair(true, true).await;
+    let src = tempfile::tempdir().expect("src dir");
+    // Well past what a session keeps in flight (32 chunks of 64 KiB).
+    let (path, bytes) = write_test_file(src.path(), "big.bin", 12 * 1024 * 1024);
+    p.host.send_file(p.host_chat, path).await.expect("send");
+    pump_pair(&mut p.host, &mut p.client, "offer seen", |_, c| {
+        !c.active_transfers_snapshot().is_empty()
+    })
+    .await;
+
+    let downloads = p.client.config.download_dir.clone();
+    let on_disk = || {
+        dir_entries(&downloads)
+            .0
+            .first()
+            .and_then(|name| std::fs::metadata(downloads.join(name)).ok())
+            .map_or(0, |m| m.len())
+    };
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while on_disk() < bytes.len() as u64 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "only {} bytes written without a poll",
+            on_disk()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    pump_pair(&mut p.host, &mut p.client, "file saved", |_, c| {
+        !received_files(c, p.client_chat).is_empty()
+    })
+    .await;
+    let (_, saved) = received_files(&p.client, p.client_chat).remove(0);
+    assert_eq!(std::fs::read(saved).expect("read"), bytes);
+}

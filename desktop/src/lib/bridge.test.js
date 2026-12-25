@@ -324,6 +324,25 @@ describe("fmtWhen", () => {
   });
 });
 
+// Building an Intl formatter costs far more than using one, and the list calls
+// this once per conversation on every render: with 1,000 conversations that was
+// most of a 55 ms keystroke.
+describe("date formatters", () => {
+  it("are built once per shape, not once per call", () => {
+    const now = Date.now();
+    const stamps = [0, 3, 200].map((days) => new Date(now - days * 86400000).toISOString());
+    const all = () => stamps.forEach((s) => { fmtWhen(s); fmtTime(s); fmtDay(s); });
+    all();
+    const built = vi.spyOn(Intl, "DateTimeFormat");
+    const localised = vi.spyOn(Date.prototype, "toLocaleDateString");
+    for (let i = 0; i < 50; i++) all();
+    const calls = [built.mock.calls.length, localised.mock.calls.length];
+    built.mockRestore();
+    localised.mockRestore();
+    expect(calls).toEqual([0, 0]);
+  });
+});
+
 describe("fmtDay", () => {
   it("names today and yesterday rather than printing a date", () => {
     expect(fmtDay(Date.now())).toBe("Today");

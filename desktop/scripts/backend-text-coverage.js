@@ -40,6 +40,7 @@ const INTERNAL = [
   /^unknown (role|channel kind): /,
   /^no destination given$/,
   /^server asked for verification$/,
+  /^name a channel or a member$/, // the app always names one
   /^no window is configured$/, // start-up only: there is no window to show it in
 ];
 

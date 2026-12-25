@@ -8,8 +8,11 @@
 //!
 //! Durable history is requested once per thread when the *channel list*
 //! arrives, not on `Joined` (the pipelined `Join` → `ListChannels` →
-//! `ListMembers` answers `Joined` first, while the list is still empty). Pages
-//! the server cut short are continued (see [`history_page_may_continue`]).
+//! `ListMembers` answers `Joined` first, while the list is still empty). Only
+//! the newest page: loading a busy channel from its first message took a poll
+//! per 200 messages and showed the oldest first. Earlier ones come when the
+//! reader asks ([`PartyManager::fetch_earlier`]). A server that does not know
+//! [`NEWEST_PAGE`] is paged from the start, as before.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -17,8 +20,9 @@ use anyhow::{anyhow, bail, Result};
 use messenger_core::party::{
     blob_hash, dm_thread_id, history_page_may_continue, AuditEntry, ChannelInfo, ChannelKind,
     Envelope, FileEntry, FileMeta, FilePermissions, MemberInfo, MessagePayload, PartyRequest,
-    PartyResponse, QuotaInfo, Role, TrustTier, UploadTarget, MAX_INLINE_FILE_BYTES,
-    MAX_PARTY_FILE_BYTES, PARTY_CHUNK_BYTES, UNKNOWN_FILE_ERROR,
+    PartyResponse, QuotaInfo, Role, TrustTier, UploadTarget, MAX_HISTORY_BATCH,
+    MAX_INLINE_FILE_BYTES, MAX_PARTY_FILE_BYTES, NEWEST_PAGE, PARTY_CHUNK_BYTES,
+    UNKNOWN_FILE_ERROR,
 };
 use messenger_core::util::{current_timestamp_millis, parse_host_port};
 use rsa::PrivateKey as RsaPrivateKey;
@@ -135,6 +139,11 @@ pub struct PartyServerConn {
     pub audit: Vec<AuditEntry>,
     /// Threads whose history was already requested on this connection.
     history_requested: HashSet<Uuid>,
+    /// History requests not answered yet, oldest first. `History` does not say
+    /// what it answers; the server answers in order.
+    history_asks: VecDeque<HistoryAsk>,
+    /// Threads known to hold nothing older than what is loaded.
+    history_exhausted: HashSet<Uuid>,
     /// Requests answered by `MessagePosted`/`ActionFailed`/`UploadReady`, in
     /// send order — shares included, or their reply would hit the next send.
     /// The on-screen row is found by value (an unconfirmed seq-0 envelope equal
@@ -172,6 +181,27 @@ pub struct PartyServerConn {
     was_joined: bool,
     /// Automatic reconnection after a drop (see [`PartyManager::due_reconnects`]).
     reconnect: ReconnectState,
+}
+
+/// A `History` request waiting for its page.
+#[derive(Debug)]
+struct HistoryAsk {
+    thread: Uuid,
+    dm_peer: Option<Uuid>,
+    want: HistoryWant,
+}
+
+#[derive(Debug)]
+enum HistoryWant {
+    /// The newest page: what a thread opens on.
+    Newest,
+    /// Everything after a message, page by page, from a server that does not
+    /// know [`NEWEST_PAGE`].
+    Onward,
+    /// The page that ends just before message `before`. `got` holds its start
+    /// while the rest is fetched (a page can be cut for size), so the thread
+    /// never shows a gap.
+    Before { before: u64, got: Vec<Envelope> },
 }
 
 /// Backoff bookkeeping for one dropped connection.
@@ -261,6 +291,8 @@ impl PartyServerConn {
             quota: None,
             audit: Vec::new(),
             history_requested: HashSet::new(),
+            history_asks: VecDeque::new(),
+            history_exhausted: HashSet::new(),
             awaiting: VecDeque::new(),
             outgoing_tx,
             incoming_rx,
@@ -462,11 +494,188 @@ impl PartyServerConn {
         let _ = self.send(PartyRequest::FinishUpload { upload });
     }
 
-    /// Ask for a thread's durable history once per connection.
+    /// Ask for the end of a thread's durable history once per connection.
     fn request_history_once(&mut self, thread: Uuid, dm_peer: Option<Uuid>) {
         if self.history_requested.insert(thread) {
-            let _ = self.send(history_request(thread, dm_peer, 0));
+            self.ask_history(thread, dm_peer, NEWEST_PAGE, HistoryWant::Newest);
         }
+    }
+
+    fn ask_history(
+        &mut self,
+        thread: Uuid,
+        dm_peer: Option<Uuid>,
+        since_seq: u64,
+        want: HistoryWant,
+    ) {
+        if self
+            .send(history_request(thread, dm_peer, since_seq))
+            .is_ok()
+        {
+            self.history_asks.push_back(HistoryAsk {
+                thread,
+                dm_peer,
+                want,
+            });
+        }
+    }
+
+    /// Ask for the page before the oldest message loaded, unless there is none
+    /// or it is already on its way.
+    fn request_earlier(&mut self, thread: Uuid, dm_peer: Option<Uuid>) {
+        let waiting = self
+            .history_asks
+            .iter()
+            .any(|a| a.thread == thread && matches!(a.want, HistoryWant::Before { .. }));
+        if waiting || self.earlier_messages(thread) == 0 {
+            return;
+        }
+        let Some(before) = self.oldest_loaded(thread) else {
+            return;
+        };
+        let since = before.saturating_sub(1 + MAX_HISTORY_BATCH as u64);
+        let got = Vec::new();
+        self.ask_history(thread, dm_peer, since, HistoryWant::Before { before, got });
+    }
+
+    fn oldest_loaded(&self, thread: Uuid) -> Option<u64> {
+        let messages = self.messages.get(&thread)?;
+        messages.iter().map(|e| e.seq).filter(|&s| s != 0).min()
+    }
+
+    /// How many messages of a thread are on the server but not loaded here.
+    pub fn earlier_messages(&self, thread: Uuid) -> usize {
+        if self.history_exhausted.contains(&thread) {
+            return 0;
+        }
+        self.oldest_loaded(thread).map_or(0, |oldest| {
+            usize::try_from(oldest - 1).unwrap_or(usize::MAX)
+        })
+    }
+
+    /// How many messages a thread has, loaded or not (its highest sequence
+    /// number), plus our own still on their way. Read marks count against it.
+    pub fn thread_total(&self, thread: Uuid) -> usize {
+        let Some(messages) = self.messages.get(&thread) else {
+            return 0;
+        };
+        let pending = messages.iter().filter(|e| e.seq == 0).count();
+        let newest = messages.iter().map(|e| e.seq).max().unwrap_or(0);
+        usize::try_from(newest)
+            .unwrap_or(usize::MAX)
+            .saturating_add(pending)
+    }
+
+    /// Add a page to a thread by seq, keeping unconfirmed sends at the end.
+    /// Seq 0 is ours alone (see `Message`), so an envelope carrying it is
+    /// dropped. One known-seq set per page keeps it linear (PERF-05), and the
+    /// sort runs only when something was added.
+    fn merge_history(&mut self, thread: Uuid, page: Vec<Envelope>) {
+        let existing = self.messages.entry(thread).or_default();
+        let mut known: HashSet<u64> = existing.iter().map(|e| e.seq).filter(|&s| s != 0).collect();
+        let before = existing.len();
+        existing.extend(
+            page.into_iter()
+                .filter(|e| e.seq != 0 && known.insert(e.seq)),
+        );
+        if existing.len() != before {
+            existing.sort_by_key(|e| if e.seq == 0 { u64::MAX } else { e.seq });
+        }
+    }
+
+    /// Match a `History` page to the request it answers. Requests are answered
+    /// in order, so one passed over will never be.
+    fn take_history_ask(&mut self, page_thread: Option<Uuid>) -> Option<HistoryAsk> {
+        let index = match page_thread {
+            None => 0,
+            Some(thread) => self.history_asks.iter().position(|a| a.thread == thread)?,
+        };
+        self.history_asks.drain(..index);
+        self.history_asks.pop_front()
+    }
+
+    fn apply_history(&mut self, page: Vec<Envelope>) {
+        let page_thread = page.first().map(|e| e.channel);
+        let page: Vec<Envelope> = page
+            .into_iter()
+            .filter(|e| Some(e.channel) == page_thread)
+            .collect();
+        let page_end = page.iter().map(|e| e.seq).max().filter(|&s| s != 0);
+        // A page is cut short by count *or* size.
+        let cut_short = history_page_may_continue(&page);
+        let (thread, dm_peer, want) = match (self.take_history_ask(page_thread), page_thread) {
+            (Some(ask), _) => (ask.thread, ask.dm_peer, ask.want),
+            (None, Some(thread)) => (thread, self.dm_peer_of(thread), HistoryWant::Onward),
+            (None, None) => return,
+        };
+        match want {
+            HistoryWant::Newest if page_end.is_none() => {
+                // Empty, or a server that cannot answer this: page up from what
+                // we hold.
+                let since = self
+                    .messages
+                    .get(&thread)
+                    .and_then(|m| m.iter().map(|e| e.seq).max())
+                    .unwrap_or(0);
+                self.ask_history(thread, dm_peer, since, HistoryWant::Onward);
+            }
+            HistoryWant::Newest => {
+                let start = page.iter().map(|e| e.seq).filter(|&s| s != 0).min();
+                self.drop_before_gap(thread, start.unwrap_or(1));
+                self.merge_history(thread, page);
+            }
+            HistoryWant::Onward => {
+                self.merge_history(thread, page);
+                // From where *this page* ends — not the newest seq in the
+                // thread, which a live broadcast may have pushed far ahead:
+                // asking after that skipped everything in between (APP-08).
+                if let (true, Some(since)) = (cut_short, page_end) {
+                    self.ask_history(thread, dm_peer, since, HistoryWant::Onward);
+                }
+            }
+            HistoryWant::Before { before, mut got } => {
+                got.extend(page.into_iter().filter(|e| e.seq < before));
+                match page_end {
+                    Some(end) if end + 1 < before => {
+                        let want = HistoryWant::Before { before, got };
+                        self.ask_history(thread, dm_peer, end, want);
+                    }
+                    _ => {
+                        // Retention deletes from the start of a thread, so its
+                        // first message need not be number 1.
+                        if got.iter().all(|e| e.seq == 0) {
+                            self.history_exhausted.insert(thread);
+                        }
+                        self.merge_history(thread, got);
+                    }
+                }
+            }
+        }
+    }
+
+    /// After a reconnect the newest page may start well past what was loaded
+    /// before the drop. Keep the thread continuous: what is before the gap goes,
+    /// and comes back with the rest when the reader asks for earlier messages.
+    fn drop_before_gap(&mut self, thread: Uuid, page_start: u64) {
+        let Some(messages) = self.messages.get_mut(&thread) else {
+            return;
+        };
+        let held = messages.iter().map(|e| e.seq).filter(|&s| s < page_start);
+        if held
+            .max()
+            .is_some_and(|last| last != 0 && last + 1 < page_start)
+        {
+            messages.retain(|e| e.seq == 0 || e.seq >= page_start);
+            self.history_exhausted.remove(&thread);
+        }
+    }
+
+    fn dm_peer_of(&self, thread: Uuid) -> Option<Uuid> {
+        let me = self.member_id?;
+        self.members
+            .iter()
+            .map(|m| m.id)
+            .find(|id| dm_thread_id(me, *id) == thread)
     }
 }
 
@@ -1154,6 +1363,17 @@ impl PartyManager {
         Ok(())
     }
 
+    /// Fetch the messages before the oldest loaded one, for a reader going back.
+    pub fn fetch_earlier(&mut self, server_id: Uuid, target: UploadTarget) -> Result<()> {
+        let conn = self.conn_mut(server_id)?;
+        let (thread, dm_peer) = match target {
+            UploadTarget::Channel(channel) => (channel, None),
+            UploadTarget::Dm(peer) => (dm_thread_id(conn.me()?, peer), Some(peer)),
+        };
+        conn.request_earlier(thread, dm_peer);
+        Ok(())
+    }
+
     /// Drain incoming events from every connection. Call from the UI loop.
     pub fn poll_events(&mut self) {
         for conn in self.servers.values_mut() {
@@ -1227,6 +1447,8 @@ impl PartyManager {
             quota: None,
             audit: Vec::new(),
             history_requested: HashSet::new(),
+            history_asks: VecDeque::new(),
+            history_exhausted: HashSet::new(),
             awaiting: VecDeque::new(),
             outgoing_tx,
             incoming_rx,
@@ -1385,50 +1607,7 @@ fn apply(conn: &mut PartyServerConn, resp: PartyResponse) {
                 thread.push(env);
             }
         }
-        PartyResponse::History(items) => {
-            // A page is cut short by count *or* size.
-            let page_was_full = history_page_may_continue(&items);
-            let threads: HashSet<Uuid> = items.iter().map(|e| e.channel).collect();
-            // DM thread -> peer, built once per page and only when continuing
-            // (PERF-05).
-            let dm_peers: HashMap<Uuid, Uuid> = match conn.member_id {
-                Some(me) if page_was_full => conn
-                    .members
-                    .iter()
-                    .map(|m| (dm_thread_id(me, m.id), m.id))
-                    .collect(),
-                _ => HashMap::new(),
-            };
-            for th in threads {
-                // Same seq-0 rule as `Message`.
-                let page = items.iter().filter(|e| e.channel == th && e.seq != 0);
-                // Where *this page* ends — not the newest seq in the thread,
-                // which a live broadcast may have pushed far ahead: asking
-                // after that skipped everything in between (APP-08).
-                let page_end = page.clone().map(|e| e.seq).max();
-                let existing = conn.messages.entry(th).or_default();
-                // Merge by seq (pages must not replace each other), keeping
-                // unconfirmed sends; one known-seq set per page keeps it linear
-                // (PERF-05), and the sort runs only when something was added.
-                let mut known: HashSet<u64> =
-                    existing.iter().map(|e| e.seq).filter(|&s| s != 0).collect();
-                let before = existing.len();
-                for env in page {
-                    if known.insert(env.seq) {
-                        existing.push(env.clone());
-                    }
-                }
-                if existing.len() != before {
-                    existing.sort_by_key(|e| if e.seq == 0 { u64::MAX } else { e.seq });
-                }
-                if page_was_full {
-                    if let Some(since_seq) = page_end {
-                        let req = history_request(th, dm_peers.get(&th).copied(), since_seq);
-                        let _ = conn.send(req);
-                    }
-                }
-            }
-        }
+        PartyResponse::History(page) => conn.apply_history(page),
         PartyResponse::MessagePosted { seq, .. } => conn.confirm_oldest(seq),
         PartyResponse::ActionFailed { reason, .. } => {
             let retracted = conn.retract_oldest();
@@ -1531,7 +1710,7 @@ fn apply(conn: &mut PartyServerConn, resp: PartyResponse) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use messenger_core::party::{HISTORY_PAGE_BYTES, MAX_HISTORY_BATCH};
+    use messenger_core::party::{take_history_page, take_newest_history_page, HISTORY_PAGE_BYTES};
 
     /// A manager with one server connection wired to test channels.
     struct Fx {
@@ -2455,6 +2634,159 @@ mod tests {
             fx.out.try_recv().is_err(),
             "already-seeded threads must not be re-requested"
         );
+    }
+
+    /// Answer every history request for `channel` the way a server holding
+    /// `stored` does, until none is left. `old` predates [`NEWEST_PAGE`].
+    /// Returns how many requests it took.
+    fn serve_history(fx: &mut Fx, channel: Uuid, stored: &[Envelope], old: bool) -> usize {
+        let mut asked = 0;
+        loop {
+            let requests = fx.sent();
+            if requests.is_empty() {
+                return asked;
+            }
+            for r in requests {
+                let PartyRequest::FetchHistory {
+                    channel: c,
+                    since_seq,
+                } = r
+                else {
+                    continue;
+                };
+                assert_eq!(c, channel);
+                asked += 1;
+                let page = if since_seq == NEWEST_PAGE && !old {
+                    take_newest_history_page(stored.iter().rev())
+                } else {
+                    take_history_page(stored.iter().filter(|e| e.seq > since_seq))
+                };
+                fx.respond(PartyResponse::History(page));
+            }
+        }
+    }
+
+    fn stored(channel: Uuid, sender: Uuid, seqs: std::ops::RangeInclusive<u64>) -> Vec<Envelope> {
+        seqs.map(|seq| envelope(channel, sender, seq, &format!("m{seq}")))
+            .collect()
+    }
+
+    fn seqs(fx: &Fx, channel: Uuid) -> Vec<u64> {
+        fx.thread(channel).iter().map(|e| e.seq).collect()
+    }
+
+    fn earlier(fx: &mut Fx, channel: Uuid) {
+        fx.mgr
+            .fetch_earlier(fx.id, UploadTarget::Channel(channel))
+            .unwrap();
+    }
+
+    /// Opening a community loaded every channel from its first message, one
+    /// 200-message page per poll: 25 s for 20,000 messages, oldest first.
+    #[test]
+    fn a_thread_opens_on_its_newest_page_and_goes_back_on_request() {
+        let (mut fx, me) = Fx::joined();
+        let channel = Uuid::new_v4();
+        let all = stored(channel, me, 1..=450);
+
+        fx.respond(general(channel));
+        assert_eq!(serve_history(&mut fx, channel, &all, false), 1);
+        assert_eq!(seqs(&fx, channel), (251..=450).collect::<Vec<_>>());
+        assert_eq!(fx.conn().earlier_messages(channel), 250);
+        assert_eq!(fx.conn().thread_total(channel), 450, "unread counts all");
+
+        earlier(&mut fx, channel);
+        earlier(&mut fx, channel); // a second click asks nothing more
+        assert_eq!(serve_history(&mut fx, channel, &all, false), 1);
+        assert_eq!(seqs(&fx, channel), (51..=450).collect::<Vec<_>>());
+
+        earlier(&mut fx, channel);
+        serve_history(&mut fx, channel, &all, false);
+        assert_eq!(seqs(&fx, channel), (1..=450).collect::<Vec<_>>());
+        assert_eq!(fx.conn().earlier_messages(channel), 0);
+        earlier(&mut fx, channel);
+        assert!(fx.sent().is_empty(), "nothing earlier is left to ask for");
+    }
+
+    /// A server that does not know `NEWEST_PAGE` answers it with nothing. The
+    /// thread must still load, and an empty channel must not loop.
+    #[test]
+    fn an_older_server_is_paged_from_the_start() {
+        for total in [0, 450] {
+            let (mut fx, me) = Fx::joined();
+            let channel = Uuid::new_v4();
+            let all = stored(channel, me, 1..=total);
+            fx.respond(general(channel));
+            assert!(serve_history(&mut fx, channel, &all, true) <= 5);
+            assert_eq!(fx.conn().thread_total(channel), total as usize);
+            assert_eq!(fx.conn().earlier_messages(channel), 0);
+        }
+    }
+
+    /// An earlier page cut for size is completed before it is shown: a thread
+    /// with a hole in it would look like those messages never existed.
+    #[test]
+    fn an_earlier_page_cut_for_size_leaves_no_gap() {
+        let (mut fx, me) = Fx::joined();
+        let channel = Uuid::new_v4();
+        let long = "x".repeat(60 * 1024);
+        let mut all = stored(channel, me, 1..=400);
+        for env in &mut all[..200] {
+            env.payload = MessagePayload::Text(long.clone());
+        }
+        fx.respond(general(channel));
+        serve_history(&mut fx, channel, &all, false);
+
+        earlier(&mut fx, channel);
+        let first = fx.sent().remove(0);
+        let PartyRequest::FetchHistory { since_seq, .. } = first else {
+            panic!("{first:?}")
+        };
+        let cut = take_history_page(all.iter().filter(|e| e.seq > since_seq));
+        assert!(cut.last().unwrap().seq < 200, "the page must be cut short");
+        fx.respond(PartyResponse::History(cut));
+        assert_eq!(seqs(&fx, channel)[0], 201, "a partial page was shown");
+        serve_history(&mut fx, channel, &all, false);
+        assert_eq!(seqs(&fx, channel), (1..=400).collect::<Vec<_>>());
+    }
+
+    /// Back after missing more than a page: what was loaded before the drop no
+    /// longer touches the newest page, so it goes until the reader goes back.
+    #[test]
+    fn a_long_absence_leaves_no_gap_in_the_thread() {
+        let (mut fx, me) = Fx::joined();
+        let channel = Uuid::new_v4();
+        let all = stored(channel, me, 1..=700);
+        let conn = fx.conn_mut();
+        conn.messages.insert(channel, all[..100].to_vec());
+
+        fx.respond(general(channel));
+        serve_history(&mut fx, channel, &all, false);
+        assert_eq!(seqs(&fx, channel), (501..=700).collect::<Vec<_>>());
+
+        // A short absence keeps what was there.
+        let (mut fx, _) = Fx::joined();
+        let conn = fx.conn_mut();
+        conn.messages.insert(channel, all[..600].to_vec());
+        fx.respond(general(channel));
+        serve_history(&mut fx, channel, &all, false);
+        assert_eq!(seqs(&fx, channel), (1..=700).collect::<Vec<_>>());
+    }
+
+    /// Retention removes a thread's first messages: asking for them settles
+    /// that there is nothing earlier, and the button goes away.
+    #[test]
+    fn a_pruned_thread_stops_offering_earlier_messages() {
+        let (mut fx, me) = Fx::joined();
+        let channel = Uuid::new_v4();
+        let all = stored(channel, me, 500..=600);
+        fx.respond(general(channel));
+        serve_history(&mut fx, channel, &all, false);
+        assert!(fx.conn().earlier_messages(channel) > 0);
+        earlier(&mut fx, channel);
+        serve_history(&mut fx, channel, &all, false);
+        assert_eq!(fx.conn().earlier_messages(channel), 0);
+        assert_eq!(seqs(&fx, channel), (500..=600).collect::<Vec<_>>());
     }
 
     fn asked_for_history_since(fx: &mut Fx, channel: Uuid, since: u64) -> bool {

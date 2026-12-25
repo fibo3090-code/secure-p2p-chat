@@ -16,6 +16,7 @@ impl ChatManager {
         self.drain_finalized();
         self.cleanup_stale_incoming_text_messages();
         self.sync_outgoing_transfer_progress();
+        self.sync_incoming_spools();
         self.poll_upnp_result();
         let chat_ids: Vec<Uuid> = self.session_events.keys().copied().collect();
         tracing::trace!(tracked_sessions = %chat_ids.len(), "Polling session events");
@@ -447,7 +448,14 @@ impl ChatManager {
             }
             SessionEvent::MessageReceived(frame) => {
                 self.heard_from.insert(chat_id);
-                self.handle_peer_frame(chat_id, frame)
+                let offer = matches!(frame, ProtocolMessage::FileMeta { .. });
+                self.handle_peer_frame(chat_id, frame);
+                if offer {
+                    self.answer_spool(chat_id);
+                }
+            }
+            SessionEvent::FileChunk { chunk, seq, .. } => {
+                self.handle_peer_frame(chat_id, ProtocolMessage::FileChunk { chunk, seq });
             }
 
             SessionEvent::FileSendComplete { seq } => {
@@ -898,18 +906,11 @@ impl ChatManager {
                 return;
             }
         };
-        // Directory and peer-supplied name are passed separately so the receiver
-        // sanitises the name itself.
-        match IncomingFileSync::new(&self.config.download_dir, filename, size) {
-            Ok(incoming) => {
-                self.incoming_files.insert(transfer_id, incoming);
-            }
-            Err(e) => {
-                tracing::error!("Failed to create incoming file: {}", e);
-                // Fail it, or it blocks the conversation's next offer forever.
-                self.set_transfer_status(transfer_id, TransferStatus::Failed(e.to_string()));
-                self.refuse_file_offer(chat_id, &e.to_string());
-            }
+        if let Err(e) = self.open_spool(transfer_id, filename, size) {
+            tracing::error!("Failed to create incoming file: {}", e);
+            // Fail it, or it blocks the conversation's next offer forever.
+            self.set_transfer_status(transfer_id, TransferStatus::Failed(e.to_string()));
+            self.refuse_file_offer(chat_id, &e.to_string());
         }
     }
 
@@ -923,43 +924,30 @@ impl ChatManager {
         );
     }
 
-    /// Spool one chunk of the active incoming transfer.
+    /// Spool one chunk of the active incoming transfer. A live session's
+    /// chunks never get here, they are written by its own task (see
+    /// [`spool::forward_session_events`]); this serves events fed in directly.
     fn receive_file_chunk(&mut self, chat_id: Uuid, chunk: &[u8]) {
         // Chunks of a refused, declined or failed offer have nowhere to go.
         let Some(transfer_id) = self.streaming_transfer(chat_id) else {
             return;
         };
-        // An unaccepted offer still spools (the sender does not wait), so it is
-        // capped and auto-declined past `MAX_UNACCEPTED_SPOOL_BYTES`.
-        if self.unaccepted_spool_exceeded(transfer_id) {
-            self.auto_decline_oversized_offer(transfer_id);
-            return;
+        if let Some(spool) = self.incoming_files.get(&transfer_id) {
+            spool.write(chunk);
         }
-        if let Some(transfer) = self.active_transfers.get_mut(&transfer_id) {
-            transfer.seq += 1;
-        }
-        tracing::debug!("Received file chunk ({} bytes)", chunk.len());
-        let Some(incoming) = self.incoming_files.get_mut(&transfer_id) else {
+        self.sync_incoming_spool(transfer_id);
+    }
+
+    /// Tell the session's writer where the chunks of the file just offered go:
+    /// exactly one answer per offer, because it waits for one.
+    fn answer_spool(&self, session_id: Uuid) {
+        let Some(answers) = self.spool_answers.get(&session_id) else {
             return;
         };
-        match incoming.write_chunk(chunk) {
-            Ok(()) => {
-                let bytes_received = incoming.bytes_received();
-                self.update_transfer_progress(transfer_id, bytes_received);
-            }
-            Err(e) => {
-                tracing::error!("Failed to write chunk: {}", e);
-                // Tell the sender, or it streams the rest of the file (up to
-                // MAX_FILE_SIZE) into nothing and then reports it sent; and
-                // close the stream, so its remaining chunks go nowhere
-                // (APP-04).
-                self.send_control(chat_id, ProtocolMessage::FileCancel { seq: 0 });
-                self.incoming_streams.remove(&chat_id);
-                self.set_transfer_status(transfer_id, TransferStatus::Failed(e.to_string()));
-                self.discard_spool(transfer_id, "write failed");
-                self.add_toast(ToastLevel::Error, format!("File transfer error: {}", e));
-            }
-        }
+        let spool = self
+            .streaming_transfer(self.chat_for_session(session_id))
+            .and_then(|id| self.incoming_files.get(&id).cloned());
+        let _ = answers.send(spool);
     }
 
     /// The peer finished sending: finalize, or hold until the user decides.
@@ -967,6 +955,7 @@ impl ChatManager {
         let Some(transfer_id) = self.incoming_streams.remove(&chat_id) else {
             return;
         };
+        self.sync_incoming_spool(transfer_id);
         let Some(status) = self
             .active_transfers
             .get(&transfer_id)
