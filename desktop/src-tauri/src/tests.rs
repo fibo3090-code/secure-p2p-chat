@@ -640,7 +640,7 @@ fn frontend_payload_keys_bind_to_command_args() {
     let calls: Vec<(&str, Value)> = vec![
         ("set_display_name", json!({ "name": "Alice" })),
         ("set_locked", json!({ "locked": false })),
-        ("get_conversation", json!({ "id": uuid })),
+        ("get_conversation", json!({ "id": uuid, "limit": null })),
         ("send_message", json!({ "id": uuid, "text": "hello" })),
         ("send_queued", json!({ "id": uuid, "message": uuid })),
         ("discard_queued", json!({ "id": uuid, "message": uuid })),
@@ -727,6 +727,10 @@ fn frontend_payload_keys_bind_to_command_args() {
         ("party_clear_error", json!({ "server": uuid })),
         ("party_reconnect", json!({ "server": uuid })),
         ("party_history", json!({ "server": uuid, "channel": uuid })),
+        (
+            "party_earlier",
+            json!({ "server": uuid, "channel": uuid, "peer": null }),
+        ),
         ("party_dm_history", json!({ "server": uuid, "peer": uuid })),
         (
             "party_post",
@@ -3657,6 +3661,39 @@ fn get_conversation_cuts_a_huge_message_for_display_only() {
         }
     });
     assert_eq!(kept, huge.len(), "the stored message was shortened");
+}
+
+/// The pane asks for the conversation again on every change, so it gets the
+/// newest page and a count, not the whole history; `limit` reaches further back.
+#[test]
+fn get_conversation_sends_the_newest_page_and_the_total() {
+    use crate::commands::chats::CONVERSATION_PAGE;
+    let h = ready_harness();
+    let chat = h.seed_chat_with_incoming("Peer", 0);
+    let all = CONVERSATION_PAGE + 5;
+    for i in 0..all {
+        h.push_incoming(chat, &format!("m{i}"));
+    }
+    let texts = |args: Value| -> (usize, String, String, Value) {
+        let conv = h.ipc("get_conversation", args).unwrap();
+        let m = conv["messages"].as_array().unwrap();
+        let text = |i: usize| m[i]["content"]["text"].as_str().unwrap().to_string();
+        (m.len(), text(0), text(m.len() - 1), conv["total"].clone())
+    };
+    let newest = format!("m{}", all - 1);
+    let id = chat.to_string();
+    assert_eq!(
+        texts(json!({ "id": id, "limit": null })),
+        (CONVERSATION_PAGE, "m5".into(), newest.clone(), json!(all))
+    );
+    assert_eq!(
+        texts(json!({ "id": id, "limit": 2 })),
+        (2, format!("m{}", all - 2), newest.clone(), json!(all))
+    );
+    assert_eq!(
+        texts(json!({ "id": id, "limit": 10_000 })),
+        (all, "m0".into(), newest, json!(all))
+    );
 }
 
 /// Unlocking honours "host on startup": with it on, the app is listening as

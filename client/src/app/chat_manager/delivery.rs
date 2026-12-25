@@ -247,7 +247,8 @@ impl ChatManager {
                     }
                 };
             let id = Uuid::new_v4();
-            self.incoming_files.insert(id, incoming);
+            let spool = spool::Spool::new(incoming, 0);
+            self.incoming_files.insert(id, Arc::new(spool));
             // The session that carried it is gone: no receipt can be sent.
             self.pending_file_end.insert(id, None);
             self.active_transfers.insert(
