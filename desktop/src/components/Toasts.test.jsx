@@ -9,7 +9,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Toasts } from "./Toasts.jsx";
-import { toast, dismiss, subscribe, DEFAULT_TTL_MS, ERROR_TTL_MS, MAX_TOASTS } from "../lib/toast.js";
+import { toast, dismiss, subscribe, DEFAULT_TTL_MS, ERROR_TTL_MS, WARNING_TTL_MS, MAX_TOASTS } from "../lib/toast.js";
 
 // The store is module-level and shared, so each test starts from empty.
 function clearAll() {
@@ -33,6 +33,20 @@ describe("Toasts", () => {
     expect(status.getAttribute("aria-live")).toBe("polite");
     expect(alert.textContent).toContain("could not send");
     expect(status.textContent).toContain("copied");
+  });
+
+  // The bridge used to flatten a warning to "info": a security warning looked
+  // like a confirmation and was gone in four seconds.
+  it("treats a warning as something to be told, and leaves time to read it", () => {
+    vi.useFakeTimers();
+    render(<Toasts />);
+    act(() => { toast("their key changed", "warning"); });
+    expect(screen.getByRole("alert").textContent).toContain("their key changed");
+    expect(screen.getByRole("button", { name: /^Warning: their key changed/ })).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(DEFAULT_TTL_MS + 100); });
+    expect(screen.getByText("their key changed")).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(WARNING_TTL_MS); });
+    expect(screen.queryByText("their key changed")).toBeNull();
   });
 
   it("gives each toast an accessible name that says it can be dismissed", () => {

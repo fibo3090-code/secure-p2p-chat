@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { localizeBackend, translateKnown, humanizeOsError } from "./backendText.js";
+import { untranslated } from "../../scripts/backend-text-coverage.js";
 import { setLanguage } from "../i18n/index.js";
 
 afterEach(() => setLanguage("en"));
@@ -32,6 +33,20 @@ describe("localizeBackend", () => {
     // Unlocking reopens the door even when the listener cannot come back.
     expect(localizeBackend("Accepting new peers, but could not listen on port 9: Could not listen on port 9: Address already in use (os error 98)"))
       .toMatch(/^Accepting new peers again, but listening on port 9 failed: that port is already used/);
+  });
+
+  // Reworded Rust falls through in English with nothing turning red; this
+  // reads the Rust sources and names every sentence without a pattern.
+  it("knows every sentence the Rust side can show", () => {
+    expect(untranslated()).toEqual([]);
+  });
+
+  it("translates community notices, warnings and sizes", () => {
+    setLanguage("fr");
+    expect(localizeBackend("SECURITY WARNING: Maya answered with a key that is not the one in their invite"))
+      .toBe("Alerte de sécurité : ce n'est pas la clé de l'invitation de Maya.");
+    expect(localizeBackend("you are sending too fast — wait a moment and try again"))
+      .toBe("Vous envoyez trop vite. Attendez un instant, puis réessayez.");
   });
 
   it("translates the sentences a user meets", () => {

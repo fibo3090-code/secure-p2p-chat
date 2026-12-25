@@ -118,4 +118,28 @@ test.describe("the app loads", () => {
 
     expectNoProblems(problems);
   });
+
+  // The text sizes are a CSS zoom, and only a real engine lays one out: the
+  // message box and the first-run button used to end up below the window.
+  for (const size of ["Default", "Larger", "Largest"]) {
+    test(`the message box stays in the window at text size "${size}"`, async ({ page, problems }) => {
+      await page.setViewportSize({ width: 1040, height: 720 });
+      await page.goto("/");
+      const rail = page.getByRole("navigation", { name: "Primary" });
+      await rail.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByRole("button", { name: size, exact: true }).click();
+      await rail.getByRole("button", { name: /^Chats/ }).click();
+      await page.getByRole("option").first().click();
+      await expect(page.locator("#composer-input")).toBeInViewport({ ratio: 1 });
+      expectNoProblems(problems);
+    });
+  }
+
+  test("the first-run button can be reached in the smallest window", async ({ page }) => {
+    await page.setViewportSize({ width: 720, height: 480 });
+    await page.goto("/?mock=set_password");
+    const create = page.getByRole("button", { name: "Create identity" });
+    await create.scrollIntoViewIfNeeded();
+    await expect(create).toBeInViewport({ ratio: 1 });
+  });
 });

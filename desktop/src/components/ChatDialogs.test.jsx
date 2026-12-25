@@ -55,6 +55,19 @@ describe("RenameDialog", () => {
   });
 });
 
+describe("InfoDialog", () => {
+  // Auto-trust pins a key nobody compared. Saying "Verified, you compared
+  // safety codes" about it is the one claim this dialog must never make.
+  it("does not say verified for a key that was accepted automatically", () => {
+    const target = { ...chat, trust: "verified", state: "connected" };
+    const { rerender } = render(<InfoDialog target={{ ...target, codeUnchecked: true }} onClose={() => {}} />);
+    expect(screen.getByText("Safety code not compared")).toBeTruthy();
+    expect(screen.queryByText("Verified")).toBeNull();
+    rerender(<InfoDialog target={target} onClose={() => {}} />);
+    expect(screen.getByText("Verified")).toBeTruthy();
+  });
+});
+
 describe("ConfirmDelete", () => {
   it("names the conversation and says the peer is not notified", () => {
     render(<ConfirmDelete target={chat} onClose={() => {}} onConfirm={() => {}} />);

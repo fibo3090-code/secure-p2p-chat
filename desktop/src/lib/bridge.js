@@ -9,8 +9,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { folderOf } from "./parse.js";
-import { formatSize } from "./size.js";
 import { t, locale } from "../i18n/index.js";
+import { fmtBytes } from "./format.js";
 import { translateKnown } from "./backendText.js";
 
 // The gate is the Tauri host object, deliberately, and **not**
@@ -763,7 +763,7 @@ export function chatToContact(chat, connected, ready, awaitingPeer, nameFromPeer
       if (c.type === "file") {
         // hasPath gates the open/reveal actions — a file whose location was
         // never recorded (old history) renders as a plain card.
-        return { kind: "file", id: m.id, ts: m.timestamp, from: m.from_me ? "me" : "them", name: c.filename, size: formatSize(c.size), progress: 100, t: fmtTime(m.timestamp), hasPath: !!c.path, path: c.path ? String(c.path) : "", dir: folderOf(c.path), delivered: !!m.delivered,
+        return { kind: "file", id: m.id, ts: m.timestamp, from: m.from_me ? "me" : "them", name: c.filename, size: fmtBytes(c.size), progress: 100, t: fmtTime(m.timestamp), hasPath: !!c.path, path: c.path ? String(c.path) : "", dir: folderOf(c.path), delivered: !!m.delivered,
           failed: !!m.failed, awaiting: !!m.awaiting_receipt };
       }
       return { id: m.id, ts: m.timestamp, from: m.from_me ? "me" : "them", text: msgText(c), t: fmtTime(m.timestamp), delivered: !!m.delivered,

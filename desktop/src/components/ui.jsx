@@ -1,6 +1,6 @@
 // Shared presentational primitives — clean ES-module port of the mockup's
 // ui.jsx, reusing the same class names so the design-system CSS applies.
-import { memo, useMemo, useState, useId, useRef, useEffect } from "react";
+import { memo, useCallback, useMemo, useState, useId, useRef, useEffect } from "react";
 import { Icon } from "../lib/Icon.jsx";
 import { useT } from "../i18n/I18n.jsx";
 import { N_ } from "../i18n/index.js";
@@ -63,7 +63,9 @@ function AvatarInner({ name, size = 38, state, party, icon }) {
     return { initials: letters, bg: AVATAR_COLORS[nameHash(name) % AVATAR_COLORS.length] };
   }, [name]);
   return (
-    <span className="avatar-wrap" style={{ width: size, height: size }}>
+    // Decoration: the name is always written beside it and the state always
+    // said in words, so initials would only be read out as noise ("AL").
+    <span className="avatar-wrap" aria-hidden="true" style={{ width: size, height: size }}>
       <span className={cx("avatar", (party || icon) && "is-glyph")} style={{
         "--av": party || icon ? undefined : bg, width: size, height: size,
         fontSize: size * 0.38,
@@ -246,7 +248,7 @@ export function Modal({ open, onClose, children, width = 460, title, icon, sub, 
             <div className="modal-head-l">
               {icon && <span className={cx("modal-icon", tone && `is-${tone}`)}><Icon name={icon} size={18} /></span>}
               <div>
-                <div id={titleId} className="modal-title">{title}</div>
+                <h2 id={titleId} className="modal-title">{title}</h2>
                 {sub && <div id={subId} className="modal-sub">{sub}</div>}
               </div>
             </div>
@@ -317,19 +319,57 @@ function menuEntries(items) {
   return out;
 }
 
-export function OverflowMenu({ label, items }) {
-  const { t } = useT();
-  label = label ?? t("More actions");
+/// Open/close state for a menu or panel hanging off a button: a click outside
+/// or Escape closes it. `close()` hands focus back to the button, because the
+/// focused item is about to disappear and focus would fall to the top of the
+/// page (a click outside leaves focus where the user clicked). Put `ref` on the
+/// element wrapping both, and `aria-expanded` on the button.
+export function usePopover() {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
+  const close = useCallback(() => {
+    ref.current?.querySelector("[aria-expanded]")?.focus();
+    setOpen(false);
+  }, []);
   useEffect(() => {
     if (!open) return undefined;
     const onDown = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
-    const onKey = (e) => { if (e.key === "Escape") setOpen(false); };
+    const onKey = (e) => { if (e.key === "Escape") close(); };
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
     return () => { window.removeEventListener("mousedown", onDown); window.removeEventListener("keydown", onKey); };
-  }, [open]);
+  }, [open, close]);
+  return { open, setOpen, close, ref };
+}
+
+/// A form's error line. It appears after the user acted, often far from where
+/// they are looking, so it is announced (`role="alert"`) as well as drawn.
+export function FormError({ children, id }) {
+  if (!children) return null;
+  return <div className="onb-err" role="alert" id={id}><Icon name="alert" size={13} /> <span>{children}</span></div>;
+}
+
+/// Asks before something that cannot be undone. Focus opens on the dialog, not
+/// on the destructive button (see `Modal`).
+export function ConfirmDialog({ title, icon = "trash", confirmLabel, onClose, onConfirm, children }) {
+  const { t } = useT();
+  return (
+    <Modal open onClose={onClose} width={420} title={title} icon={icon}>
+      <div className="creator-pane">
+        <p className="creator-lead">{children}</p>
+        <div className="modal-actions">
+          <Button variant="ghost" onClick={onClose}>{t("Cancel")}</Button>
+          <Button variant="danger" icon={icon} onClick={() => { onClose(); onConfirm(); }}>{confirmLabel}</Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+export function OverflowMenu({ label, items }) {
+  const { t } = useT();
+  label = label ?? t("More actions");
+  const { open, setOpen, close, ref } = usePopover();
   return (
     <div className="pop-wrap" ref={ref}>
       <IconButton name="more" label={label} active={open} aria-haspopup="menu" aria-expanded={open}
@@ -342,7 +382,7 @@ export function OverflowMenu({ label, items }) {
             : (
               <button key={it.label} role="menuitem" className={cx(it.danger && "is-danger")}
                 disabled={it.disabled}
-                onClick={() => { setOpen(false); it.onClick && it.onClick(); }}>
+                onClick={() => { close(); it.onClick && it.onClick(); }}>
                 {it.icon && <Icon name={it.icon} size={15} />} {it.label}
               </button>
             )))}

@@ -18,6 +18,7 @@ import {
   Input,
   PasswordInput,
   Modal,
+  OverflowMenu,
 } from "./ui.jsx";
 
 describe("cx", () => {
@@ -37,6 +38,18 @@ describe("Button", () => {
     rerender(<Button onClick={onClick} disabled>Send</Button>);
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(onClick).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("OverflowMenu", () => {
+  it("gives focus back to its button on Escape", async () => {
+    render(<OverflowMenu label="More" items={[{ label: "Rename", onClick: () => {} }]} />);
+    const button = screen.getByRole("button", { name: "More" });
+    await userEvent.click(button);
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Rename" }));
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(button);
   });
 });
 

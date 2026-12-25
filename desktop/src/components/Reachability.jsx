@@ -4,11 +4,11 @@
 // switch at the bottom of the rail — two controls for one idea, and a socket
 // impersonating a person. This is one status under the Chats title: what the
 // state is, and a popover with the addresses to share and the two actions.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
 import { api, friendlyError } from "../lib/bridge.js";
 import { toast } from "../lib/toast.js";
-import { cx, Button } from "./ui.jsx";
+import { cx, Button, usePopover } from "./ui.jsx";
 import { useT } from "../i18n/I18n.jsx";
 
 /**
@@ -18,11 +18,10 @@ import { useT } from "../i18n/I18n.jsx";
  */
 export function Reachability({ listeners = [], locked, connected = 0, onToggleLock, onStopListening, onChanged }) {
   const { t, tn } = useT();
-  const [open, setOpen] = useState(false);
+  const { open, setOpen, close, ref } = usePopover();
   const [addr, setAddr] = useState(null);
   const [invite, setInvite] = useState("");
   const [busy, setBusy] = useState(false);
-  const ref = useRef(null);
   const listening = listeners.length > 0;
 
   useEffect(() => {
@@ -30,11 +29,7 @@ export function Reachability({ listeners = [], locked, connected = 0, onToggleLo
     let live = true;
     api.myAddresses().then((a) => live && setAddr(a)).catch(() => {});
     api.myInviteLink().then((l) => live && setInvite(l || "")).catch(() => {});
-    const onDown = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
-    const onKey = (e) => { if (e.key === "Escape") setOpen(false); };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => { live = false; window.removeEventListener("mousedown", onDown); window.removeEventListener("keydown", onKey); };
+    return () => { live = false; };
   }, [open]);
 
   // `done` is the whole, translated confirmation ("Address copied").
@@ -65,7 +60,9 @@ export function Reachability({ listeners = [], locked, connected = 0, onToggleLo
     <div className="reach" ref={ref}>
       <button className={cx("reach-btn", locked && "is-closed", listening && !locked && "is-listening")}
         aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen((o) => !o)}
-        aria-label={t("{n} connected. {state}. Show how others can reach you.", { n: connected, state })}>
+        aria-label={t("{count}. {state}. Show how others can reach you.", {
+          count: connected > 0 ? tn(connected, "{n} connected", "{n} connected") : t("Nobody connected"), state,
+        })}>
         {connected > 0 && <><span className="reach-dot is-live" aria-hidden="true" />{tn(connected, "{n} connected", "{n} connected")}<span className="reach-sep" aria-hidden="true">·</span></>}
         {locked ? <Icon name="ban" size={12} /> : listening ? <Icon name="radio" size={12} /> : null}
         <span>{state}</span>
@@ -102,7 +99,7 @@ export function Reachability({ listeners = [], locked, connected = 0, onToggleLo
           </label>
           <div className="reach-actions">
             {listening
-              ? <Button size="sm" variant="danger-ghost" icon="x" onClick={() => { setOpen(false); listeners.forEach((l) => onStopListening && onStopListening(l)); }}>{t("Stop listening")}</Button>
+              ? <Button size="sm" variant="danger-ghost" icon="x" onClick={() => { close(); listeners.forEach((l) => onStopListening && onStopListening(l)); }}>{t("Stop listening")}</Button>
               : <Button size="sm" icon="radio" disabled={busy} onClick={startListening}>{t("Start listening")}</Button>}
           </div>
         </div>

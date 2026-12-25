@@ -22,6 +22,7 @@ vi.mock("../lib/bridge.js", async (importOriginal) => {
 });
 
 import { ConvList, ChatPane, rowStatusLabel } from "./Messages.jsx";
+import { getDraft, setDraft } from "../lib/drafts.js";
 import { stubApi, contactFixture, convFixture } from "../test/render.jsx";
 
 function installApi(overrides) {
@@ -190,8 +191,9 @@ describe("ChatPane composer", () => {
 
   it("keeps the composer for an offline verified peer and says the message will wait", async () => {
     const onSend = vi.fn();
-    render(<ChatPane {...base} draft="see you" onSend={onSend}
-      contact={contactFixture({ state: "offline", messages: [] })}
+    const contact = contactFixture({ state: "offline", messages: [] });
+    setDraft(contact.id, "see you");
+    render(<ChatPane {...base} onSend={onSend} contact={contact}
       reconnectContact={{ id: "k1", reachable: true, trust: "verified" }} onReconnect={() => {}} />);
     expect(screen.getByRole("status").textContent).toMatch(/waits here and is sent when you reconnect/);
     // Reconnect is still offered beside it.
@@ -254,13 +256,16 @@ describe("ChatPane composer", () => {
 
   it("sends on Enter when connected, and not on Shift+Enter", async () => {
     const onSend = vi.fn();
-    render(<ChatPane {...base} draft="hi" onSend={onSend} contact={contactFixture()} />);
+    const contact = contactFixture();
+    setDraft(contact.id, "hi");
+    render(<ChatPane {...base} onSend={onSend} contact={contact} />);
     const box = screen.getByRole("textbox");
     await userEvent.click(box);
     await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
     expect(onSend).not.toHaveBeenCalled();
     await userEvent.keyboard("{Enter}");
     expect(onSend).toHaveBeenCalledTimes(1);
+    expect(getDraft(contact.id)).toBe("");
   });
 
   it("refuses a second concurrent file send", () => {

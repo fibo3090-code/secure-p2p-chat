@@ -5,7 +5,7 @@ import { computeUnread } from "./lib/partyUnread.js";
 import { Icon } from "./lib/Icon.jsx";
 import { Logo } from "./components/Logo.jsx";
 import { cx, Avatar } from "./components/ui.jsx";
-import { ConvList, ChatPane } from "./components/Messages.jsx";
+import { ConvList, ChatPane, canWriteTo } from "./components/Messages.jsx";
 import { Reachability } from "./components/Reachability.jsx";
 import { BootScreen, LockScreen, SetPasswordScreen, BackupPrompt } from "./components/Onboarding.jsx";
 import { Creator } from "./components/Creator.jsx";
@@ -18,6 +18,7 @@ import { Toasts } from "./components/Toasts.jsx";
 import { HistoryBanner } from "./components/HistoryBanner.jsx";
 import { RenameDialog, ConfirmDelete, ConfirmBlock, InfoDialog } from "./components/ChatDialogs.jsx";
 import { toast } from "./lib/toast.js";
+import { setDraft } from "./lib/drafts.js";
 import { t as tNow } from "./i18n/index.js";
 import { loadTheme, saveTheme, themeScheme } from "./lib/themes.js";
 import { loadTextSize, saveTextSize, applyTextSize } from "./lib/textSize.js";
@@ -71,7 +72,6 @@ function AppShell() {
   const [activeId, setActiveId] = useState(null);
   const [active, setActive] = useState(null);
   const [query, setQuery] = useState("");
-  const [draft, setDraft] = useState("");
   const [creatorOpen, setCreatorOpen] = useState(false);
   // Which tab the connection dialog opens on, so the get-started suggestions
   // land the user on the path they picked instead of a generic dialog.
@@ -323,9 +323,6 @@ function AppShell() {
     setConvs((cs) => cs.map((c) => (c.id === id ? { ...c, unread: 0 } : c)));
     api.markRead(id).catch(() => {});
     setNav("chats");
-    // Drafts are per-conversation: clear on switch so unsent text can't follow
-    // the user into another thread and be sent to the wrong recipient.
-    setDraft("");
     try { await loadActive(id, convsRef.current); } catch { /* ignore */ }
   }, [loadActive, setNav]);
 
@@ -416,24 +413,18 @@ function AppShell() {
   creatorOpenRef.current = creatorOpen;
   openConvRef.current = openConv;
 
-  async function send() {
-    const text = draft.trim();
+  // Resolves to whether the text left the composer for good; the composer
+  // puts it back otherwise.
+  async function send(id, text) {
     // Send to the conversation that is on screen, and only when it is the
     // selected one. They can differ for a moment while a switch is loading;
     // sending to `activeId` then delivered the text to a conversation other
     // than the one the user was looking at (audit UI-02).
-    const target = active && active.id === activeId ? active.id : null;
-    if (!text || !target) return;
-    setDraft("");
-    // Restore the draft if the send fails, so a transient error doesn't lose
-    // what the user typed — but only into the conversation it was meant for.
-    try { await api.sendMessage(target, text); }
-    catch (e) {
-      if (activeIdRef.current === target) setDraft(text);
-      toast(friendlyError(e), "error");
-      return;
-    }
+    if (!text || activeIdRef.current !== id) return false;
+    try { await api.sendMessage(id, text); }
+    catch (e) { toast(friendlyError(e), "error"); return false; }
     refresh();
+    return true;
   }
 
   // The saved contact behind a conversation: the bridge's own association
@@ -524,6 +515,7 @@ function AppShell() {
     if (contacts.find((c) => c.id === id)?.placeholder) { await stopListening(id); return; }
     try {
       await api.deleteChat(id);
+      setDraft(id, "");
       if (activeId === id) { setActiveId(null); activeIdRef.current = null; setActive(null); }
       toast(t("Conversation deleted"), "success");
       refresh();
@@ -538,7 +530,7 @@ function AppShell() {
           conversation in the list — twenty-plus stops before typing, every
           launch. Hidden until focused (see .skip-link). */}
       <a className="skip-link" href="#main-content">{t("Skip to main content")}</a>
-      {nav === "chats" && activeId && (
+      {nav === "chats" && active && active.id === activeId && canWriteTo({ ...active, blocked: convs.find((c) => c.id === activeId)?.blocked }) && (
         <a className="skip-link" href="#composer-input">{t("Skip to message box")}</a>
       )}
       {historyIssue && (
@@ -605,7 +597,7 @@ function AppShell() {
               <ChatPane contact={active && (() => {
                 const row = contacts.find((c) => c.id === active.id);
                 return row ? { ...active, isContact: row.isContact, blocked: row.blocked } : active;
-              })()} draft={draft} setDraft={setDraft} onSend={send}
+              })()} onSend={send}
                 onSendQueued={sendQueued} onDiscardQueued={discardQueued}
                 onSendFile={sendFile} onLoadEarlier={loadEarlier}
                 reconnectContact={contactFor(active)}
@@ -677,7 +669,8 @@ function AppShell() {
       <ConfirmDelete target={deleteTarget} onClose={() => setDeleteTarget(null)} onConfirm={doDelete} />
       <ConfirmBlock target={blockTarget} onClose={() => setBlockTarget(null)} onConfirm={blockChat} />
       <InfoDialog target={infoTarget} onClose={() => setInfoTarget(null)} myFingerprint={auth.fingerprint}
-        onRename={(c) => setRenameTarget(c)} onDelete={(c) => setDeleteTarget(c)} />
+        onRename={(c) => setRenameTarget(c)} onDelete={(c) => setDeleteTarget(c)}
+        onDisconnect={disconnectChat} onSaveContact={saveContact} onBlock={(c) => setBlockTarget(c)} />
       <Toasts />
     </div>
   );
