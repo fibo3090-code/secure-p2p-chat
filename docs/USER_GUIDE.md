@@ -88,8 +88,11 @@ When both peers support it, the relay only plays matchmaker: it gives each
 side the other's addresses and the peers **hole punch** a direct TCP
 connection, so chat traffic never crosses the relay. If punching fails
 (strict/symmetric NAT, CGNAT), the relay transparently falls back to
-forwarding the encrypted traffic. Set `P2PEM_NO_HOLEPUNCH=1` to always use
-the forwarding path.
+forwarding the encrypted traffic. The setting
+**Hide my IP address behind relays** (`:set hide-ip on` in the terminal client,
+or `P2PEM_NO_HOLEPUNCH=1`) always uses the forwarding path, so the other person
+never learns your address; a contact who has both an address and a relay is then
+reached through the relay only. A connection without a relay always shows it.
 
 ### Useful CLI flags
 
@@ -274,6 +277,13 @@ password — is sent before the second:
   join". Rejoining later is one click (communities are remembered).
 - **TUI**: `:party-connect <host[:port]> <username> [password]`, compare the
   fingerprint it shows, then `:party-trust`.
+
+Admins can remove or ban anyone below their own role (the cross beside a member
+in the desktop app). A ban refuses that person's *identity*; on a community with
+no password they can come back with a new one, so set a password if that matters.
+In the desktop app, anyone can delete their own messages, and admins those of lower
+roles in channels: the text is replaced by "Message deleted" for everyone, and a
+file it shared is withdrawn. Nothing can recall what someone already copied.
 
 Messages in a community are **not end-to-end encrypted**: the server stores
 them and its operator can read them (see the operator notes below).
@@ -495,6 +505,9 @@ Party servers
                                              change who can read and post (admins)
   :party-delete-channel <#channel>          delete a channel and its history (admins)
   :party-audit                              show the community's activity log (admins)
+  :party-kick <username>                    remove a member; they may join again (admins)
+  :party-ban <username>                     remove a member and refuse their identity (admins)
+  :party-unban [username]                   lift a ban, or list who is banned (admins)
 
 Identity & security
   :identity                                 show your fingerprint + safety grid
@@ -518,7 +531,8 @@ Settings & app
 
 `:set` keys: `download-dir`, `listen-port`, `notifications`,
 `notification-content` (`full|sender|hidden`), `typing`, `auto-accept`,
-`auto-host` (host on the configured port once unlocked), `upnp`. LAN discovery
+`auto-host` (host on the configured port once unlocked), `upnp`, `hide-ip` (always
+stay behind the relay when one is used). LAN discovery
 (`mdns`) and themes are desktop-app features; the terminal client has neither.
 Booleans accept `on`/`off`. Example: `:set notifications off`.
 

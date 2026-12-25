@@ -145,6 +145,8 @@ pub struct TuiApp {
     /// In-flight Party file downloads. `tick` polls them and writes finished
     /// downloads into the download directory.
     pending_party_downloads: Vec<PendingPartyDownload>,
+    /// The community whose ban list was asked for and not shown yet.
+    party_bans_wanted: Option<Uuid>,
     /// Finished downloads being written to disk off the UI thread.
     pending_party_saves: Vec<tokio::sync::oneshot::Receiver<crate::tui::downloads::SaveOutcome>>,
     last_save: Option<Instant>,
@@ -272,6 +274,7 @@ impl TuiApp {
             monochrome: std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
             deferred_fingerprint: None,
             pending_party_downloads: Vec::new(),
+            party_bans_wanted: None,
             pending_party_saves: Vec::new(),
             party_dial: None,
             last_save: None,
@@ -466,6 +469,7 @@ impl TuiApp {
         self.party_manager.poll_events();
         self.pin_joined_parties();
         self.poll_party_downloads();
+        self.poll_party_bans();
         self.chat_manager.cleanup_expired_toasts();
 
         // Surface the oldest pending fingerprint verification as an overlay.
@@ -1377,6 +1381,8 @@ impl TuiApp {
             TuiCommand::PartyAudit => self.cmd_party_audit(),
             TuiCommand::PartyDeleteFile(query) => self.cmd_party_delete_file(query),
             TuiCommand::PartyRole { username, role } => self.cmd_party_role(username, role),
+            TuiCommand::PartyRemove { username, ban } => self.cmd_party_remove(username, ban),
+            TuiCommand::PartyUnban(username) => self.cmd_party_unban(username),
             TuiCommand::PartyChannelAccess {
                 channel,
                 kind,
@@ -1726,7 +1732,7 @@ impl TuiApp {
     // ---------------------------------------------------------------- settings overlay
 
     fn settings_select(&mut self, delta: i32) {
-        let len = 7i32; // number of settings rows rendered
+        let len = 8i32; // number of settings rows rendered
         let cur = self.settings_list_state.selected().unwrap_or(0) as i32;
         let next = (cur + delta).rem_euclid(len) as usize;
         self.settings_list_state.select(Some(next));
@@ -1742,6 +1748,7 @@ impl TuiApp {
             4 => cfg.auto_accept_files = !cfg.auto_accept_files,
             5 => cfg.auto_host_on_startup = !cfg.auto_host_on_startup,
             6 => cfg.enable_upnp = !cfg.enable_upnp,
+            7 => cfg.hide_address_on_relay = !cfg.hide_address_on_relay,
             _ => {
                 self.toast(
                     ToastLevel::Info,
@@ -1799,6 +1806,10 @@ impl TuiApp {
             "upnp" => parse_setting_bool(value).map(|b| {
                 cfg.enable_upnp = b;
                 format!("upnp = {}", b)
+            }),
+            "hide-ip" => parse_setting_bool(value).map(|b| {
+                cfg.hide_address_on_relay = b;
+                format!("hide-ip = {}", b)
             }),
             // Real settings of the desktop app that this client has no use
             // for: it never browses the LAN or applies a theme, and its
@@ -2165,6 +2176,9 @@ mod tests {
         for (cmd, _) in [
             run("party-role bob ADMIN"),
             run("party-channel-access #General private carol nobody"),
+            run("party-kick carol"),
+            run("party-ban BOB"),
+            run("party-unban"),
             run("party-delete-file minutes"),
             run("party-delete-channel #general"),
             run("party-files"),
@@ -2184,6 +2198,15 @@ mod tests {
                 kind: ChannelKind::Private,
                 members: vec![carol],
             },
+            PartyRequest::RemoveMember {
+                member: carol,
+                ban: false,
+            },
+            PartyRequest::RemoveMember {
+                member: bob,
+                ban: true,
+            },
+            PartyRequest::ListBanned,
             PartyRequest::DeleteFile {
                 hash: "deadbeef".repeat(8),
                 channel: general,
@@ -2199,6 +2222,8 @@ mod tests {
         for (line, says) in [
             ("party-role mallory admin", "No member called 'mallory'"),
             ("party-role bob owner", "Unknown role 'owner'"),
+            ("party-ban mallory", "No member called 'mallory'"),
+            ("party-unban mallory", "'mallory' is not in the list"),
             (
                 "party-channel-access #nowhere public",
                 "No channel called '#nowhere'",
@@ -2233,6 +2258,8 @@ mod tests {
             "party-audit",
             "party-delete-file x",
             "party-role bob admin",
+            "party-kick bob",
+            "party-unban bob",
             "party-channel-access #general public",
             "party-delete-channel #general",
         ] {

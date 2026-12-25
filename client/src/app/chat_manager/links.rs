@@ -26,13 +26,13 @@ pub(super) struct SessionMeta {
     /// The key the peer proved it holds, and when.
     pub proved: Option<(String, Instant)>,
     /// The rendezvous it goes through, to use again if it is lost.
-    pub relay: Option<RelayRoute>,
+    pub relay: Option<Rendezvous>,
     /// Dialled by the app to get a lost connection back: a failure is not news.
     pub automatic: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct RelayRoute {
+pub(super) struct Rendezvous {
     pub server: String,
     pub token: String,
     /// This side registers the code; the other joins it.
@@ -44,7 +44,7 @@ pub(super) struct RelayRoute {
 pub(super) enum Route {
     Contact(Uuid),
     Address,
-    Relay(RelayRoute),
+    Relay(Rendezvous),
 }
 
 /// A conversation whose connection was lost and is being dialled again.
@@ -350,7 +350,7 @@ impl ChatManager {
                         .await
                 }
                 Route::Address => self.redial(chat_id, privkey.clone()).await,
-                Route::Relay(RelayRoute {
+                Route::Relay(Rendezvous {
                     server,
                     token,
                     hosting: false,
@@ -358,7 +358,7 @@ impl ChatManager {
                     self.connect_via_relay(&server, &token, Some(chat_id), privkey.clone())
                         .await
                 }
-                Route::Relay(RelayRoute { server, token, .. }) => {
+                Route::Relay(Rendezvous { server, token, .. }) => {
                     let was_hosting = self.is_hosting;
                     let started = self
                         .start_host_via_relay(&server, Some(token), privkey.clone())

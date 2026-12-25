@@ -407,8 +407,6 @@ impl PartyState {
             self.persist_blob_refcount(hash, refcount);
         }
         self.record_file_ref(actor, &meta, location, dm_peer);
-        let detail = format!("shared {} again", source.name);
-        self.record_audit(actor, "file.share", &detail);
         Ok(envelope)
     }
 
@@ -460,6 +458,10 @@ impl PartyState {
         }
 
         let name = entry.name.clone();
+        let before = match member {
+            Some(target) => entry.grants.get(&target).copied(),
+            None => Some(entry.default_perms),
+        };
         let detail = {
             let r = &mut self.file_refs[index];
             match member {
@@ -473,8 +475,11 @@ impl PartyState {
                 }
             }
         };
+        if before == Some(perms) {
+            return Ok(detail);
+        }
         self.persist_file_ref(&self.file_refs[index]);
-        self.record_audit(actor, "file.permissions", &detail);
+        self.audit_unless_own(actor, entry.uploader, "file.permissions", &detail);
         Ok(detail)
     }
 
@@ -548,12 +553,26 @@ impl PartyState {
         if !self.effective_perms(actor, &entry).delete {
             return Err("you do not have permission to delete this file".to_string());
         }
-        self.file_refs.remove(index);
-        self.delete_file_ref_row(entry.id);
-        self.release_blob(hash);
+        self.drop_file_ref(index);
         let detail = format!("deleted file {}", entry.name);
-        self.record_audit(actor, "file.delete", &detail);
+        self.audit_unless_own(actor, entry.uploader, "file.delete", &detail);
         Ok(detail)
+    }
+
+    /// Remove one share, and the bytes with it when nothing else holds them.
+    pub(super) fn drop_file_ref(&mut self, index: usize) {
+        let entry = self.file_refs.remove(index);
+        self.delete_file_ref_row(entry.id);
+        self.release_blob(&entry.hash);
+    }
+
+    /// Record what someone did to another member's file. What members do with
+    /// their own is not governance, and let anyone push the actions that are
+    /// out of the log (audit SRV-09).
+    fn audit_unless_own(&mut self, actor: Uuid, uploader: Uuid, action: &str, detail: &str) {
+        if actor != uploader {
+            self.record_audit(actor, action, detail);
+        }
     }
 
     /// Every file `member` may see (same rule as downloading), newest first.

@@ -134,6 +134,17 @@ struct PendingRelay {
 
 type PendingMap = Arc<Mutex<HashMap<String, PendingRelay>>>;
 
+/// Where and how to meet a peer through a relay.
+#[derive(Debug, Clone)]
+pub struct RelayRoute {
+    pub server: String,
+    pub token: String,
+    /// Always stay bridged: register without the punch capability, so neither
+    /// side is sent the other's public or LAN address (PRIV-03). One side
+    /// asking is enough, since the server only punches when both can.
+    pub hide_address: bool,
+}
+
 /// How the rendezvous ended up connecting the two peers.
 #[derive(Debug)]
 enum RelayStream {
@@ -225,8 +236,7 @@ pub async fn serve_relay(listener: TcpListener, wait_timeout: Duration) -> Resul
 
 #[allow(clippy::too_many_arguments)]
 pub async fn run_host_session_via_relay(
-    relay_server: &str,
-    token: &str,
+    route: &RelayRoute,
     privkey: rsa::PrivateKey,
     to_app_tx: tokio::sync::mpsc::UnboundedSender<crate::types::SessionEvent>,
     from_app_rx: tokio::sync::mpsc::UnboundedReceiver<crate::core::ProtocolMessage>,
@@ -235,8 +245,7 @@ pub async fn run_host_session_via_relay(
     chat_id: uuid::Uuid,
     connection_password: Option<String>,
 ) -> Result<()> {
-    let (mut stream, peer_label) =
-        label_stream(host_on_relay(relay_server, token).await?, relay_server);
+    let (mut stream, peer_label) = label_stream(host_on_relay(route).await?, &route.server);
     crate::network::session::run_host_session_over_stream(
         &mut stream,
         peer_label,
@@ -258,8 +267,7 @@ pub async fn run_host_session_via_relay(
 /// stopped working with nobody told; so the same code is registered again, as it is after
 /// the relay restarts or the connection to it drops. Only a relay that never accepted the
 /// code at all is an error.
-async fn host_on_relay(relay_server: &str, token: &str) -> Result<RelayStream> {
-    let punch = !punching_disabled_by_env();
+async fn host_on_relay(route: &RelayRoute) -> Result<RelayStream> {
     let mut registered = false;
     let mut failures = 0u32;
     loop {
@@ -268,7 +276,7 @@ async fn host_on_relay(relay_server: &str, token: &str) -> Result<RelayStream> {
         // would never report the end of the wait.
         let attempt = tokio::time::timeout(
             RELAY_WAIT_TIMEOUT + RELAY_HELLO_TIMEOUT,
-            connect_to_relay_with(relay_server, token, true, punch),
+            connect_to_relay(route, true),
         )
         .await;
         let error = match attempt {
@@ -297,8 +305,7 @@ async fn host_on_relay(relay_server: &str, token: &str) -> Result<RelayStream> {
 
 #[allow(clippy::too_many_arguments)]
 pub async fn run_client_session_via_relay(
-    relay_server: &str,
-    token: &str,
+    route: &RelayRoute,
     privkey: rsa::PrivateKey,
     to_app_tx: tokio::sync::mpsc::UnboundedSender<crate::types::SessionEvent>,
     from_app_rx: tokio::sync::mpsc::UnboundedReceiver<crate::core::ProtocolMessage>,
@@ -307,10 +314,8 @@ pub async fn run_client_session_via_relay(
     chat_id: uuid::Uuid,
     connection_password: Option<String>,
 ) -> Result<()> {
-    let (mut stream, peer_label) = label_stream(
-        connect_to_relay(relay_server, token, false).await?,
-        relay_server,
-    );
+    let (mut stream, peer_label) =
+        label_stream(connect_to_relay(route, false).await?, &route.server);
     crate::network::session::run_client_session_over_stream(
         &mut stream,
         peer_label,
@@ -340,8 +345,9 @@ fn label_stream(stream: RelayStream, relay_server: &str) -> (TcpStream, String) 
     }
 }
 
-async fn connect_to_relay(relay_server: &str, token: &str, as_host: bool) -> Result<RelayStream> {
-    connect_to_relay_with(relay_server, token, as_host, !punching_disabled_by_env()).await
+async fn connect_to_relay(route: &RelayRoute, as_host: bool) -> Result<RelayStream> {
+    let try_punch = !route.hide_address && !punching_disabled_by_env();
+    connect_to_relay_with(&route.server, &route.token, as_host, try_punch).await
 }
 
 /// Errors from one registration attempt, split by whether legacy mode could help.
@@ -1344,7 +1350,12 @@ mod tests {
         let token = generate_relay_token();
         let host = {
             let (relay, token) = (relay.clone(), token.clone());
-            tokio::spawn(async move { host_on_relay(&relay, &token).await })
+            let route = RelayRoute {
+                server: relay,
+                token,
+                hide_address: false,
+            };
+            tokio::spawn(async move { host_on_relay(&route).await })
         };
         // Several of the relay's waits later.
         tokio::time::sleep(Duration::from_millis(1100)).await;

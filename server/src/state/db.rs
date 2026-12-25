@@ -241,7 +241,26 @@ impl PartyState {
                 conn,
                 "INSERT INTO audit (at, actor, action, detail) VALUES (?1, ?2, ?3, ?4)",
                 params![r.at as i64, r.actor.to_string(), r.action, r.detail],
+            )?;
+            execute_cached(
+                conn,
+                "DELETE FROM audit WHERE id <= ?1",
+                params![conn.last_insert_rowid() - MAX_AUDIT_ROWS],
             )
+        });
+    }
+
+    /// Store a member who was removed, or banned.
+    pub(super) fn persist_removed(&self, m: &Member, banned: bool) {
+        self.mirror("persist removed party member", |conn| {
+            atomically(conn, |conn| {
+                insert_member_row(conn, m.id, &m.username, m.fingerprint.as_deref(), m.role)?;
+                execute_cached(
+                    conn,
+                    "UPDATE members SET removed = ?1 WHERE id = ?2",
+                    params![if banned { "banned" } else { "removed" }, m.id.to_string()],
+                )
+            })
         });
     }
 
@@ -296,25 +315,38 @@ impl PartyState {
         let resident = self.resident_history;
 
         let mut members = HashMap::new();
+        let mut removed = HashMap::new();
         {
-            let mut stmt = conn.prepare("SELECT id, username, fingerprint, role FROM members")?;
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            let mut stmt =
+                conn.prepare("SELECT id, username, fingerprint, role, removed FROM members")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })?;
             for row in rows {
-                let (id, username, fingerprint, role): (String, String, Option<String>, String) =
-                    row?;
+                let (id, username, fingerprint, role, state) = row?;
                 let id = Uuid::parse_str(&id)?;
-                members.insert(
+                let member = Member {
                     id,
-                    Member {
-                        id,
-                        username,
-                        fingerprint,
-                        online: false,
-                        // An unparseable role falls back to the least
-                        // privileged value: a damaged row must not grant authority.
-                        role: serde_json::from_str(&role).unwrap_or(Role::Guest),
-                    },
-                );
+                    username,
+                    fingerprint,
+                    online: false,
+                    // An unparseable role falls back to the least
+                    // privileged value: a damaged row must not grant authority.
+                    role: serde_json::from_str(&role).unwrap_or(Role::Guest),
+                };
+                if state.is_empty() {
+                    members.insert(id, member);
+                } else {
+                    // Any other value than "removed" is a ban (fail closed).
+                    let banned = state != "removed";
+                    removed.insert(id, RemovedMember { member, banned });
+                }
             }
         }
 
@@ -416,14 +448,14 @@ impl PartyState {
                 let uploader = Uuid::parse_str(&uploader)?;
                 let location = Uuid::parse_str(&location)?;
                 // Not a column: the thread id is derived from its two members.
-                let dm_peer = (is_dm != 0)
-                    .then(|| {
-                        members
-                            .keys()
-                            .copied()
-                            .find(|m| messenger_core::party::dm_thread_id(uploader, *m) == location)
-                    })
-                    .flatten();
+                let dm_peer =
+                    (is_dm != 0)
+                        .then(|| {
+                            members.keys().chain(removed.keys()).copied().find(|m| {
+                                messenger_core::party::dm_thread_id(uploader, *m) == location
+                            })
+                        })
+                        .flatten();
                 file_refs.push(FileRef {
                     id: Uuid::parse_str(&id)?,
                     // An unparseable grant falls back to the default.
@@ -465,6 +497,7 @@ impl PartyState {
         }
 
         self.members = members;
+        self.removed = removed;
         self.channels = channels;
         self.dm_threads = dm_threads;
         self.blobs = blobs;
@@ -536,6 +569,8 @@ pub(super) fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
     // answer on a database that already has them.
     for sql in [
         "ALTER TABLE members ADD COLUMN role TEXT NOT NULL DEFAULT '\"Member\"'",
+        // Empty for a member; "removed" or "banned" for someone who is not.
+        "ALTER TABLE members ADD COLUMN removed TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE channels ADD COLUMN members TEXT NOT NULL DEFAULT '[]'",
         // Give legacy (hash, location)-keyed rows a per-share id (`randomblob`
         // is per row; 32 undashed hex characters parse as a UUID).
@@ -565,6 +600,8 @@ pub(super) fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
 /// - **WAL** appends to a log and lets readers proceed alongside the writer.
 /// - **`synchronous=NORMAL`** syncs at checkpoints: safe against an app crash; a
 ///   power cut can lose the last few commits, never corrupt the database.
+/// - **`secure_delete`** overwrites deleted rows, so a deleted message is not
+///   left readable in the file's free space.
 /// - **`busy_timeout`** waits out an external reader's lock (a backup, a shell).
 /// - The statement cache holds every statement this module issues.
 pub(super) fn configure_connection(conn: &Connection) -> rusqlite::Result<()> {
@@ -575,6 +612,7 @@ pub(super) fn configure_connection(conn: &Connection) -> rusqlite::Result<()> {
     }
     conn.execute_batch(
         "PRAGMA synchronous = NORMAL;
+         PRAGMA secure_delete = ON;
          PRAGMA busy_timeout = 5000;
          PRAGMA foreign_keys = ON;",
     )?;

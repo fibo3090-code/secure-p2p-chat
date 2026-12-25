@@ -44,6 +44,7 @@ const settings = {
   auto_accept_files: false,
   auto_connect: false,
   enable_mdns: false,
+  hide_address_on_relay: false,
   identity_backed_up_at: null,
 };
 
@@ -114,6 +115,7 @@ describe("Settings", () => {
     ["UPnP port mapping", "enable_upnp"],
     ["Reconnect contacts on startup", "auto_connect"],
     ["LAN peer discovery (mDNS)", "enable_mdns"],
+    ["Hide my IP address behind relays", "hide_address_on_relay"],
     ["Auto-accept incoming files", "auto_accept_files"],
   ])("%s writes %s and only that", async (label, key) => {
     const api = installApi({ getSettings: settings });

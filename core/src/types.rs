@@ -501,6 +501,11 @@ pub struct Config {
     pub enable_upnp: bool,
     #[serde(default)]
     pub relay_server: Option<String>,
+    /// With a relay in between, never connect directly, so the other person
+    /// does not learn this machine's address. Off by default: direct is faster
+    /// and spares the relay the traffic.
+    #[serde(default)]
+    pub hide_address_on_relay: bool,
     /// RFC 3339 time of the last identity backup, so the app can say "never
     /// backed up".
     #[serde(default)]
@@ -569,6 +574,7 @@ impl Default for Config {
             notification_content: NotificationContent::SenderOnly,
             enable_upnp: false,
             relay_server: None,
+            hide_address_on_relay: false,
             identity_backed_up_at: None,
         }
     }

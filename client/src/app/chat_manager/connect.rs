@@ -319,12 +319,11 @@ impl ChatManager {
 
         let relay_token = token.unwrap_or_else(generate_relay_token);
         let chat_id = Uuid::new_v4();
-        let (server, session_token) = (relay_server.to_string(), relay_token.clone());
+        let route = self.relay_route(relay_server, &relay_token);
         let password = self.connection_password.clone();
         self.spawn_session(chat_id, "Relay hosting stopped", move |ch| async move {
             run_host_session_via_relay(
-                &server,
-                &session_token,
+                &route,
                 privkey,
                 ch.to_app_tx,
                 ch.from_app_rx,
@@ -335,7 +334,7 @@ impl ChatManager {
             )
             .await
         });
-        self.meta_mut(chat_id).relay = Some(links::RelayRoute {
+        self.meta_mut(chat_id).relay = Some(links::Rendezvous {
             server: relay_server.to_string(),
             token: relay_token.clone(),
             hosting: true,
@@ -410,12 +409,19 @@ impl ChatManager {
             .await
     }
 
-    /// Dial the direct candidates in order, falling back to `relay`
-    /// (`(server, token)`) only when none of them accepts a connection.
+    fn relay_route(&self, server: &str, token: &str) -> RelayRoute {
+        RelayRoute {
+            server: server.to_string(),
+            token: token.to_string(),
+            hide_address: self.config.hide_address_on_relay,
+        }
+    }
+
+    /// Dial the direct candidates in order, falling back to `relay` only when none of them accepts a connection.
     async fn dial_candidates(
         &mut self,
         targets: Vec<(String, u16)>,
-        relay: Option<(String, String)>,
+        relay: Option<RelayRoute>,
         existing_chat_id: Option<Uuid>,
         privkey: RsaPrivateKey,
     ) -> Result<Uuid> {
@@ -455,17 +461,16 @@ impl ChatManager {
         privkey: RsaPrivateKey,
     ) -> Result<Uuid> {
         let chat_id = existing_chat_id.unwrap_or_else(Uuid::new_v4);
-        let (server, token) = (relay_server.to_string(), token.to_string());
-        let route = links::RelayRoute {
-            server: server.clone(),
-            token: token.clone(),
+        let route = self.relay_route(relay_server, token);
+        let rendezvous = links::Rendezvous {
+            server: relay_server.to_string(),
+            token: token.to_string(),
             hosting: false,
         };
         let password = self.dial_password.clone();
         self.spawn_session(chat_id, "Relay connection failed", move |ch| async move {
             run_client_session_via_relay(
-                &server,
-                &token,
+                &route,
                 privkey,
                 ch.to_app_tx,
                 ch.from_app_rx,
@@ -478,7 +483,7 @@ impl ChatManager {
         });
         let meta = self.meta_mut(chat_id);
         meta.outgoing = true;
-        meta.relay = Some(route);
+        meta.relay = Some(rendezvous);
         self.prepare_outgoing_chat(
             chat_id,
             format!("Relay via {}", relay_server),
@@ -581,9 +586,12 @@ impl ChatManager {
 
         let relay = contact
             .relay_server
-            .clone()
-            .zip(contact.relay_token.clone());
-        let chat_id = if !candidates.is_empty() {
+            .as_deref()
+            .zip(contact.relay_token.as_deref())
+            .map(|(server, token)| self.relay_route(server, token));
+        // Dialling directly would show them the address the setting hides.
+        let relay_only = relay.as_ref().is_some_and(|r| r.hide_address);
+        let chat_id = if !candidates.is_empty() && !relay_only {
             tracing::info!(%contact_id, candidates = candidates.len(), relay = relay.is_some(), "Connecting to contact by address");
             // The relay rides along as the fallback: a saved address goes
             // stale when the peer changes networks (NET-12).

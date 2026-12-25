@@ -105,6 +105,13 @@ pub enum TuiCommand {
         username: String,
         role: String,
     },
+    /// Remove a member, and with `ban` refuse their identity from now on.
+    PartyRemove {
+        username: String,
+        ban: bool,
+    },
+    /// Lift a ban by name, or ask who is banned.
+    PartyUnban(Option<String>),
     /// Change a channel's access: `<#channel> <public|private|locked|announce> [members…]`.
     PartyChannelAccess {
         channel: String,
@@ -247,6 +254,21 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "party-role",
         ":party-role <username> <guest|member|admin>",
         "Change a member's role (admins only)",
+    ),
+    (
+        "party-kick",
+        ":party-kick <username>",
+        "Remove a member; they may join again (admins only)",
+    ),
+    (
+        "party-ban",
+        ":party-ban <username>",
+        "Remove a member and refuse their identity (admins only)",
+    ),
+    (
+        "party-unban",
+        ":party-unban [username]",
+        "Lift a ban, or list who is banned (admins only)",
     ),
     (
         "party-channel-access",
@@ -514,6 +536,15 @@ pub fn parse_command(raw: &str) -> std::result::Result<TuiCommand, String> {
             username: a.word()?.to_string(),
             role: a.word()?.to_ascii_lowercase(),
         },
+        "party-kick" => C::PartyRemove {
+            username: a.text()?,
+            ban: false,
+        },
+        "party-ban" => C::PartyRemove {
+            username: a.text()?,
+            ban: true,
+        },
+        "party-unban" => C::PartyUnban(a.text().ok()),
         "party-channel-access" => C::PartyChannelAccess {
             channel: a.word()?.trim_start_matches('#').to_string(),
             kind: a.word()?.to_ascii_lowercase(),
@@ -577,6 +608,7 @@ pub fn settings_keys() -> &'static [&'static str] {
         "auto-accept",
         "auto-host",
         "upnp",
+        "hide-ip",
         "listen-port",
     ]
 }

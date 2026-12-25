@@ -542,7 +542,7 @@ fn a_change_the_database_refuses_is_undone_and_not_confirmed() {
         let extra = s.create_channel("extra").unwrap().id;
         let file = s
             .post_file(
-                owner,
+                bob,
                 extra,
                 "a.txt".into(),
                 "text/plain".into(),
@@ -556,6 +556,13 @@ fn a_change_the_database_refuses_is_undone_and_not_confirmed() {
         let role = s.role_of(bob);
         let sql = |s: &PartyState, sql: &str| s.db.as_ref().unwrap().execute_batch(sql).unwrap();
         sql(&s, failure);
+        // Sharing is not audited, so its own rows have to fail.
+        sql(
+            &s,
+            &failure
+                .replace("refuse", "refuse_share")
+                .replace("ON audit", "ON file_refs"),
+        );
 
         let none = FilePermissions::none();
         let refused = [
@@ -597,7 +604,7 @@ fn a_change_the_database_refuses_is_undone_and_not_confirmed() {
         assert!(s.db.as_ref().unwrap().is_autocommit(), "left open");
 
         // The disk recovers: what is on it matches, and changes work again.
-        sql(&s, "DROP TRIGGER refuse;");
+        sql(&s, "DROP TRIGGER refuse; DROP TRIGGER refuse_share;");
         s.set_role(owner, bob, Role::Admin).unwrap();
         s.set_role(owner, bob, role).unwrap();
         drop(s);
@@ -3420,4 +3427,259 @@ fn listings_have_their_own_budget() {
         .count();
     assert!((200..1000).contains(&allowed), "{allowed}");
     s.check_write_rate(member, 1).unwrap();
+}
+
+// ---------------------------------------------------------------- moderation
+
+fn fp(c: char) -> Option<String> {
+    Some(c.to_string().repeat(64))
+}
+
+fn text_of(env: &messenger_core::party::Envelope) -> &str {
+    match &env.payload {
+        MessagePayload::Text(t) => t,
+        _ => "",
+    }
+}
+
+/// A ban refuses the identity whatever name it picks, is answered before the
+/// password is looked at, and survives a restart; lifting it lets them back in
+/// as an ordinary member.
+#[test]
+fn a_ban_holds_across_a_restart_and_can_be_lifted() {
+    let (dir, mut state) = disk_state();
+    let owner = join_owner(&mut state, "owner");
+    let bob = state.join("bob", None, fp('b')).unwrap();
+    state.set_role(owner, bob, Role::Admin).unwrap();
+    state.remove_member(owner, bob, true).unwrap();
+    drop(state);
+
+    let mut state = PartyState::load("Srv", Some("secret-pass".into()), dir.path()).unwrap();
+    assert!(state.members().iter().all(|m| m.id != bob));
+    assert!(matches!(
+        state.join("robert", Some("wrong"), fp('b')),
+        Err(JoinError::Banned)
+    ));
+    let banned = state.banned(owner).unwrap();
+    assert_eq!(banned.len(), 1);
+    assert_eq!((banned[0].id, banned[0].username.as_str()), (bob, "bob"));
+
+    state.unban(owner, bob).unwrap();
+    assert!(state.banned(owner).unwrap().is_empty());
+    assert!(state.unban(owner, bob).is_err(), "nothing left to lift");
+    let back = state.join("bob", Some("secret-pass"), fp('b')).unwrap();
+    assert_eq!(back, bob, "the same identity keeps its history");
+    assert_eq!(state.role_of(back), Role::Member, "but not its role");
+}
+
+/// Removing without a ban: they may return, without what they had.
+#[test]
+fn a_removed_member_returns_without_role_or_private_channels() {
+    let (dir, mut state) = disk_state();
+    let owner = join_owner(&mut state, "owner");
+    let bob = state.join("bob", None, fp('b')).unwrap();
+    let den = state
+        .create_channel_of_kind(owner, "den", ChannelKind::Private, vec![bob])
+        .unwrap();
+    assert!(state.member_can_read_channel(bob, den.id));
+    state.remove_member(owner, bob, false).unwrap();
+    assert!(!state.member_can_read_channel(bob, den.id));
+    assert!(state.banned(owner).unwrap().is_empty());
+    drop(state);
+
+    let mut state = PartyState::load("Srv", None, dir.path()).unwrap();
+    assert_eq!(state.join("bob", None, fp('b')).unwrap(), bob);
+    assert!(!state.member_can_read_channel(bob, den.id));
+}
+
+#[test]
+fn nobody_removes_a_peer_a_superior_or_themselves() {
+    let mut state = PartyState::new("Srv", None);
+    let owner = join_owner(&mut state, "owner");
+    let ada = state.join("ada", None, None).unwrap();
+    let eve = state.join("eve", None, None).unwrap();
+    let bob = state.join("bob", None, None).unwrap();
+    state.set_role(owner, ada, Role::Admin).unwrap();
+    state.set_role(owner, eve, Role::Admin).unwrap();
+    for (actor, target) in [
+        (ada, owner),
+        (ada, eve),
+        (ada, ada),
+        (owner, owner),
+        (bob, eve),
+    ] {
+        assert!(state.remove_member(actor, target, true).is_err());
+    }
+    assert_eq!(state.members().len(), 4);
+    assert!(state.banned(bob).is_err(), "the ban list is for admins");
+    state.remove_member(ada, bob, true).unwrap();
+    assert!(state.unban(eve, bob).is_ok());
+}
+
+/// The operator's own setting is their way back in, so a ban cannot shut it.
+#[test]
+fn the_configured_owner_cannot_be_locked_out_by_a_ban() {
+    let (dir, mut state) = disk_state();
+    let squatter = join_owner(&mut state, "squatter");
+    let op = state.join("op", None, fp('a')).unwrap();
+    state.remove_member(squatter, op, true).unwrap();
+    drop(state);
+    let mut state = PartyState::load("Srv", None, dir.path()).unwrap();
+    assert!(state.join("op", None, fp('a')).is_err());
+    state.set_owner_fingerprint(fp('a'));
+    let back = state.join("op", None, fp('a')).unwrap();
+    assert_eq!(state.role_of(back), Role::Owner);
+}
+
+/// Who may delete what in a channel, and that the text is gone from memory,
+/// from a page read back from the database, and from the files on disk.
+#[test]
+fn a_deleted_message_leaves_a_marker_in_its_place() {
+    const SECRET: &str = "regrettable-words-3141592";
+    let (dir, mut state) = disk_state();
+    let owner = join_owner(&mut state, "owner");
+    let bob = state.join("bob", None, fp('b')).unwrap();
+    let eve = state.join("eve", None, fp('e')).unwrap();
+    let general = state.channels()[0].id;
+    let msg = state.post_message(bob, general, SECRET.into()).unwrap();
+    let theirs = state.post_message(owner, general, "rules".into()).unwrap();
+    // Push the message out of the resident tail: it must be found on disk.
+    for i in 0..300 {
+        state.post_message(eve, general, format!("m{i}")).unwrap();
+    }
+
+    assert!(state.delete_message(eve, general, msg.seq).is_err());
+    assert!(state.delete_message(bob, general, theirs.seq).is_err());
+    assert!(state.delete_message(owner, general, 0).is_err());
+    assert!(state.delete_message(owner, general, 9_999).is_err());
+    let audited = state.audit_log(owner, 500).unwrap().len();
+    let (gone, dm) = state.delete_message(bob, general, msg.seq).unwrap();
+    assert!(gone.is_deleted() && dm.is_none());
+    assert_eq!((gone.seq, gone.sender), (msg.seq, bob));
+    assert!(state.delete_message(bob, general, msg.seq).is_err());
+    assert_eq!(
+        state.audit_log(owner, 500).unwrap().len(),
+        audited,
+        "one's own deletions are not moderation"
+    );
+    // An admin over a lower role is, and is recorded without the content.
+    let last = state.post_message(eve, general, SECRET.into()).unwrap();
+    state.delete_message(owner, general, last.seq).unwrap();
+    let log = state.audit_log(owner, 1).unwrap();
+    assert_eq!(log[0].action, "message.delete");
+    assert!(!log[0].detail.contains(SECRET));
+
+    let page = state.history_since(owner, general, 0);
+    assert!(page[0].is_deleted(), "{}", text_of(&page[0]));
+    assert_eq!(text_of(&page[1]), "rules");
+    drop(state);
+    for entry in std::fs::read_dir(dir.path()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(
+                !bytes.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()),
+                "the text is still in {}",
+                path.display()
+            );
+        }
+    }
+    let state = PartyState::load("Srv", None, dir.path()).unwrap();
+    assert!(state.history_since(owner, general, 0)[0].is_deleted());
+}
+
+/// A DM is deleted by its author only: not by the other side, and no admin can
+/// even learn it exists.
+#[test]
+fn a_direct_message_is_deleted_by_its_author_alone() {
+    let (_dir, mut state) = disk_state();
+    let owner = join_owner(&mut state, "owner");
+    let bob = state.join("bob", None, fp('b')).unwrap();
+    let eve = state.join("eve", None, fp('e')).unwrap();
+    let env = state.post_dm(bob, eve, "psst".into()).unwrap();
+    let as_admin = state.delete_message(owner, env.channel, env.seq);
+    assert_eq!(as_admin.unwrap_err(), "that message no longer exists");
+    assert!(state.delete_message(eve, env.channel, env.seq).is_err());
+    let (gone, peer) = state.delete_message(bob, env.channel, env.seq).unwrap();
+    assert!(gone.is_deleted());
+    assert_eq!(peer, Some(eve));
+}
+
+/// Deleting the message that shared a file withdraws the file with it.
+#[test]
+fn deleting_a_file_message_withdraws_the_file() {
+    let (_dir, mut state) = disk_state();
+    let _owner = join_owner(&mut state, "owner");
+    let bob = state.join("bob", None, fp('b')).unwrap();
+    let general = state.channels()[0].id;
+    let env = state
+        .post_file(
+            bob,
+            general,
+            "a.txt".into(),
+            "text/plain".into(),
+            b"abc".to_vec(),
+        )
+        .unwrap();
+    assert_eq!(state.files_for(bob).len(), 1);
+    state.delete_message(bob, general, env.seq).unwrap();
+    assert!(state.files_for(bob).is_empty());
+    let MessagePayload::File(meta) = env.payload else {
+        panic!("a file message")
+    };
+    assert!(state.blob_bytes(&meta.hash).is_none(), "bytes released");
+}
+
+/// A member cannot push real entries out of the log with their own files.
+#[test]
+fn a_members_own_files_do_not_fill_the_audit_log() {
+    let (_dir, mut state) = disk_state();
+    let owner = join_owner(&mut state, "owner");
+    let bob = state.join("bob", None, fp('b')).unwrap();
+    let general = state.channels()[0].id;
+    let before = state.audit_log(owner, 500).unwrap().len();
+    for i in 0..5u8 {
+        let env = state
+            .post_file(bob, general, "f".into(), "text/plain".into(), vec![i; 3])
+            .unwrap();
+        let MessagePayload::File(meta) = env.payload else {
+            panic!("a file message")
+        };
+        state.delete_file(bob, &meta.hash, general).unwrap();
+    }
+    assert_eq!(state.audit_log(owner, 500).unwrap().len(), before);
+}
+
+/// The same for moderation: a ban or a deletion the database did not keep would
+/// come back at the next restart, so it is refused and undone at once.
+#[test]
+fn moderation_the_database_refuses_is_undone_and_not_confirmed() {
+    let (_dir, mut s) = disk_state();
+    let owner = join_owner(&mut s, "owner");
+    let bob = s.join("bob", None, fp('b')).unwrap();
+    let eve = s.join("eve", None, fp('e')).unwrap();
+    let general = s.default_channel();
+    let msg = s.post_message(bob, general, "hello".into()).unwrap();
+    s.remove_member(owner, eve, true).unwrap();
+    let sql = |s: &PartyState, sql: &str| s.db.as_ref().unwrap().execute_batch(sql).unwrap();
+    sql(
+        &s,
+        "CREATE TRIGGER refuse BEFORE INSERT ON audit
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+    );
+
+    for err in [
+        s.remove_member(owner, bob, true).unwrap_err(),
+        s.unban(owner, eve).unwrap_err(),
+        s.delete_message(owner, general, msg.seq).unwrap_err(),
+    ] {
+        assert!(err.contains("could not save this change"), "{err}");
+    }
+    assert!(s.members().iter().any(|m| m.id == bob && m.online));
+    assert_eq!(s.banned(owner).unwrap().len(), 1);
+    assert_eq!(text_of(&s.history_since(owner, general, 0)[0]), "hello");
+
+    sql(&s, "DROP TRIGGER refuse;");
+    s.remove_member(owner, bob, true).unwrap();
+    assert_eq!(s.banned(owner).unwrap().len(), 2);
 }

@@ -564,6 +564,74 @@ impl TuiApp {
         }
     }
 
+    pub(super) fn cmd_party_remove(&mut self, username: String, ban: bool) {
+        let Some(id) = self.require_party() else {
+            return;
+        };
+        match self.party_member_id(id, &username) {
+            Some(member) => {
+                let result = self.party_manager.remove_member(id, member, ban);
+                let doing = if ban { "Banning" } else { "Removing" };
+                self.toast_party_result(result, format!("{doing} {username}…"));
+            }
+            None => self.toast(ToastLevel::Error, format!("No member called '{username}'")),
+        }
+    }
+
+    pub(super) fn cmd_party_unban(&mut self, username: Option<String>) {
+        let Some(id) = self.require_party() else {
+            return;
+        };
+        let Some(username) = username else {
+            self.party_bans_wanted = Some(id);
+            let result = self.party_manager.refresh_banned(id);
+            self.toast_party_result(result, "Asking who is banned…".into());
+            return;
+        };
+        let found = self.party_manager.server(id).and_then(|s| {
+            s.banned
+                .iter()
+                .flatten()
+                .find(|m| m.username.to_lowercase() == username.to_lowercase())
+                .map(|m| m.id)
+        });
+        match found {
+            Some(member) => {
+                let result = self.party_manager.unban(id, member);
+                self.toast_party_result(result, format!("Lifting the ban on {username}…"));
+            }
+            None => self.toast(
+                ToastLevel::Error,
+                format!(
+                    "'{username}' is not in the list of banned members — \
+                     run :party-unban alone to refresh it"
+                ),
+            ),
+        }
+    }
+
+    /// Show the ban list `:party-unban` asked for, once it has arrived.
+    pub(super) fn poll_party_bans(&mut self) {
+        let Some(id) = self.party_bans_wanted else {
+            return;
+        };
+        let Some(conn) = self.party_manager.server(id) else {
+            self.party_bans_wanted = None;
+            return;
+        };
+        let Some(banned) = &conn.banned else {
+            return;
+        };
+        let names: Vec<&str> = banned.iter().map(|m| m.username.as_str()).collect();
+        let text = if names.is_empty() {
+            "Nobody is banned".to_string()
+        } else {
+            format!("Banned: {}", names.join(", "))
+        };
+        self.party_bans_wanted = None;
+        self.toast(ToastLevel::Info, text);
+    }
+
     pub(super) fn cmd_party_channel_access(
         &mut self,
         channel: String,
