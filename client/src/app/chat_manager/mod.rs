@@ -176,6 +176,12 @@ pub struct ChatManager {
     /// Outgoing texts awaiting `TextSendComplete`, FIFO per session:
     /// `(chat_id, message_id)`.
     pending_text_sends: HashMap<Uuid, VecDeque<(Uuid, Uuid)>>,
+    /// Receipts owed for messages not on disk yet (see [`delivery`]).
+    receipts: delivery::ReceiptLedger,
+    /// What is known about each live session (see [`links`]).
+    session_meta: HashMap<Uuid, links::SessionMeta>,
+    /// Conversations whose connection was lost and is being dialled again.
+    lost_links: HashMap<Uuid, links::LostLink>,
     /// Sent messages awaiting the peer's receipt:
     /// `(session_id, wire seq)` → `(chat_id, message_id)`.
     awaiting_ack: HashMap<(Uuid, u64), (Uuid, Uuid)>,
@@ -184,9 +190,11 @@ pub struct ChatManager {
     /// Open spool files for incoming transfers, keyed by transfer id. Written
     /// by the session's own task, not by the manager.
     incoming_files: HashMap<Uuid, Arc<spool::Spool>>,
-    /// Held incoming offers whose `FileEnd` already arrived (value: its wire
-    /// seq, for the receipt), until accepted or declined.
-    pending_file_end: HashMap<Uuid, u64>,
+    /// Held incoming offers whose `FileEnd` already arrived, until accepted or
+    /// declined. The value is its wire seq, for the receipt — `None` once the
+    /// session it came on is gone: on another one that number names some other
+    /// frame.
+    pending_file_end: HashMap<Uuid, Option<u64>>,
     /// Incoming transfers being written to disk off the manager (PERF-07):
     /// every byte has arrived, `finalize` (fsync + rename) is running on a
     /// blocking thread, and its outcome comes back on `finalized`.
@@ -855,7 +863,21 @@ impl ChatManager {
         self.said_goodbye.remove(&session_id);
         self.session_epoch = self.session_epoch.wrapping_add(1);
         self.pending_text_sends.remove(&session_id);
-        self.pending_file_sends.remove(&session_id);
+        // A send nobody failed yet would stay "active" for ever, and refuse
+        // every later file in the conversation.
+        self.fail_pending_file_sends(session_id, "connection lost");
+        self.drop_receipts_for_session(session_id);
+        let chat_id = self.chat_for_session(session_id);
+        for (id, seq) in self.pending_file_end.iter_mut() {
+            if self
+                .active_transfers
+                .get(id)
+                .is_some_and(|t| t.chat_id == chat_id)
+            {
+                *seq = None;
+            }
+        }
+        self.session_meta.remove(&session_id);
         self.awaiting_ack.retain(|(sid, _), _| *sid != session_id);
     }
 
@@ -866,11 +888,17 @@ impl ChatManager {
     /// history instead, irreversibly — TUI-15.)
     pub fn disconnect_chat(&mut self, chat_id: Uuid) -> bool {
         let session = self.session_for_chat(chat_id);
+        // The user hung up, or gave up waiting for a lost connection to come
+        // back: no dialling back either way.
+        let conversation = self.chat_for_session(session);
+        let was_reconnecting = self.lost_links.contains_key(&conversation);
+        self.forget_lost_link(conversation);
         if !self.sessions.contains_key(&session) {
-            return false;
+            return was_reconnecting;
         }
-        // The user hung up: no "X disconnected" for it.
+        // Nor any "X disconnected" for it.
         self.quiet_sessions.insert(session);
+        self.release_saved_receipts();
         // Tell the peer it was on purpose. The session writes the `Bye` and
         // ends on its own; it is cut loose from this manager now, and only
         // aborted if it has not finished shortly.
@@ -897,6 +925,9 @@ impl ChatManager {
     /// themselves once their `Bye` is written; a shell gives them a moment
     /// (see [`GOODBYE_GRACE`]) before the process exits.
     pub fn say_goodbye_to_all(&mut self) -> usize {
+        // The closing save has just run: what it covered is acknowledged
+        // before we leave, or the peers would send it all again.
+        self.release_saved_receipts();
         let sessions: Vec<Uuid> = self.ready_sessions.iter().copied().collect();
         sessions
             .into_iter()
@@ -968,6 +999,7 @@ impl ChatManager {
             self.stop_listener(chat_id);
             return;
         }
+        self.forget_lost_link(chat_id);
         let session_id = self.session_for_chat(chat_id);
         // Callers may name either end (the TUI's rejection passes the session
         // id), so incoming conversations served by that session go too.
@@ -1041,6 +1073,8 @@ impl ChatManager {
         self.incoming_streams.clear();
         self.pending_text_sends.clear();
         self.awaiting_ack.clear();
+        self.session_meta.clear();
+        self.lost_links.clear();
         self.incoming_text_messages.clear();
         self.toasts.clear();
         self.fingerprint_verification_requests.clear();
@@ -1170,15 +1204,19 @@ impl Drop for ChatManager {
 
 mod connect;
 mod contacts;
+mod delivery;
 mod events;
 mod files;
 mod invites;
+mod links;
 mod spool;
 mod text;
 pub use text::{SendOutcome, MAX_QUEUED_BYTES_PER_CHAT, MAX_QUEUED_MESSAGES_PER_CHAT};
 
 #[cfg(test)]
 mod adversarial_tests;
+#[cfg(test)]
+mod reliability_tests;
 #[cfg(test)]
 mod test_support;
 #[cfg(test)]

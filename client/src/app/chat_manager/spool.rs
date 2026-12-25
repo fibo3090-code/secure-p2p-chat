@@ -9,6 +9,7 @@
 //! them, and the session reads no further than a few of them ahead
 //! (`network::INBOUND_CHUNKS_IN_FLIGHT`), so a slow disk slows the sender.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -36,6 +37,7 @@ pub(super) struct Spool {
     problem: Mutex<Option<SpoolProblem>>,
     received: AtomicU64,
     allowance: AtomicU64,
+    path: PathBuf,
 }
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -46,9 +48,10 @@ impl Spool {
     /// `allowance`: how much may be written before the spool stops itself.
     pub(super) fn new(file: IncomingFileSync, allowance: u64) -> Self {
         Self {
+            path: file.spool_path().to_path_buf(),
+            received: AtomicU64::new(file.bytes_received()),
             file: Mutex::new(Some(file)),
             problem: Mutex::new(None),
-            received: AtomicU64::new(0),
             allowance: AtomicU64::new(allowance),
         }
     }
@@ -73,6 +76,11 @@ impl Spool {
                 *locked(&self.problem) = Some(SpoolProblem::WriteFailed(e.to_string()));
             }
         }
+    }
+
+    /// Where the bytes are.
+    pub(super) fn spool_path(&self) -> &Path {
+        &self.path
     }
 
     pub(super) fn received(&self) -> u64 {

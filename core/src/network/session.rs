@@ -1391,12 +1391,27 @@ const REKEY_MESSAGE_COUNT: u64 = 100;
 /// …or after this long, whichever comes first.
 const REKEY_TIME_INTERVAL: Duration = Duration::from_secs(300);
 
-/// How long the peer may stay silent before the session is considered dead.
+/// How long a peer that announced no keep-alive interval may stay silent before the
+/// session is considered dead: apps older than [`ProtocolMessage::Presence`] ping every
+/// 120 s.
 const RECV_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Keep-alive pings run well inside the peer's idle window, so a quiet but healthy
-/// session is never torn down.
-const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(120);
+/// session is never torn down. Announced to the peer in [`ProtocolMessage::Presence`].
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+
+/// The least silence that ends a session with a peer that announced its interval. Four
+/// missed pings, and long enough for TCP's retransmission backoff to carry a session
+/// across a network cut of about half a minute.
+const MIN_PRESENCE_WINDOW: Duration = Duration::from_secs(60);
+
+/// How long a peer that pings every `interval_secs` may stay silent. Never longer than
+/// the window for peers that announce nothing, whatever interval is claimed.
+fn presence_window(interval_secs: u32, longest: Duration) -> Duration {
+    Duration::from_secs(u64::from(interval_secs) * 4)
+        .max(MIN_PRESENCE_WINDOW)
+        .min(longest)
+}
 
 /// Inbound frames that may complete and wait while a write is blocked before the loop
 /// stops reading (see [`write_while_reading`]); bounds a peer that never reads.
@@ -1410,6 +1425,10 @@ pub const INBOUND_CHUNKS_IN_FLIGHT: usize = 32;
 /// What a received frame means for the loop.
 enum Received {
     Continue,
+    /// The peer said how often it can be heard from.
+    Presence {
+        interval_secs: u32,
+    },
     /// File data, to hand to the app with the slot it occupies.
     Chunk {
         chunk: Vec<u8>,
@@ -1613,6 +1632,11 @@ where
             }
             // Keep-alive only; not surfaced to the app.
             ProtocolMessage::Ping { .. } => tracing::trace!("Keep-alive ping received"),
+            // Also handed to the app: a peer that sends anything has accepted us.
+            msg @ ProtocolMessage::Presence { interval_secs, .. } => {
+                let _ = self.to_app_tx.send(SessionEvent::MessageReceived(msg));
+                return Ok(Received::Presence { interval_secs });
+            }
             // The peer is leaving on purpose: tell the app (so the end reads as
             // their choice, not a lost connection) and stop reading.
             msg @ ProtocolMessage::Bye { .. } => {
@@ -1650,12 +1674,18 @@ where
 /// full, and the peer drains it only by reading; if both stop reading while writing
 /// (crossing transfers), both deadlock. [`MAX_FRAMES_HELD_DURING_WRITE`] bounds what a
 /// peer that never reads can make us hold; reading also stops after a read error.
+///
+/// `None` when `idle` ran out first: the peer went silent while the write was blocked on
+/// it. A dead network never fails a blocked write (TCP retries for a quarter of an hour),
+/// so without this a session cut in the middle of a file stayed "connected" that long.
 async fn write_while_reading<W, F, R>(
     write: W,
+    mut idle: std::pin::Pin<&mut tokio::time::Sleep>,
+    idle_window: Duration,
     pending_read: &mut std::pin::Pin<Box<F>>,
     restart_read: impl Fn(R) -> F,
     inbox: &mut std::collections::VecDeque<std::io::Result<Vec<u8>>>,
-) -> W::Output
+) -> Option<W::Output>
 where
     W: std::future::Future,
     F: std::future::Future<Output = (R, std::io::Result<Vec<u8>>)>,
@@ -1666,11 +1696,16 @@ where
             inbox.len() < MAX_FRAMES_HELD_DURING_WRITE && !matches!(inbox.back(), Some(Err(_)));
         let reader = tokio::select! {
             biased;
-            out = &mut write => return out,
+            out = &mut write => return Some(out),
             (reader, frame) = pending_read.as_mut(), if reading => {
+                if frame.is_ok() {
+                    idle.as_mut().reset(tokio::time::Instant::now() + idle_window);
+                }
                 inbox.push_back(frame);
                 reader
             }
+            // Only while listening: with the inbox full the silence is ours.
+            _ = idle.as_mut(), if reading => return None,
         };
         *pending_read = Box::pin(restart_read(reader));
     }
@@ -1732,6 +1767,13 @@ where
     // socket, which is seen at once; one that vanished is still bounded.
     let idle = tokio::time::sleep(FINGERPRINT_CONFIRM_TIMEOUT + recv_idle_timeout);
     tokio::pin!(idle);
+    // Shortened once the peer announces how often it pings.
+    let mut idle_window = recv_idle_timeout;
+    // Our own announcement goes out before anything else.
+    let mut announcement = Some(ProtocolMessage::Presence {
+        interval_secs: u32::try_from(keepalive_interval.as_secs()).unwrap_or(u32::MAX),
+        seq: 0,
+    });
 
     // Held before a frame is taken in, since only decrypting it tells whether it
     // is a chunk. Without one the loop stops reading but still writes, so
@@ -1744,21 +1786,22 @@ where
             slot = slots.clone().try_acquire_owned().ok();
         }
         // Frames that completed during a write are handled first, in order.
-        let waiting = if slot.is_some() {
+        let waiting = if slot.is_some() && announcement.is_none() {
             inbox.pop_front()
         } else {
             None
         };
-        let event = match waiting {
-            Some(frame) => LoopEvent::Frame(frame),
-            None => {
+        let event = match (announcement.take(), waiting) {
+            (Some(msg), _) => LoopEvent::Send(msg),
+            (None, Some(frame)) => LoopEvent::Frame(frame),
+            (None, None) => {
                 let mut finished = None;
                 let event = tokio::select! {
                     // Not reading is our doing, not the peer's silence.
                     Ok(free) = slots.clone().acquire_owned(), if slot.is_none() => {
                         slot = Some(free);
                         idle.as_mut()
-                            .reset(tokio::time::Instant::now() + recv_idle_timeout);
+                            .reset(tokio::time::Instant::now() + idle_window);
                         continue;
                     }
                     (reader, frame) = &mut pending_read, if slot.is_some() => {
@@ -1781,12 +1824,23 @@ where
             }
         };
 
+        if slot.is_none() {
+            // Not read lately, so not heard: a blocked write must not take the
+            // time spent waiting for the disk for the peer's silence.
+            idle.as_mut()
+                .reset(tokio::time::Instant::now() + idle_window);
+        }
+
         let written = match event {
             LoopEvent::Frame(Ok(encrypted)) => {
+                let received = transport.receive(&encrypted)?;
+                if let Received::Presence { interval_secs } = received {
+                    idle_window = presence_window(interval_secs, recv_idle_timeout);
+                }
                 idle.as_mut()
-                    .reset(tokio::time::Instant::now() + recv_idle_timeout);
-                match transport.receive(&encrypted)? {
-                    Received::Continue => continue,
+                    .reset(tokio::time::Instant::now() + idle_window);
+                match received {
+                    Received::Continue | Received::Presence { .. } => continue,
                     Received::Chunk { chunk, seq } => {
                         if let Some(held) = slot.take() {
                             let slot = ChunkSlot::new(held);
@@ -1811,9 +1865,10 @@ where
                 break;
             }
             LoopEvent::IdleTimeout => {
-                let err_msg = format!("Receive idle timeout ({}s)", recv_idle_timeout.as_secs());
-                tracing::warn!("{}", err_msg);
-                let _ = to_app_tx.send(SessionEvent::Error(err_msg));
+                // An ordinary lost connection: `Disconnected` below says so. Reported
+                // as an error as well, it raised an alarm about a session the user
+                // may already have replaced.
+                tracing::warn!("Nothing from the peer for {}s", idle_window.as_secs());
                 break;
             }
             // Our side is leaving: the farewell is the last frame written.
@@ -1826,6 +1881,8 @@ where
             LoopEvent::Send(msg) => {
                 write_while_reading(
                     transport.send(msg),
+                    idle.as_mut(),
+                    idle_window,
                     &mut pending_read,
                     read_frame,
                     &mut inbox,
@@ -1835,6 +1892,8 @@ where
             LoopEvent::KeepAlive => {
                 write_while_reading(
                     transport.keep_alive(),
+                    idle.as_mut(),
+                    idle_window,
                     &mut pending_read,
                     read_frame,
                     &mut inbox,
@@ -1842,10 +1901,17 @@ where
                 .await
             }
         };
-        if let Err(e) = written {
-            tracing::error!("{}", e);
-            let _ = to_app_tx.send(SessionEvent::Error(e.to_string()));
-            break;
+        match written {
+            Some(Ok(())) => {}
+            Some(Err(e)) => {
+                tracing::error!("{}", e);
+                let _ = to_app_tx.send(SessionEvent::Error(e.to_string()));
+                break;
+            }
+            None => {
+                tracing::warn!("The peer went silent while a frame was waiting on it");
+                break;
+            }
         }
     }
 
@@ -2250,9 +2316,12 @@ mod tests {
             let mut read = Box::pin(next_frame(rx));
             let mut inbox = VecDeque::new();
             let blocked = std::future::pending::<()>();
+            let window = Duration::from_secs(60);
+            let idle = tokio::time::sleep(window);
+            tokio::pin!(idle);
             let held = tokio::time::timeout(
                 Duration::from_millis(200),
-                write_while_reading(blocked, &mut read, next_frame, &mut inbox),
+                write_while_reading(blocked, idle, window, &mut read, next_frame, &mut inbox),
             )
             .await;
             assert!(held.is_err(), "a blocked write returned");
@@ -2284,9 +2353,107 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
             "written"
         };
-        let out = write_while_reading(write, &mut read, next_frame, &mut inbox).await;
-        assert_eq!(out, "written");
+        let window = Duration::from_secs(60);
+        let idle = tokio::time::sleep(window);
+        tokio::pin!(idle);
+        let out = write_while_reading(write, idle, window, &mut read, next_frame, &mut inbox).await;
+        assert_eq!(out, Some("written"));
         assert_eq!(inbox.len(), 1);
+    }
+
+    /// A network that dies in the middle of a file leaves the write blocked,
+    /// and TCP keeps retrying it for a quarter of an hour: the silence of the
+    /// peer has to end it. A peer that is slow to read but still pings keeps
+    /// the write alive.
+    #[tokio::test]
+    async fn a_blocked_write_ends_with_the_peers_silence_not_before() {
+        use std::collections::VecDeque;
+        let window = Duration::from_millis(300);
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut read = Box::pin(next_frame(rx));
+        let mut inbox = VecDeque::new();
+        let idle = tokio::time::sleep(window);
+        tokio::pin!(idle);
+        let pings = tokio::spawn(async move {
+            for i in 0..4u8 {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                tx.send(Ok(vec![i])).unwrap();
+            }
+            // Silent from here on, the socket still open.
+            std::future::pending::<()>().await;
+            drop(tx);
+        });
+        let started = Instant::now();
+        let blocked = std::future::pending::<()>();
+        let out = tokio::time::timeout(
+            Duration::from_secs(10),
+            write_while_reading(blocked, idle, window, &mut read, next_frame, &mut inbox),
+        )
+        .await
+        .expect("a dead peer held the write for ever");
+        assert!(out.is_none());
+        assert_eq!(inbox.len(), 4);
+        assert!(
+            started.elapsed() >= Duration::from_millis(600),
+            "ended while the peer was still heard from"
+        );
+        pings.abort();
+    }
+
+    /// The silence allowed after an announcement: four intervals, at least a
+    /// minute (a half-minute network cut must not end a session), and never
+    /// longer than for a peer that announces nothing.
+    #[test]
+    fn the_presence_window_is_bounded_both_ways() {
+        let secs = |interval| presence_window(interval, RECV_IDLE_TIMEOUT).as_secs();
+        assert_eq!(secs(KEEPALIVE_INTERVAL.as_secs() as u32), 60);
+        assert_eq!(secs(0), 60);
+        assert_eq!(secs(30), 120);
+        assert_eq!(secs(u32::MAX), RECV_IDLE_TIMEOUT.as_secs());
+    }
+
+    /// The first frame of the loop announces our interval, and the peer's
+    /// announcement reaches the app (it proves the peer accepted us).
+    #[tokio::test]
+    async fn presence_is_announced_first_and_surfaced() {
+        let key: [u8; 32] = rand::random();
+        let aad = b"transport".to_vec();
+        let ours = AesCipher::new_with_role(&key, NonceRole::Host).unwrap();
+        let theirs = AesCipher::new_with_role(&key, NonceRole::Client).unwrap();
+        let (loop_stream, mut peer) = tokio::io::duplex(4096);
+        let (to_app_tx, mut to_app_rx) = mpsc::unbounded_channel();
+        let (_from_app_tx, from_app_rx) = mpsc::unbounded_channel();
+        let (_file_tx, file_rx) = mpsc::channel(1);
+        let loop_aad = aad.clone();
+        let handle = tokio::spawn(async move {
+            run_message_loop(loop_stream, ours, loop_aad, to_app_tx, from_app_rx, file_rx).await
+        });
+        let first = recv_packet(&mut peer).await.unwrap();
+        let first = theirs.decrypt_from_peer(&first, Some(&aad)).unwrap();
+        assert!(matches!(
+            ProtocolMessage::from_plain_bytes(&first),
+            Some(ProtocolMessage::Presence { seq: 1, .. })
+        ));
+        let hello = ProtocolMessage::Presence {
+            interval_secs: 15,
+            seq: 1,
+        };
+        send_packet(
+            &mut peer,
+            &theirs.encrypt(&hello.to_plain_bytes(), Some(&aad)),
+        )
+        .await
+        .unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(5), to_app_rx.recv())
+            .await
+            .unwrap();
+        assert!(matches!(
+            event,
+            Some(SessionEvent::MessageReceived(
+                ProtocolMessage::Presence { .. }
+            ))
+        ));
+        handle.abort();
     }
 
     /// A keep-alive is a frame like any other: it takes the next wire seq, or
@@ -2480,8 +2647,8 @@ mod tests {
     }
 
     /// Dead-peer detection, which nothing tested: once the peer has spoken,
-    /// silence longer than the idle window ends the session with an error the
-    /// app can show — a peer that vanished without closing its socket (a
+    /// silence longer than the idle window ends the session as a lost one (no
+    /// alarm: it may already have been replaced) — a peer that vanished without closing its socket (a
     /// laptop lid, a dropped Wi-Fi) must not leave a conversation reading as
     /// connected. The longer first-frame window (NET-10) must not leak past
     /// the first frame. Timers shrunk with the debug-only hooks.
@@ -2530,16 +2697,12 @@ mod tests {
             started.elapsed() >= std::time::Duration::from_millis(1500),
             "the session ended before the idle window ran out"
         );
-        let mut idle_reported = false;
+        let mut ended = false;
         while let Ok(ev) = to_app_rx.try_recv() {
-            if let SessionEvent::Error(e) = ev {
-                idle_reported |= e.contains("idle timeout");
-            }
+            ended |= matches!(ev, SessionEvent::Disconnected);
+            assert!(!matches!(ev, SessionEvent::Error(_)), "{ev:?}");
         }
-        assert!(
-            idle_reported,
-            "the idle timeout was not reported to the app"
-        );
+        assert!(ended, "the end of the session was not reported to the app");
         drop(peer_stream);
     }
 

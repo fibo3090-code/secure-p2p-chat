@@ -1519,6 +1519,9 @@ impl Harness {
                 timestamp: chrono::Utc::now(),
                 delivered: true,
                 queued_for: None,
+                awaiting_receipt: false,
+                failed: false,
+                sent_at: None,
             });
         });
         (chat, msg)
@@ -2734,6 +2737,9 @@ fn the_desktop_diagnostics_bundle_carries_no_secrets() {
             timestamp: chrono::Utc::now(),
             delivered: true,
             queued_for: None,
+            awaiting_receipt: false,
+            failed: false,
+            sent_at: None,
         });
     });
     let bundle = h.ipc("export_diagnostics", json!({})).expect("export");
@@ -2800,16 +2806,19 @@ fn the_diagnostics_bundle_carries_the_app_log() {
 // ── The core flow, over IPC ─────────────────────────────────────────────────
 
 impl Harness {
-    /// One poll-loop tick for the P2P side: drain session events, then
-    /// publish the head fingerprint prompt the way the loop does.
+    /// One poll-loop tick for the P2P side: drain session events, save what
+    /// changed (a receipt waits for that), then publish the head fingerprint
+    /// prompt the way the loop does.
     fn tick(&self) {
         let ctx = crate::PollContext::from_bridge(&self.bridge());
         let manager = self.bridge().manager.clone();
-        let prompt = tauri::async_runtime::block_on(async move {
+        let (prompt, sig) = tauri::async_runtime::block_on(async move {
             let mut m = manager.lock().await;
             m.poll_session_events();
-            m.pending_fingerprint().cloned()
+            (m.pending_fingerprint().cloned(), crate::state_signature(&m))
         });
+        let long_ago = std::time::Instant::now() - crate::HISTORY_SAVE_MIN_INTERVAL;
+        tauri::async_runtime::block_on(ctx.save_history_if_changed(sig, long_ago));
         let handle = self._app.handle().clone();
         ctx.publish_fingerprint_prompt(&handle, prompt, &mut self.last_prompt.borrow_mut());
     }

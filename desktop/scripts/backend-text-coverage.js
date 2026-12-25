@@ -40,6 +40,7 @@ const INTERNAL = [
   /^unknown (role|channel kind): /,
   /^no destination given$/,
   /^server asked for verification$/,
+  /^(not a spool of this download folder|not a regular file|the spool is incomplete)$/, // logged; the toast says the file is gone
   /^name a channel or a member$/, // the app always names one
   /^no window is configured$/, // start-up only: there is no window to show it in
 ];

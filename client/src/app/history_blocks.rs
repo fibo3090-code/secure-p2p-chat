@@ -359,6 +359,9 @@ mod tests {
             timestamp: chrono::Utc::now(),
             delivered: false,
             queued_for: None,
+            awaiting_receipt: false,
+            failed: false,
+            sent_at: None,
         }
     }
 

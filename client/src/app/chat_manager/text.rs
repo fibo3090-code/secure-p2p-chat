@@ -41,6 +41,11 @@ pub enum SendOutcome {
     Queued,
 }
 
+/// A message's timestamp as it travels: what tells a resend from a new message.
+fn wire_time(written_at: chrono::DateTime<chrono::Utc>) -> u64 {
+    u64::try_from(written_at.timestamp_millis()).unwrap_or(0)
+}
+
 /// Longest a large message may take to arrive, however steadily it trickles.
 pub(super) const INCOMING_TEXT_MAX_AGE: Duration = Duration::from_secs(600);
 
@@ -285,16 +290,24 @@ impl ChatManager {
         }
 
         let message_id = Uuid::new_v4();
+        let written_at = self
+            .chats
+            .get(&chat_id)
+            .map(Self::next_message_time)
+            .unwrap_or_else(chrono::Utc::now);
         self.transmit_text(
             actual_session_chat_id,
             chat_id,
             message_id,
             &text,
-            crate::util::current_timestamp_millis(),
+            wire_time(written_at),
         )?;
         if let Some(chat) = self.chats.get_mut(&chat_id) {
-            chat.messages
-                .push(Message::sent(message_id, MessageContent::Text { text }));
+            chat.messages.push(Message {
+                timestamp: written_at,
+                awaiting_receipt: true,
+                ..Message::sent(message_id, MessageContent::Text { text })
+            });
         }
         Ok(())
     }
@@ -392,11 +405,10 @@ impl ChatManager {
             .chats
             .get_mut(&chat_id)
             .ok_or_else(|| anyhow!("Chat not found for sending message"))?;
-        chat.messages.push(Message::queued(
-            Uuid::new_v4(),
-            MessageContent::Text { text },
-            fingerprint,
-        ));
+        chat.messages.push(Message {
+            timestamp: Self::next_message_time(chat),
+            ..Message::queued(Uuid::new_v4(), MessageContent::Text { text }, fingerprint)
+        });
         Ok(SendOutcome::Queued)
     }
 
@@ -439,8 +451,8 @@ impl ChatManager {
             else {
                 continue;
             };
-            let millis = u64::try_from(written_at.timestamp_millis()).unwrap_or(0);
-            if let Err(e) = self.transmit_text(session_id, chat_id, message_id, &text, millis) {
+            let sent_at = wire_time(written_at);
+            if let Err(e) = self.transmit_text(session_id, chat_id, message_id, &text, sent_at) {
                 // The rest stay queued for the next session, in order.
                 tracing::warn!(%chat_id, "Stopped sending queued messages: {e}");
                 break;
@@ -482,23 +494,16 @@ impl ChatManager {
         if !(self.sessions.contains_key(&session) && self.ready_sessions.contains(&session)) {
             bail!("Not connected — the message will be sent when they reconnect.");
         }
-        let text = self
+        let (text, written_at) = self
             .chats
             .get(&chat_id)
             .and_then(|c| c.messages.iter().find(|m| m.id == message_id))
             .and_then(|m| match (&m.queued_for, &m.content) {
-                (Some(_), MessageContent::Text { text }) => Some(text.clone()),
+                (Some(_), MessageContent::Text { text }) => Some((text.clone(), m.timestamp)),
                 _ => None,
             })
             .ok_or_else(|| anyhow!("That message is not waiting to be sent."))?;
-        // Stamped now: it is being sent now, on purpose.
-        self.transmit_text(
-            session,
-            chat_id,
-            message_id,
-            &text,
-            crate::util::current_timestamp_millis(),
-        )?;
+        self.transmit_text(session, chat_id, message_id, &text, wire_time(written_at))?;
         self.mark_sent(chat_id, message_id);
         Ok(())
     }
@@ -530,6 +535,7 @@ impl ChatManager {
             .and_then(|c| c.messages.iter_mut().find(|m| m.id == message_id))
         {
             m.queued_for = None;
+            m.awaiting_receipt = true;
         }
     }
 

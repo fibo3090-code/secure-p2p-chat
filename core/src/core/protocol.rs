@@ -84,6 +84,13 @@ pub enum ProtocolMessage {
     /// — is reported as lost, not as the peer leaving. Older peers drop the
     /// unknown tag and see the close that follows.
     Bye { seq: u64 },
+
+    /// "You will hear from me at least every `interval_secs` seconds": the
+    /// first frame of the message loop. A receiver that knows it can call a
+    /// silent connection dead after a few missed intervals instead of the five
+    /// minutes that peers pinging every two minutes need. Older peers drop the
+    /// unknown tag and keep their own long window.
+    Presence { interval_secs: u32, seq: u64 },
 }
 
 impl std::fmt::Debug for ProtocolMessage {
@@ -140,6 +147,11 @@ impl std::fmt::Debug for ProtocolMessage {
             Self::FileEnd { seq } => f.debug_struct("FileEnd").field("seq", seq).finish(),
             Self::FileCancel { seq } => f.debug_struct("FileCancel").field("seq", seq).finish(),
             Self::Bye { seq } => f.debug_struct("Bye").field("seq", seq).finish(),
+            Self::Presence { interval_secs, seq } => f
+                .debug_struct("Presence")
+                .field("seq", seq)
+                .field("interval_secs", interval_secs)
+                .finish(),
             Self::Ping { seq } => f.debug_struct("Ping").field("seq", seq).finish(),
             Self::TypingStart { seq } => f.debug_struct("TypingStart").field("seq", seq).finish(),
             Self::TypingStop { seq } => f.debug_struct("TypingStop").field("seq", seq).finish(),
@@ -295,6 +307,7 @@ impl ProtocolMessage {
             | Self::Rekey { seq, .. }
             | Self::Ack { seq, .. }
             | Self::Profile { seq, .. }
+            | Self::Presence { seq, .. }
             | Self::Bye { seq } => Some(*seq),
             Self::Version { .. }
             | Self::EphemeralKey { .. }
@@ -318,6 +331,7 @@ impl ProtocolMessage {
             | Self::Rekey { seq, .. }
             | Self::Ack { seq, .. }
             | Self::Profile { seq, .. }
+            | Self::Presence { seq, .. }
             | Self::Bye { seq } => *seq = new_seq,
             Self::Version { .. }
             | Self::EphemeralKey { .. }
@@ -422,6 +436,11 @@ impl ProtocolMessage {
             Self::Bye { seq } => {
                 v.push(15u8);
                 v.extend_from_slice(&seq.to_be_bytes());
+            }
+            Self::Presence { interval_secs, seq } => {
+                v.push(16u8);
+                v.extend_from_slice(&seq.to_be_bytes());
+                v.extend_from_slice(&interval_secs.to_be_bytes());
             }
         }
         v
@@ -586,6 +605,10 @@ impl ProtocolMessage {
             5 => Self::FileEnd { seq: r.u64()? },
             12 => Self::FileCancel { seq: r.u64()? },
             15 => Self::Bye { seq: r.u64()? },
+            16 => Self::Presence {
+                seq: r.u64()?,
+                interval_secs: r.u32()?,
+            },
             6 => Self::Ping { seq: r.u64()? },
             7 => Self::TypingStart { seq: r.u64()? },
             8 => Self::TypingStop { seq: r.u64()? },
@@ -695,6 +718,22 @@ mod tests {
             name: "Zoë 🌍".to_string(),
             seq: 9,
         });
+    }
+
+    /// `Presence` is a tag, the sequence number and the interval, big-endian.
+    #[test]
+    fn presence_frame_layout() {
+        let frame = ProtocolMessage::Presence {
+            interval_secs: 15,
+            seq: 1,
+        };
+        assert_eq!(
+            frame.to_plain_bytes(),
+            [16, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 15]
+        );
+        assert_roundtrip(frame);
+        // Cut short, it is refused rather than read as a zero interval.
+        assert!(ProtocolMessage::from_plain_bytes(&[16, 0, 0, 0, 0, 0, 0, 0, 1, 0]).is_none());
     }
 
     /// `Bye` is a tag and a sequence number, nothing else.

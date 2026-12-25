@@ -224,7 +224,7 @@ function AppShell() {
     // holds fewer messages than have been asked for since.
     if (activeIdRef.current !== id || limitRef.current !== limit) return;
     const row = list.find((c) => c.id === id);
-    setActive(chatToContact(chat, row?.connected, row?.ready, row?.awaiting_peer, row?.name_from_peer));
+    setActive(chatToContact(chat, row?.connected, row?.ready, row?.awaiting_peer, row?.name_from_peer, row?.reconnecting));
   }, []);
 
   const refresh = useCallback(async () => {

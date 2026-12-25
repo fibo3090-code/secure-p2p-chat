@@ -676,6 +676,7 @@ fn ui_signature_from(mgr: &ChatManager, state_sig: u64) -> u64 {
     for id in mgr.chat_ids() {
         mgr.is_connected(&id).hash(&mut h);
         mgr.is_ready(&id).hash(&mut h);
+        mgr.is_reconnecting(&id).hash(&mut h);
     }
     // A dial that starts and fails between two polls leaves `is_connected`
     // false on both sides of it, but the webview fetched the conversation
@@ -945,6 +946,7 @@ impl PollContext {
         self.join_saved_parties(&mut state.memory).await;
         let party_sig = self.poll_parties(&mut state.memory).await;
         self.auto_reconnect_parties().await;
+        self.reconnect_lost_chats().await;
         if state.last_rehost.elapsed() >= REHOST_CHECK_INTERVAL {
             state.last_rehost = std::time::Instant::now();
             self.auto_rehost().await;
@@ -1219,6 +1221,25 @@ impl PollContext {
                     }
                 }
             });
+        }
+    }
+
+    /// Dial again the conversations whose connection was lost (see
+    /// `ChatManager::reconnect_lost`).
+    async fn reconnect_lost_chats(&self) {
+        let mut m = self.manager.lock().await;
+        if !m.reconnect_due() {
+            return;
+        }
+        let pk = {
+            let id = lock_identity(&self.identity);
+            if id.is_locked() {
+                return;
+            }
+            id.private_key().ok()
+        };
+        if let Some(pk) = pk {
+            m.reconnect_lost(&pk).await;
         }
     }
 

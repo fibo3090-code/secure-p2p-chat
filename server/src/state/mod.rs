@@ -655,18 +655,25 @@ impl PartyState {
         // The claim token stands in for the password: it is a stronger secret
         // than any password, and the operator needs no separate field for it.
         let claims_ownership = self.presents_owner_claim(password);
-        if !claims_ownership && !password_matches(self.password.as_deref(), password) {
-            return Err(JoinError::WrongPassword);
-        }
-
         // Members are never removed on disconnect, so a reconnecting identity
         // reuses its membership instead of hitting its own "username taken".
         let returning = fingerprint.as_deref().and_then(|fp| {
             self.members
                 .values()
                 .find(|m| m.fingerprint.as_deref() == Some(fp))
-                .map(|m| m.id)
+                .map(|m| (m.id, m.role))
         });
+        // The Owner proved their key in the handshake, and it already outranks
+        // the password. They joined with the one-time token, so their app has
+        // no password to rejoin with: every restart answered them "incorrect
+        // server password". Other members still need it — changing it is how
+        // an operator shuts them out.
+        let is_owner = matches!(returning, Some((_, Role::Owner)));
+        let returning = returning.map(|(id, _)| id);
+        if !claims_ownership && !is_owner && !password_matches(self.password.as_deref(), password) {
+            return Err(JoinError::WrongPassword);
+        }
+
         let id = match returning {
             Some(id) => {
                 self.set_online(id, true);

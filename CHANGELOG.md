@@ -44,6 +44,10 @@ predate tagged releases.
   encrypted session (`Bye`, tag 15), so the other side says "Bob
   disconnected"; a session that ends without one (a crash, a dropped network,
   an older version) says "Connection to Bob lost".
+- A connection that is lost comes back on its own. The app dials the contact,
+  the address or the relay code again, less and less often for about an hour,
+  into the same conversation; the conversation says so meanwhile.
+  **Disconnect**, blocking or deleting stops it.
 - A name a peer chose for themselves is marked as such ("Name chosen by them")
   until a saved contact confirms it.
 
@@ -60,6 +64,13 @@ predate tagged releases.
 
 ### Changed
 
+- A dead connection is noticed after about a minute instead of five
+  (`Presence`, tag 16), also in the middle of a file. Older versions keep the
+  five minutes. Community connections are watched too.
+- "Delivered" now means saved on the other person's disk, not only received.
+- A file says "Not sent" when its sending was cut short and "Sent — no
+  confirmation" when the connection ended before a receipt.
+- File sizes follow the interface language (Ko, Mo, Go in French).
 - A key accepted automatically (the auto-trust setting), without anyone
   comparing the safety code, no longer shows as **Verified**: the conversation
   says "Not compared", a contact saved from it starts **Unverified**, and it
@@ -108,6 +119,23 @@ predate tagged releases.
 
 ### Fixed
 
+- Messages could be lost. One in flight when the app closed or crashed, or
+  sent to a new contact who had not answered yet, read "Sent" for ever and was
+  never sent again; one received just before a crash was lost although its
+  sender saw "Delivered"; community posts in flight when the connection dropped
+  vanished from the screen. All of them are now sent again, and a repeat is
+  recognised and not shown twice.
+- A file received in full but not accepted yet was deleted at the next launch.
+- A peer who came back before their lost connection was noticed opened a second
+  conversation. There is one now, also when both people connect at once, and
+  duplicates left by earlier versions are joined without losing a message.
+- The owner of a community was refused with "incorrect server password" after
+  every restart. The server now recognises its owner by their key.
+- Blocking someone while sending them a file left the transfer running for ever
+  and refused every later one.
+- A relay code stopped working after five minutes of waiting, with nothing said;
+  an unknown code was reported as a firewall problem; and a failed relay
+  connection left an empty conversation behind.
 - The macOS app is now signed as a whole (ad hoc). Only its binary was, which
   makes a Mac with Apple silicon report a downloaded copy as "damaged" with no
   way to open it. macOS still asks you to approve the app once, because it is

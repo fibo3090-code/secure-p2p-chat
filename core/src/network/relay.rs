@@ -245,8 +245,7 @@ pub async fn run_host_session_via_relay(
     chat_id: uuid::Uuid,
     connection_password: Option<String>,
 ) -> Result<()> {
-    let (mut stream, peer_label) =
-        label_stream(connect_to_relay(route, true).await?, &route.server);
+    let (mut stream, peer_label) = label_stream(host_on_relay(route).await?, &route.server);
     crate::network::session::run_host_session_over_stream(
         &mut stream,
         peer_label,
@@ -261,6 +260,47 @@ pub async fn run_host_session_via_relay(
         connection_password,
     )
     .await
+}
+
+/// Wait on the relay for as long as the user keeps hosting. The relay itself drops a
+/// waiting slot after [`RELAY_WAIT_TIMEOUT`], and the code the user had shared then
+/// stopped working with nobody told; so the same code is registered again, as it is after
+/// the relay restarts or the connection to it drops. Only a relay that never accepted the
+/// code at all is an error.
+async fn host_on_relay(route: &RelayRoute) -> Result<RelayStream> {
+    let mut registered = false;
+    let mut failures = 0u32;
+    loop {
+        let started = std::time::Instant::now();
+        // Bounded from this side too: a relay that vanished without closing the socket
+        // would never report the end of the wait.
+        let attempt = tokio::time::timeout(
+            RELAY_WAIT_TIMEOUT + RELAY_HELLO_TIMEOUT,
+            connect_to_relay(route, true),
+        )
+        .await;
+        let error = match attempt {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(e)) => e,
+            Err(_) => anyhow!("the relay went silent"),
+        };
+        // Held for a while, or told so by the relay: the code was accepted.
+        let message = error.to_string();
+        if message.contains("wait timed out")
+            || message.contains("joiner dropped")
+            || started.elapsed() >= RELAY_HELLO_TIMEOUT
+        {
+            registered = true;
+            failures = 0;
+        } else {
+            failures += 1;
+        }
+        if !registered {
+            return Err(error);
+        }
+        tracing::info!(error = %message, "registering the relay code again");
+        tokio::time::sleep(Duration::from_secs(u64::from(failures.min(6)) * 5)).await;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1300,6 +1340,40 @@ mod tests {
             caps.local_addrs,
             vec![at_limit; crate::network::punch::MAX_PUNCH_CANDIDATES]
         );
+    }
+
+    /// The code a user shared keeps working while they wait, past the relay's own
+    /// limit on one registration.
+    #[tokio::test]
+    async fn a_waiting_host_outlives_the_relays_slot() {
+        let relay = start_relay_with_wait(Duration::from_millis(300)).await;
+        let token = generate_relay_token();
+        let host = {
+            let (relay, token) = (relay.clone(), token.clone());
+            let route = RelayRoute {
+                server: relay,
+                token,
+                hide_address: false,
+            };
+            tokio::spawn(async move { host_on_relay(&route).await })
+        };
+        // Several of the relay's waits later.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let mut joined = None;
+        for _ in 0..40 {
+            // Between two registrations the code is unknown for an instant.
+            if let Ok(s) = connect_to_relay_with(&relay, &token, false, false).await {
+                joined = Some(s);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(joined.is_some(), "the shared code stopped working");
+        tokio::time::timeout(Duration::from_secs(5), host)
+            .await
+            .expect("the host never paired")
+            .unwrap()
+            .unwrap();
     }
 
     /// Bridged sockets carry TCP keepalive, so a peer that vanished without a

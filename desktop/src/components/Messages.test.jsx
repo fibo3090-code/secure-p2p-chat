@@ -127,6 +127,23 @@ describe("ChatPane composer", () => {
     onStart: () => {},
   };
 
+  it("says what is known about a file that was sent, and no more", () => {
+    const file = (id, extra) => ({ kind: "file", id, from: "me", name: `${id}.pdf`, size: "1.0 KB", progress: 100, t: "10:00", ts: "2026-01-01T10:00:00Z", ...extra });
+    const { container } = render(<ChatPane {...base} contact={contactFixture({ state: "connected", trust: "verified", messages: [
+      file("saved", { delivered: true }), file("held", { awaiting: true }), file("unknown", {}), file("cut", { failed: true }),
+    ] })} />);
+    expect([...container.querySelectorAll(".file-where")].map((e) => e.textContent))
+      .toEqual(["Delivered", "Sent — not saved yet", "Sent — no confirmation", "Not sent"]);
+  });
+
+  it("says a lost connection is being dialled again, during and between attempts", () => {
+    for (const state of ["offline", "connecting"]) {
+      const { unmount } = render(<ChatPane {...base} contact={contactFixture({ state, trust: "verified", messages: [], reconnecting: true })} />);
+      expect(screen.getByRole("status").textContent).toMatch(/Trying to get it back/);
+      unmount();
+    }
+  });
+
   it("replaces the composer with an explanation when there is nobody to write to yet", () => {
     render(<ChatPane {...base} contact={contactFixture({ state: "offline", trust: "unverified", messages: [] })} />);
     // A send that cannot be delivered must never look like it worked: with no
