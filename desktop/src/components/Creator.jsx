@@ -2,7 +2,7 @@
 // wait for a peer (Host), or share/import an invite link (Invite).
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
-import { cx, Modal, Button, Input, PasswordInput } from "./ui.jsx";
+import { cx, FormError, Modal, Button, Input, PasswordInput } from "./ui.jsx";
 import { api, friendlyError } from "../lib/bridge.js";
 import { parsePort } from "../lib/parse.js";
 import { toast } from "../lib/toast.js";
@@ -409,8 +409,8 @@ export function Creator({ open, onClose, initialMode, initialRelay = false }) {
         </div>
       )}
 
-      {err && <div className="onb-err" style={{ marginTop: 12 }}><Icon name="alert" size={13} /> {err}</div>}
-      {note && <div className="creator-lead" style={{ marginTop: 12, color: "var(--success)" }}>{note}</div>}
+      <div style={{ marginTop: err ? 12 : 0 }}><FormError>{err}</FormError></div>
+      {note && <div className="creator-lead" role="status" style={{ marginTop: 12, color: "var(--success)" }}>{note}</div>}
 
       <div className="modal-foot">
         <span />

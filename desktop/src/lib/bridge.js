@@ -10,6 +10,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { folderOf } from "./parse.js";
 import { t, locale } from "../i18n/index.js";
+import { fmtBytes } from "./format.js";
 import { translateKnown } from "./backendText.js";
 
 // The gate is the Tauri host object, deliberately, and **not**
@@ -687,14 +688,6 @@ function msgText(c) {
   return c.text || "";
 }
 
-function human(n) {
-  if (n == null) return "";
-  const u = ["B", "KB", "MB", "GB"];
-  let i = 0;
-  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
-  return n.toFixed(i ? 1 : 0) + " " + u[i];
-}
-
 // Both adapters normalize kind/transport identically (backends emit either
 // casing across summary vs detail payloads) so a conversation keeps the same
 // shape whichever payload arrived last.
@@ -768,7 +761,7 @@ export function chatToContact(chat, connected, ready, awaitingPeer, nameFromPeer
       if (c.type === "file") {
         // hasPath gates the open/reveal actions — a file whose location was
         // never recorded (old history) renders as a plain card.
-        return { kind: "file", id: m.id, ts: m.timestamp, from: m.from_me ? "me" : "them", name: c.filename, size: human(c.size), progress: 100, t: fmtTime(m.timestamp), hasPath: !!c.path, path: c.path ? String(c.path) : "", dir: folderOf(c.path), delivered: !!m.delivered };
+        return { kind: "file", id: m.id, ts: m.timestamp, from: m.from_me ? "me" : "them", name: c.filename, size: fmtBytes(c.size), progress: 100, t: fmtTime(m.timestamp), hasPath: !!c.path, path: c.path ? String(c.path) : "", dir: folderOf(c.path), delivered: !!m.delivered };
       }
       return { id: m.id, ts: m.timestamp, from: m.from_me ? "me" : "them", text: msgText(c), t: fmtTime(m.timestamp), delivered: !!m.delivered,
         queued: queuedState(m, chat) };

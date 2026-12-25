@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 //
-// Typing re-renders the shell, which owns the draft. The conversation list is
-// memoised row by row so that a keystroke costs the same with one conversation
-// as with a thousand; that only holds while every prop a row compares is stable.
+// The message box owns its draft, so typing must not reach the shell or the
+// conversation list: a keystroke costs the same with one conversation as with a
+// thousand.
 
 import { it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";

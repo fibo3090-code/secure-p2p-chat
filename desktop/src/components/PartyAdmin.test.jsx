@@ -15,7 +15,6 @@ import {
   ChannelAccessDialog,
   FilePermissionsDialog,
   ShareFileDialog,
-  fmtBytes,
   kindIcon,
   KINDS,
   ROLES,
@@ -41,23 +40,6 @@ const server = {
   quota: { used: 284134, limit: 134217728, server_used: 284134, server_limit: 1073741824 },
   audit: [{ at: 1700000000000, actor_name: "you", action: "channel.create", detail: "created #random" }],
 };
-
-describe("fmtBytes", () => {
-  it("scales and keeps one decimal above the byte unit", () => {
-    expect(fmtBytes(0)).toBe("0 B");
-    expect(fmtBytes(999)).toBe("999 B");
-    expect(fmtBytes(1024)).toBe("1.0 KB");
-    expect(fmtBytes(9216)).toBe("9.0 KB");
-    // One decimal only while it still says something: 277.5 KB rounds.
-    expect(fmtBytes(284134)).toBe("277 KB");
-    expect(fmtBytes(1073741824)).toBe("1.0 GB");
-  });
-
-  it("returns nothing for an absent size rather than 'NaN'", () => {
-    expect(fmtBytes(null)).toBe("");
-    expect(fmtBytes(undefined)).toBe("");
-  });
-});
 
 describe("kindIcon", () => {
   it("has an icon for every channel kind the UI offers", () => {
@@ -92,7 +74,7 @@ describe("DrivePanel", () => {
     // A server-wide ceiling alone lets the first member to reach it deny the
     // feature to everyone else, so both numbers are shown.
     expect(document.querySelector(".drive-quota-l").textContent).toBe("277 KB of 128 MB used");
-    expect(document.querySelector(".drive-quota-s").textContent).toBe("Server: 277 KB / 1.0 GB");
+    expect(document.querySelector(".drive-quota-s").textContent).toBe("Server: 277 KB / 1 GB");
   });
 
   it("offers only the actions the member actually holds", () => {
@@ -102,17 +84,16 @@ describe("DrivePanel", () => {
     expect(screen.queryByTitle("Delete this file")).toBeNull();
   });
 
-  it("requires a second click to delete", async () => {
+  it("deletes only once the dialog is confirmed", async () => {
     const onDelete = vi.fn();
     render(<DrivePanel server={server} onDelete={onDelete} onDownload={() => {}} onShare={() => {}} onPermissions={() => {}} />);
-    const del = screen.getByTitle("Delete this file");
-    await userEvent.click(del);
+    await userEvent.click(screen.getByRole("button", { name: "Delete roadmap.pdf" }));
     expect(onDelete).not.toHaveBeenCalled();
 
-    // Armed: the title now explains what deleting does and does not do.
-    const armed = screen.getByTitle(/Click again to delete/);
-    expect(armed.getAttribute("title")).toMatch(/stays listed in the conversation/);
-    await userEvent.click(armed);
+    // The dialog says what deleting does and does not do.
+    const dialog = screen.getByRole("dialog", { name: "Delete this file" });
+    expect(dialog.textContent).toMatch(/stays listed in the conversation/);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
     expect(onDelete).toHaveBeenCalledWith(file);
   });
 

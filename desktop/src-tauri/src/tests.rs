@@ -3457,6 +3457,22 @@ fn a_release_build_does_not_log_at_debug_level_by_default() {
     assert!(crate::default_log_filter(true).contains("debug"));
 }
 
+/// A warning is not an "info": the front-end announces it and keeps it on
+/// screen longer, and it can only do that if it is told which one it got.
+#[test]
+fn each_toast_level_reaches_the_front_end_under_its_own_name() {
+    use messenger_core::types::ToastLevel;
+    let names = [
+        (ToastLevel::Info, "info"),
+        (ToastLevel::Success, "success"),
+        (ToastLevel::Warning, "warning"),
+        (ToastLevel::Error, "error"),
+    ];
+    for (level, name) in names {
+        assert_eq!(crate::toast_level_str(level), name);
+    }
+}
+
 /// The poll loop's own body, one tick at a time on the mock runtime: what the
 /// webview is told and what reaches disk. Each piece is tested on its own
 /// (`refresh_events`, `poll_delay`, the signatures); this pins that the loop

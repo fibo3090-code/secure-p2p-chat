@@ -260,7 +260,7 @@ describe("chatToContact", () => {
       ...chat,
       messages: [{ id: "f1", from_me: false, timestamp: 0, content: { type: "file", filename: "a.png", size: 2048, path: "/dl/a.png" } }],
     }, true).messages[0];
-    expect(withPath).toMatchObject({ kind: "file", name: "a.png", hasPath: true, size: "2.0 KB" });
+    expect(withPath).toMatchObject({ kind: "file", name: "a.png", hasPath: true, size: "2 KB" });
 
     // Old history has no path; the card must render as plain rather than
     // offering an open that cannot work.

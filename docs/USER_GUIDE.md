@@ -304,7 +304,7 @@ attacker relaying between you would produce two *different* codes.
 1. Call the other person (phone, video, or in person — not a chat message over
    the connection you are checking).
 2. Read the digits and the emoji aloud to each other.
-3. If they match exactly, accept: **Codes match — trust** in the desktop app,
+3. If they match exactly, accept: **The codes match** in the desktop app,
    `Ctrl+Y` in the terminal client.
 4. If they differ, **Reject** (`Ctrl+N` in the terminal client). Someone may
    be intercepting the connection. Reconnect and compare again, ideally over a

@@ -771,7 +771,8 @@ fn toast_level_str(l: ToastLevel) -> &'static str {
     match l {
         ToastLevel::Success => "success",
         ToastLevel::Error => "error",
-        ToastLevel::Warning | ToastLevel::Info => "info",
+        ToastLevel::Warning => "warning",
+        ToastLevel::Info => "info",
     }
 }
 

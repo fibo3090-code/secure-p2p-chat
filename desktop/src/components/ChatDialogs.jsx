@@ -24,7 +24,7 @@ export function RenameDialog({ target, onClose, onSubmit }) {
   return (
     <Modal open onClose={onClose} width={400} title={t("Rename conversation")} icon="edit">
       <div className="creator-pane">
-        <Input value={name} autoFocus onChange={(e) => setName(e.target.value)}
+        <Input value={name} autoFocus aria-label={t("Conversation name")} onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && name.trim() && onSubmit(target.id, name.trim())} />
         <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
           <Button variant="ghost" onClick={onClose}>{t("Cancel")}</Button>
@@ -75,12 +75,15 @@ const TRANSPORT_LABEL = {
   server: N_("Server (community)"),
 };
 
-export function InfoDialog({ target, onClose, onRename, onDelete, myFingerprint }) {
+export function InfoDialog({ target, onClose, onRename, onDelete, onDisconnect, onSaveContact, onBlock, myFingerprint }) {
   const { t } = useT();
   if (!target) return null;
   const fp = target.fingerprint || "";
   const transport = t(TRANSPORT_LABEL[target.transport] || TRANSPORT_LABEL.direct);
-  const verified = target.trust === "verified" || target.trust === "trusted";
+  const accepted = target.trust === "verified" || target.trust === "trusted";
+  // Accepted by the auto-trust setting: the key is pinned, but nobody compared
+  // anything, and this dialog is the last place that may claim they did.
+  const verified = accepted && !target.codeUnchecked;
   const online = target.state === "connected";
   // One place that answers "is this really them?" — the state, what it means,
   // and when the check happens. The chip and the thread note both lead here,
@@ -88,6 +91,9 @@ export function InfoDialog({ target, onClose, onRename, onDelete, myFingerprint 
   const trust = verified
     ? { cls: "is-ok", icon: "shieldCheck", h: t("Verified"),
       p: t("You compared safety codes with {name}. If their key ever changes, you'll be asked to check again before anything is sent.", { name: target.name }) }
+    : accepted
+      ? { cls: "is-pending", icon: "shieldAlert", h: t("Safety code not compared"),
+        p: t("{name}'s key was accepted automatically on the first connection, so nothing proves yet that it is really them. Compare the fingerprints below by voice or in person.", { name: target.name }) }
     : online
       ? { cls: "is-pending", icon: "shieldAlert", h: t("Not verified yet"),
         p: t("This connection hasn't been checked. The next time you connect, you'll both see a six-digit safety code — compare it by voice or in person before trusting it.") }
@@ -147,6 +153,21 @@ export function InfoDialog({ target, onClose, onRename, onDelete, myFingerprint 
           {onRename && !target.placeholder && (
             <button className="info-action" onClick={() => { onClose(); onRename(target); }}>
               <Icon name="edit" size={16} /> {t("Rename")}
+            </button>
+          )}
+          {onSaveContact && !target.placeholder && accepted && !target.isContact && (
+            <button className="info-action" onClick={() => { onClose(); onSaveContact(target); }}>
+              <Icon name="user" size={16} /> {t("Save to contacts")}
+            </button>
+          )}
+          {onDisconnect && !target.placeholder && online && (
+            <button className="info-action" onClick={() => { onClose(); onDisconnect(target); }}>
+              <Icon name="x" size={16} /> {t("Disconnect")}
+            </button>
+          )}
+          {onBlock && !target.placeholder && accepted && !target.blocked && (
+            <button className="info-action is-danger" onClick={() => { onClose(); onBlock(target); }}>
+              <Icon name="ban" size={16} /> {t("Block")}
             </button>
           )}
           {onDelete && (

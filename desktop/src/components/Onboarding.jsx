@@ -5,7 +5,7 @@
 import { Logo } from "./Logo.jsx";
 import { useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
-import { Button, PasswordInput } from "./ui.jsx";
+import { Button, FormError, PasswordInput } from "./ui.jsx";
 import { pwStrength, passwordFormError, FALLBACK_MIN_PASSWORD } from "../lib/password.js";
 import { friendlyError } from "../lib/bridge.js";
 import { useT } from "../i18n/I18n.jsx";
@@ -32,7 +32,7 @@ function Brand({ sub }) {
     <div className="brand">
       <span className="brand-mark"><Logo size={56} /></span>
       <div>
-        <div className="brand-name">P2PEM</div>
+        <h1 className="brand-name">P2PEM</h1>
         <div className="brand-sub">{sub || t("Encrypted peer-to-peer messenger")}</div>
       </div>
     </div>
@@ -47,7 +47,7 @@ export function BootScreen({ error, retrying, onRetry, fatal }) {
   const { t } = useT();
   if (fatal) {
     return (
-      <div className="onb-stage">
+      <main className="onb-stage">
         <div className="onb-card">
           <Brand sub={t("Your identity could not be opened")} />
           <div className="onb-p-min">
@@ -59,11 +59,11 @@ export function BootScreen({ error, retrying, onRetry, fatal }) {
           </div>
         </div>
         <div className="onb-footer-note">{t("Nothing has been changed or deleted")}</div>
-      </div>
+      </main>
     );
   }
   return (
-    <div className="onb-stage">
+    <main className="onb-stage">
       <div className="onb-card">
         <Brand sub={error ? t("Couldn't start") : t("Starting up")} />
         {error ? (
@@ -71,7 +71,7 @@ export function BootScreen({ error, retrying, onRetry, fatal }) {
             <div className="onb-p-min">
               {t("The app couldn't reach its secure backend. Your data is untouched — nothing is decrypted until this succeeds.")}
             </div>
-            <code className="onb-fp-code">{error}</code>
+            <code className="onb-fp-code" role="alert">{error}</code>
             <Button full icon="refresh" onClick={onRetry} disabled={retrying}>
               {retrying ? t("Retrying…") : t("Try again")}
             </Button>
@@ -87,7 +87,7 @@ export function BootScreen({ error, retrying, onRetry, fatal }) {
         )}
       </div>
       <div className="onb-footer-note">{t("Nothing decrypts until you unlock · keys never leave this device")}</div>
-    </div>
+    </main>
   );
 }
 
@@ -111,7 +111,7 @@ export function LockScreen({ onUnlock }) {
   }
 
   return (
-    <div className="onb-stage">
+    <main className="onb-stage">
       <form className="onb-card" onSubmit={submit}>
         <Brand />
         <div className="onb-p-min">{t("Enter your password to unlock your identity and history.")}</div>
@@ -129,7 +129,7 @@ export function LockScreen({ onUnlock }) {
         <LanguagePicker />
       </form>
       <div className="onb-footer-note">{t("Nothing decrypts until you unlock · keys never leave this device")}</div>
-    </div>
+    </main>
   );
 }
 
@@ -160,7 +160,7 @@ export function SetPasswordScreen({ minLength, onSet }) {
   }
 
   return (
-    <div className="onb-stage">
+    <main className="onb-stage">
       <form className="onb-card" onSubmit={submit}>
         <Brand sub={t("Secure your new identity")} />
         <div className="onb-p-min">
@@ -207,7 +207,7 @@ export function SetPasswordScreen({ minLength, onSet }) {
         <LanguagePicker />
       </form>
       <div className="onb-footer-note">{t("RSA + X25519 keys · generated locally")}</div>
-    </div>
+    </main>
   );
 }
 
@@ -233,7 +233,7 @@ export function BackupPrompt({ onExport, onSkip }) {
   }
 
   return (
-    <div className="onb-stage">
+    <main className="onb-stage">
       <div className="onb-card">
         <Brand sub={t("Back up your identity")} />
         <div className="onb-p-min">
@@ -244,7 +244,7 @@ export function BackupPrompt({ onExport, onSkip }) {
         </div>
         {done
           ? <code className="onb-fp-code">{t("Saved to {path}", { path: done })}</code>
-          : err && <span className="onb-err"><Icon name="alert" size={13} /> {err}</span>}
+          : <FormError>{err}</FormError>}
         {done ? (
           <Button full icon="check" onClick={onSkip}>{t("Done — open P2PEM")}</Button>
         ) : (
@@ -259,6 +259,6 @@ export function BackupPrompt({ onExport, onSkip }) {
         )}
       </div>
       <div className="onb-footer-note">{t("Settings › Your identity › Identity backup, any time")}</div>
-    </div>
+    </main>
   );
 }

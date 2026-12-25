@@ -196,6 +196,12 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # The interface translates Rust's sentences by matching them, so rewording
+      # one here silently puts English back on a French screen. The frontend job
+      # does not run on a Rust-only diff; this needs Node and no install.
+      - name: Backend sentences are translated
+        run: node desktop/scripts/backend-text-coverage.js
+
       # `core/fuzz` declares its own `[workspace]` on purpose — a sanitizer
       # build must never end up in the path of an ordinary `cargo build` — and
       # the consequence is that `--workspace` above does not reach it. So the
