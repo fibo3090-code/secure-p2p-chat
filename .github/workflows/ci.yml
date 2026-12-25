@@ -59,7 +59,7 @@ jobs:
     steps:
       - name: Checkout
         # actions/checkout v4
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -172,7 +172,7 @@ jobs:
     steps:
       - name: Checkout
         # actions/checkout v4
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -188,7 +188,7 @@ jobs:
 
       - name: Cache cargo
         # Swatinem/rust-cache v2
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
 
       - name: Format
         run: cargo fmt --all -- --check
@@ -229,7 +229,7 @@ jobs:
     steps:
       - name: Checkout
         # actions/checkout v4
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -258,7 +258,7 @@ jobs:
 
       - name: Cache cargo
         # Swatinem/rust-cache v2
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           key: msrv-${{ steps.msrv.outputs.version }}
 
@@ -283,7 +283,7 @@ jobs:
     steps:
       - name: Checkout
         # actions/checkout v4
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -299,7 +299,7 @@ jobs:
 
       - name: Cache cargo
         # Swatinem/rust-cache v2
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
 
       # nextest runs each test in its own process, which is what the workspace
       # is actually written for: the relay tests read a process-global
@@ -310,7 +310,7 @@ jobs:
       # blocking the job until the workflow timeout.
       - name: Install cargo-nextest
         # taiki-e/install-action v2
-        uses: taiki-e/install-action@9534c84618278caac52cb373bb164ed464dbd8af
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39
         with:
           tool: cargo-nextest
 
@@ -352,13 +352,13 @@ jobs:
     steps:
       - name: Checkout
         # actions/checkout v4
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
       - name: Install Node
         # actions/setup-node v4
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 22
           cache: npm
@@ -461,7 +461,7 @@ jobs:
       # exact version, so a bump invalidates it).
       - name: Cache Playwright browsers
         # actions/cache v4
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ github.workspace }}/.playwright-browsers
           key: playwright-${{ runner.os }}-${{ hashFiles('desktop/package-lock.json') }}
@@ -529,7 +529,7 @@ jobs:
       - name: Upload smoke test report
         if: failure()
         # actions/upload-artifact v4
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: smoke-report-${{ matrix.os }}
           path: |
@@ -546,7 +546,7 @@ jobs:
     steps:
       - name: Checkout
         # actions/checkout v4
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -561,7 +561,7 @@ jobs:
 
       - name: Cache cargo
         # Swatinem/rust-cache v2
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
 
       - name: Build
         run: cargo build --workspace --locked
@@ -591,7 +591,7 @@ jobs:
     steps:
       - name: Checkout
         # actions/checkout v4
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -607,13 +607,13 @@ jobs:
 
       - name: Cache cargo
         # Swatinem/rust-cache v2
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           key: coverage
 
       - name: Install cargo-llvm-cov and cargo-nextest
         # taiki-e/install-action v2
-        uses: taiki-e/install-action@9534c84618278caac52cb373bb164ed464dbd8af
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39
         with:
           tool: cargo-llvm-cov,cargo-nextest
 
@@ -647,7 +647,7 @@ jobs:
 
       - name: Upload lcov
         # actions/upload-artifact v4
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: coverage-lcov
           path: lcov.info
@@ -666,7 +666,7 @@ jobs:
     steps:
       - name: Checkout
         # actions/checkout v4
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -678,7 +678,7 @@ jobs:
 
       - name: Install cargo-deny
         # taiki-e/install-action v2
-        uses: taiki-e/install-action@9534c84618278caac52cb373bb164ed464dbd8af
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39
         with:
           tool: cargo-deny
 
@@ -722,7 +722,7 @@ jobs:
     steps:
       - name: Checkout
         # actions/checkout v4
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -770,7 +770,7 @@ jobs:
       # case this job exists for, and it was the one case it could not see.
       - name: Checkout
         # actions/checkout v4
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
