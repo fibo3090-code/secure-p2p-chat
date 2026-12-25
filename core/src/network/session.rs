@@ -20,7 +20,7 @@ use crate::core::{
     ProtocolMessage, SignatureScheme, PROTOCOL_VERSION,
 };
 use crate::network::ratelimit::RateLimiter;
-use crate::types::SessionEvent;
+use crate::types::{ChunkSlot, SessionEvent};
 use crate::HANDSHAKE_TIMEOUT_SECS;
 
 /// HKDF context string for key derivation
@@ -1402,9 +1402,19 @@ const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(120);
 /// stops reading (see [`write_while_reading`]); bounds a peer that never reads.
 const MAX_FRAMES_HELD_DURING_WRITE: usize = 16;
 
+/// File chunks handed to the app and not yet written before the loop stops
+/// reading (2 MiB per session). The event channel itself is unbounded, so this
+/// is what makes a slow disk slow the sender instead of filling memory.
+pub const INBOUND_CHUNKS_IN_FLIGHT: usize = 32;
+
 /// What a received frame means for the loop.
 enum Received {
     Continue,
+    /// File data, to hand to the app with the slot it occupies.
+    Chunk {
+        chunk: Vec<u8>,
+        seq: u64,
+    },
     Stop,
 }
 
@@ -1610,6 +1620,10 @@ where
                 let _ = self.to_app_tx.send(SessionEvent::MessageReceived(msg));
                 return Ok(Received::Stop);
             }
+            ProtocolMessage::FileChunk { chunk, seq } => {
+                self.messages_since_rekey += 1;
+                return Ok(Received::Chunk { chunk, seq });
+            }
             msg => {
                 self.messages_since_rekey += 1;
                 self.to_app_tx
@@ -1719,18 +1733,39 @@ where
     let idle = tokio::time::sleep(FINGERPRINT_CONFIRM_TIMEOUT + recv_idle_timeout);
     tokio::pin!(idle);
 
+    // Held before a frame is taken in, since only decrypting it tells whether it
+    // is a chunk. Without one the loop stops reading but still writes, so
+    // messages and keep-alives keep going out while the disk catches up.
+    let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(INBOUND_CHUNKS_IN_FLIGHT));
+    let mut slot = None;
+
     loop {
+        if slot.is_none() {
+            slot = slots.clone().try_acquire_owned().ok();
+        }
         // Frames that completed during a write are handled first, in order.
-        let event = match inbox.pop_front() {
+        let waiting = if slot.is_some() {
+            inbox.pop_front()
+        } else {
+            None
+        };
+        let event = match waiting {
             Some(frame) => LoopEvent::Frame(frame),
             None => {
                 let mut finished = None;
                 let event = tokio::select! {
-                    (reader, frame) = &mut pending_read => {
+                    // Not reading is our doing, not the peer's silence.
+                    Ok(free) = slots.clone().acquire_owned(), if slot.is_none() => {
+                        slot = Some(free);
+                        idle.as_mut()
+                            .reset(tokio::time::Instant::now() + recv_idle_timeout);
+                        continue;
+                    }
+                    (reader, frame) = &mut pending_read, if slot.is_some() => {
                         finished = Some(reader);
                         LoopEvent::Frame(frame)
                     }
-                    _ = &mut idle => LoopEvent::IdleTimeout,
+                    _ = &mut idle, if slot.is_some() => LoopEvent::IdleTimeout,
                     // Control lane (text, typing, FileCancel): unbounded, so an
                     // abort is never stuck behind queued bulk data.
                     Some(msg) = from_app_rx.recv() => LoopEvent::Send(msg),
@@ -1752,6 +1787,13 @@ where
                     .reset(tokio::time::Instant::now() + recv_idle_timeout);
                 match transport.receive(&encrypted)? {
                     Received::Continue => continue,
+                    Received::Chunk { chunk, seq } => {
+                        if let Some(held) = slot.take() {
+                            let slot = ChunkSlot::new(held);
+                            emit(&to_app_tx, SessionEvent::FileChunk { chunk, seq, slot })?;
+                        }
+                        continue;
+                    }
                     Received::Stop => break,
                 }
             }

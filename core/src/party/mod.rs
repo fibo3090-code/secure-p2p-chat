@@ -268,11 +268,13 @@ pub enum PartyRequest {
     ListChannels,
     /// Post a text message to a channel.
     PostMessage { channel: Uuid, text: String },
-    /// Fetch channel history after `since_seq` (0 = all).
+    /// Fetch channel history after `since_seq` (0 = all, [`NEWEST_PAGE`] = the
+    /// newest page).
     FetchHistory { channel: Uuid, since_seq: u64 },
     /// Send a direct (1:1) message to another member.
     SendDm { to: Uuid, text: String },
-    /// Fetch direct-message history with another member (offline catch-up).
+    /// Fetch direct-message history with another member (`since_seq` as for
+    /// `FetchHistory`).
     FetchDmHistory { with: Uuid, since_seq: u64 },
     /// Create a new public channel.
     CreateChannel { name: String },
@@ -625,6 +627,23 @@ pub fn encoded_len<T: Serialize + ?Sized>(value: &T) -> usize {
         .ok()
         .and_then(|n| usize::try_from(n).ok())
         .unwrap_or(usize::MAX)
+}
+
+/// As `since_seq`: "the newest page", so a thread opens on what was just said
+/// instead of on its first message. A server from before this reads it as
+/// "after the last message there could be" and answers with an empty page,
+/// which is how a client knows to page up from the start instead.
+pub const NEWEST_PAGE: u64 = u64::MAX;
+
+/// The newest envelopes of a thread as one `History` page (ascending), bounded
+/// like [`take_history_page`]. `newest_first` lists them from the last back.
+pub fn take_newest_history_page<'a, I>(newest_first: I) -> Vec<Envelope>
+where
+    I: IntoIterator<Item = &'a Envelope>,
+{
+    let mut page = take_history_page(newest_first);
+    page.reverse();
+    page
 }
 
 /// One `History` page from `envelopes` (ascending, after `since_seq`): at most
@@ -1333,5 +1352,25 @@ mod tests {
             MessagePayload::Text(OVERSIZED_ENVELOPE_TEXT.to_string())
         );
         assert_eq!(page[1].seq, 8);
+    }
+
+    /// The newest page ends at the last message and is cut at its old end, so
+    /// the budget never costs the messages the reader opens the thread for.
+    #[test]
+    fn the_newest_page_keeps_the_end_of_the_thread() {
+        let all: Vec<Envelope> = (1..=MAX_HISTORY_BATCH as u64 + 50)
+            .map(|seq| text_envelope(seq, "hi".into()))
+            .collect();
+        let seqs = |page: &[Envelope]| page.iter().map(|e| e.seq).collect::<Vec<_>>();
+        let page = take_newest_history_page(all.iter().rev());
+        assert_eq!(seqs(&page), (51..=250).collect::<Vec<_>>());
+
+        let big: Vec<Envelope> = (1..=MAX_HISTORY_BATCH as u64)
+            .map(|seq| text_envelope(seq, "x".repeat(crate::MAX_TEXT_MESSAGE_BYTES)))
+            .collect();
+        let page = take_newest_history_page(big.iter().rev());
+        assert!(page.len() < MAX_HISTORY_BATCH, "trimmed for size");
+        assert_eq!(page.last().unwrap().seq, MAX_HISTORY_BATCH as u64);
+        assert!(page.windows(2).all(|w| w[1].seq == w[0].seq + 1));
     }
 }

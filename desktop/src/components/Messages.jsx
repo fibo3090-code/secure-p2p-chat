@@ -3,6 +3,7 @@
 import { memo, useCallback, useMemo, useRef, useEffect, useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
 import { api, fmtDay, friendlyError } from "../lib/bridge.js";
+import { shrinkPreview, trimPreviews } from "../lib/thumbnail.js";
 import { toast } from "../lib/toast.js";
 import { cx, Avatar, IconButton, Button, Modal, arrowNav } from "./ui.jsx";
 import { fileKind, splitName } from "../lib/fileKind.js";
@@ -191,6 +192,7 @@ export function rowStatusLabel(c) {
 // fresh bridge payload on every poll tick, so every row object is new each time
 // and the default shallow compare would never hit. Comparing the fields the row
 // actually renders is what stops an idle poll from re-rendering the whole list.
+// `onSelect` is compared by identity, so its owner must keep it stable.
 function convRowsEqual(a, b) {
   if (a.onSelect !== b.onSelect || a.active !== b.active || a.paused !== b.paused || a.tabStop !== b.tabStop) return false;
   const x = a.c;
@@ -199,7 +201,8 @@ function convRowsEqual(a, b) {
     x.id === y.id && x.name === y.name && x.last === y.last && x.lastT === y.lastT &&
     x.typing === y.typing && x.kind === y.kind && x.transport === y.transport &&
     x.state === y.state && x.trust === y.trust && x.unread === y.unread &&
-    x.lastFromMe === y.lastFromMe && x.nameFromPeer === y.nameFromPeer
+    x.lastFromMe === y.lastFromMe && x.nameFromPeer === y.nameFromPeer &&
+    x.codeUnchecked === y.codeUnchecked
   );
 }
 
@@ -610,24 +613,17 @@ const MSG_WINDOW = 150;
 // Messages closer together than this, from the same side, are one "turn".
 const GROUP_GAP_MS = 5 * 60 * 1000;
 
-// How many image previews are held as `data:` URLs at once. Each is a
-// base64-encoded copy of the file in webview memory (up to the bridge's 4 MiB
-// cap), so an image-heavy thread could otherwise pin hundreds of megabytes just
-// by being scrolled through. Keeping the most recent handful covers what is on
-// screen; anything older is re-fetched if the user scrolls back.
-const MAX_CACHED_PREVIEWS = 24;
+// How much image preview data one conversation holds, in characters of `data:`
+// URL. Photos are reduced to the size they are drawn at (`shrinkPreview`), so
+// this is hundreds of pictures; it exists for what cannot be reduced, such as
+// a thread full of 4 MiB animations.
+const PREVIEW_BUDGET = 48 * 1024 * 1024;
 
-/// Keep only the newest `MAX_CACHED_PREVIEWS` entries, preserving insertion
-/// order (JS objects keep string-key insertion order for non-numeric keys, and
-/// message ids are UUIDs).
-function trimPreviews(map) {
-  const keys = Object.keys(map);
-  if (keys.length <= MAX_CACHED_PREVIEWS) return map;
-  const keep = keys.slice(-MAX_CACHED_PREVIEWS);
-  return Object.fromEntries(keep.map((k) => [k, map[k]]));
-}
+// Images fetched at once. One slow file no longer holds up the others, and the
+// bridge never reads a whole thread's worth together.
+const PREVIEW_FETCHES = 2;
 
-export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisconnect, onSaveContact, onBlock, onUnblock, onSendFile, draft, setDraft, onSend, onSendQueued, onDiscardQueued, transfers, onAcceptTransfer, onDeclineTransfer, onCancelTransfer, isFirstRun, onStart, reconnectContact, onReconnect, gateClosed, waiting, onJump }) {
+export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisconnect, onSaveContact, onBlock, onUnblock, onSendFile, draft, setDraft, onSend, onSendQueued, onDiscardQueued, transfers, onAcceptTransfer, onDeclineTransfer, onCancelTransfer, isFirstRun, onStart, onLoadEarlier, reconnectContact, onReconnect, gateClosed, waiting, onJump }) {
   const { t, tn, tj } = useT();
   const scrollRef = useRef(null);
   const [shown, setShown] = useState(MSG_WINDOW);
@@ -638,10 +634,15 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
   const [riskyOpen, setRiskyOpen] = useState(null);
   const requested = useRef(new Set());
   const contactId = contact ? contact.id : null;
-  const messageCount = contact ? contact.messages.length : 0;
+  // The bridge sends only the newest part of a long conversation; `total` is
+  // how many messages it really has. Counting `messages.length` would stop
+  // moving once the part is full, and new arrivals with it.
+  const messageCount = contact ? (contact.total ?? contact.messages.length) : 0;
   // The conversation on screen *now*, for async work started on an earlier
   // render to check before it writes (see the preview effect below).
   const visibleContact = useRef(contactId);
+  const messageOrder = useRef([]);
+  messageOrder.current = contact ? contact.messages : [];
   useEffect(() => {
     visibleContact.current = contactId;
     setShown(MSG_WINDOW);
@@ -662,6 +663,11 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
   useEffect(() => {
     if (atBottom.current) toBottom(); else setNewBelow(true);
   }, [messageCount]);
+  const showEarlier = () => {
+    const next = shown + MSG_WINDOW;
+    setShown(next);
+    if (next > contact.messages.length && contact.messages.length < messageCount && onLoadEarlier) onLoadEarlier(next);
+  };
   const onThreadScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -685,12 +691,19 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
     if (want.length === 0) return;
     want.forEach((m) => requested.current.add(m.id));
     const forContact = contact.id;
-    (async () => {
-      const updates = {};
-      for (const m of want) {
-        try { updates[m.id] = await api.filePreview(forContact, m.id); }
-        catch { updates[m.id] = null; }
+    // Newest first — that is what is on screen — and each shown as soon as it
+    // is ready: waiting for the whole batch left a thread of photos blank until
+    // the last one had crossed the bridge.
+    const queue = want.reverse();
+    const worker = async () => {
+      for (let m = queue.shift(); m; m = queue.shift()) {
+        if (visibleContact.current !== forContact) return;
+        let url = null;
+        try { url = await shrinkPreview(await api.filePreview(forContact, m.id)); } catch { /* plain card */ }
+        show(m.id, url);
       }
+    };
+    const show = (id, url) => {
       // Dropped only if the user has since switched conversations. This used
       // to be an effect-cleanup flag, so *any* re-run cancelled the write —
       // and the effect re-runs whenever another file card's progress ticks.
@@ -701,9 +714,10 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
       // preview is not re-fetched in a loop — it simply renders as a plain card
       // until the conversation is reopened.
       if (visibleContact.current === forContact) {
-        setPreviews((p) => trimPreviews({ ...p, ...updates }));
+        setPreviews((p) => trimPreviews({ ...p, [id]: url }, messageOrder.current.map((m) => m.id), PREVIEW_BUDGET));
       }
-    })();
+    };
+    for (let i = 0; i < PREVIEW_FETCHES; i++) void worker();
   }, [contactId, previewKey, shown]); // eslint-disable-line react-hooks/exhaustive-deps -- `contact` changes identity every poll; previewKey captures what matters
 
   // Opening a peer's file can mean running their code. The bridge refuses
@@ -921,9 +935,9 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
               </span>
             </button>
           )}
-          {contact.messages.length > shown && (
-            <button className="thread-more" onClick={() => setShown((s) => s + MSG_WINDOW)}>
-              {t("Show earlier messages ({n} more)", { n: contact.messages.length - shown })}
+          {messageCount > shown && (
+            <button className="thread-more" onClick={showEarlier}>
+              {t("Show earlier messages ({n} more)", { n: messageCount - shown })}
             </button>
           )}
           {visible.map(({ m, sep, key, pos }) => (

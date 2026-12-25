@@ -1,7 +1,7 @@
 // Communities (Party servers) — administered, multi-channel, persistent rooms
 // served by the `messenger-server` crate, driven live through the Tauri bridge
 // (party_* commands) and refreshed on the `party-updated` event.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
 import { cx, Avatar, Button, Input, PasswordInput, Modal, Page } from "./ui.jsx";
 import { api, onBridge, fmtTime, friendlyError } from "../lib/bridge.js";
@@ -276,7 +276,15 @@ function fmtBytes(n) {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function MessageRow({ m, onDownload, downloading, onDelete }) {
+// Every `party-updated` brings new objects for the same messages; compare what
+// they say, or each arrival re-rendered the whole thread.
+function messageRowsEqual(a, b) {
+  return a.onDownload === b.onDownload && a.onDelete === b.onDelete &&
+    a.downloading === b.downloading &&
+    Object.keys(b.m).every((k) => a.m[k] === b.m[k]);
+}
+
+const MessageRow = memo(function MessageRow({ m, onDownload, downloading, onDelete }) {
   const { t } = useT();
   const [armed, setArmed] = useState(false);
   const mine = m.from_me;
@@ -317,7 +325,7 @@ function MessageRow({ m, onDownload, downloading, onDelete }) {
       )}
     </div>
   );
-}
+}, messageRowsEqual);
 
 export function Parties() {
   const { t } = useT();
@@ -348,6 +356,10 @@ export function Parties() {
   const [permsFor, setPermsFor] = useState(null);    // file whose grants are being edited
   const [shareFor, setShareFor] = useState(null);    // file being re-shared elsewhere
   const scrollRef = useRef(null);
+  const downloadRef = useRef(null);
+  const onDownload = useCallback((m) => downloadRef.current(m), []);
+  const deleteRef = useRef(null);
+  const onDelete = useCallback((m) => deleteRef.current(m), []);
   useEffect(() => setShown(150), [sid, cid, dm]);
   // Leaving a community must not strand you on its Drive. Only leaving one: the
   // first selection lands just after the header is drawn, and resetting there
@@ -432,11 +444,15 @@ export function Parties() {
     }
   }, [server, cid, dm]);
 
+  const lastMsg = msgs[msgs.length - 1];
+  const lastKey = lastMsg ? `${lastMsg.seq}|${lastMsg.timestamp}` : "";
   useEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     // `view` matters: the chat pane unmounts for the Drive and log, so coming
     // back mounts a fresh node at scrollTop 0 and the thread looks scrolled up.
-  }, [msgs.length, cid, dm, view]);
+    // The last message, not the count: loading earlier ones must leave the
+    // reader where they are.
+  }, [lastKey, cid, dm, view]);
 
   if (!servers.length || adding) {
     return (
@@ -449,6 +465,10 @@ export function Parties() {
   const peer = dm ? server?.members.find((m) => m.id === dm) : null;
   const channel = !dm ? server?.channels.find((c) => c.id === cid) : null;
   const threadName = dm ? `✉ ${peer?.username || t("member")}` : `# ${channel?.name || ""}`;
+  // Messages above the ones on screen: loaded but not drawn, or still on the
+  // server.
+  const earlier = (dm ? peer?.dm_earlier : channel?.earlier) || 0;
+  const hidden = Math.max(0, msgs.length - shown) + earlier;
   const connected = server?.status === "joined";
   const isAdmin = server?.my_role === "admin" || server?.my_role === "owner";
   // A guest is read-only everywhere; a channel's kind can also refuse an
@@ -513,6 +533,18 @@ export function Parties() {
     }
   }
 
+  // Stable, for `MessageRow`'s memo.
+  downloadRef.current = downloadFile;
+
+  // Widen the window; past what is loaded, ask the server for more.
+  function showEarlier() {
+    const next = shown + 150;
+    setShown(next);
+    if (next > msgs.length && earlier > 0) {
+      api.partyEarlier(sid, dm ? null : cid, dm).catch((e) => toast(friendlyError(e), "error"));
+    }
+  }
+
   async function createChannel() {
     const name = newChannel.trim();
     if (!name || !server) return;
@@ -571,6 +603,7 @@ export function Parties() {
     try { await api.partyDeleteMessage(server.id, m.thread, m.seq); loadMsgs(); }
     catch (e) { toast(friendlyError(e), "error"); }
   }
+  deleteRef.current = deleteMessage;
 
   // Re-share a file into another channel or DM. The bytes are already on the
   // server, so this is a reference rather than an upload.
@@ -865,14 +898,15 @@ export function Parties() {
             <div className="chat-scroll" ref={scrollRef}>
               <div className="chat-thread">
                 {msgs.length === 0 && <div className="conv-empty">{t("No messages yet.")}</div>}
-                {msgs.length > shown && (
-                  <button className="thread-more" onClick={() => setShown((s) => s + 150)}>
-                    {t("Show earlier messages ({n} more)", { n: msgs.length - shown })}
+                {hidden > 0 && (
+                  <button className="thread-more" onClick={showEarlier}>
+                    {t("Show earlier messages ({n} more)", { n: hidden })}
                   </button>
                 )}
                 {/* Keyed by message, not position: a row holds an armed delete. */}
-                {msgs.slice(-shown).map((m, i) => (
-                  <MessageRow key={m.seq ? `${m.thread}:${m.seq}` : `unsent:${i}`} m={m} onDownload={downloadFile} onDelete={deleteMessage}
+                {msgs.slice(-shown).map((m, i, page) => (
+                  <MessageRow key={m.seq ? `${m.thread}:${m.seq}` : `pending-${page.length - i}`} m={m}
+                    onDownload={onDownload} onDelete={onDelete}
                     downloading={!!(m.hash && downloading[m.hash])} />
                 ))}
               </div>

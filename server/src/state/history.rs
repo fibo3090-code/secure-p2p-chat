@@ -90,6 +90,12 @@ impl History {
         }
     }
 
+    /// Resident envelopes from the newest back. A full page of them is always
+    /// resident ([`RESIDENT_HISTORY`]), unless the thread is shorter.
+    pub(super) fn newest_first(&self) -> impl Iterator<Item = &Envelope> {
+        self.resident.iter().rev()
+    }
+
     /// Drop resident envelopes older than `cutoff_ms` (retention), always
     /// keeping the newest one so numbering survives a restart. Returns how many
     /// went. `complete_from` still holds: retention deletes the same rows from

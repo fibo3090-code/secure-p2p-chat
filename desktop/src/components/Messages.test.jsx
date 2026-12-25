@@ -8,7 +8,7 @@
 // peer's executable must become a question rather than an execution.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 // The components import `{ api }` from the bridge, so that one object is
@@ -445,6 +445,18 @@ describe("ChatPane image previews", () => {
     expect(api.filePreview).toHaveBeenCalledTimes(1);
   });
 
+  it("shows each picture as it arrives, newest first, without waiting for the rest", async () => {
+    const answers = {};
+    installApi({ filePreview: vi.fn((_id, msg) => new Promise((r) => { answers[msg] = r; })) });
+    const images = ["old", "mid", "new"].map((id) => ({ ...image, id, name: `${id}.png` }));
+    render(<ChatPane {...base} contact={contactFixture({ messages: images })} />);
+    expect(Object.keys(answers)).toEqual(["new", "mid"]);
+    answers.new("data:image/png;base64,NEW");
+    expect(await screen.findByAltText("new.png")).toBeTruthy();
+    await waitFor(() => expect(Object.keys(answers)).toEqual(["new", "mid", "old"]));
+    expect(screen.queryByAltText("mid.png")).toBeNull();
+  });
+
   it("a delivered file says Delivered, not Sent beside a double tick", () => {
     installApi({});
     const sent = { ...other(100), delivered: false };
@@ -547,5 +559,37 @@ describe("ChatPane while listening", () => {
     expect(await screen.findByText("192.168.1.20:12345")).toBeTruthy();
     expect(screen.queryByText("Over the internet")).toBeNull();
     expect(screen.queryByRole("button", { name: /Copy invite link/ })).toBeNull();
+  });
+});
+
+// The bridge sends the newest part of a long conversation and says how many
+// messages there are; the pane asks for more only when the reader goes back.
+describe("ChatPane long conversations", () => {
+  const base = { draft: "", setDraft: () => {}, onSend: () => {}, onStart: () => {}, transfers: [] };
+  const msgs = (n) => Array.from({ length: n }, (_, i) => ({ id: `m${i}`, from: "them", text: `t${i}`, t: "12:00" }));
+
+  it("counts what the bridge kept back, and asks for it once the loaded part runs out", async () => {
+    installApi({});
+    const onLoadEarlier = vi.fn();
+    render(<ChatPane {...base} onLoadEarlier={onLoadEarlier}
+      contact={contactFixture({ messages: msgs(300), total: 1000 })} />);
+    await userEvent.click(screen.getByRole("button", { name: /850 more/ }));
+    expect(onLoadEarlier).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: /700 more/ }));
+    expect(onLoadEarlier).toHaveBeenCalledWith(450);
+  });
+
+  it("notices a new message although the loaded part keeps its size", () => {
+    installApi({});
+    const { container, rerender } = render(
+      <ChatPane {...base} contact={contactFixture({ messages: msgs(300), total: 1000 })} />,
+    );
+    const thread = container.querySelector(".chat-scroll");
+    Object.defineProperty(thread, "scrollHeight", { value: 5000, configurable: true });
+    Object.defineProperty(thread, "clientHeight", { value: 500, configurable: true });
+    thread.scrollTop = 0;
+    fireEvent.scroll(thread);
+    rerender(<ChatPane {...base} contact={contactFixture({ messages: msgs(300), total: 1001 })} />);
+    expect(screen.getByRole("button", { name: /New messages/ })).toBeTruthy();
   });
 });

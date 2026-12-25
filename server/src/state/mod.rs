@@ -15,9 +15,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use messenger_core::party::{
-    blob_hash, encoded_len, take_history_page, AuditEntry, BlobHasher, ChannelInfo, ChannelKind,
-    Envelope, FileEntry, FileMeta, FilePermissions, MemberInfo, MessagePayload, QuotaInfo, Role,
-    TrustTier, UploadTarget, MAX_INLINE_FILE_BYTES, MAX_PARTY_FILE_BYTES, PARTY_CHUNK_BYTES,
+    blob_hash, encoded_len, take_history_page, take_newest_history_page, AuditEntry, BlobHasher,
+    ChannelInfo, ChannelKind, Envelope, FileEntry, FileMeta, FilePermissions, MemberInfo,
+    MessagePayload, QuotaInfo, Role, TrustTier, UploadTarget, MAX_INLINE_FILE_BYTES,
+    MAX_PARTY_FILE_BYTES, NEWEST_PAGE, PARTY_CHUNK_BYTES,
 };
 use messenger_core::util::{current_timestamp_millis, sanitize_filename};
 use rusqlite::{params, Connection};
@@ -1381,6 +1382,9 @@ impl PartyState {
     /// One page of a thread's history after `since_seq`: from memory when the
     /// thread's resident tail covers it, from the database otherwise.
     fn history_page(&self, table: ThreadTable, history: &History, since_seq: u64) -> Vec<Envelope> {
+        if since_seq == NEWEST_PAGE {
+            return take_newest_history_page(history.newest_first());
+        }
         if !history.covers(since_seq) {
             if let Some(conn) = &self.db {
                 match load_page(conn, table, since_seq) {

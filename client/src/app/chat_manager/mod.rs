@@ -19,6 +19,7 @@ use crate::network::{
 use crate::transfer::IncomingFileSync;
 use crate::types::*;
 use rsa::PrivateKey as RsaPrivateKey;
+use spool::SpoolProblem;
 use text::IncomingTextMessage;
 
 /// Session handle for communication with the network task.
@@ -161,6 +162,9 @@ pub struct ChatManager {
     /// alone never wakes a host parked in `accept()` (it keeps the port bound).
     session_tasks: HashMap<Uuid, tokio::task::JoinHandle<()>>,
     session_events: HashMap<Uuid, Arc<Mutex<mpsc::UnboundedReceiver<SessionEvent>>>>,
+    /// Tells a session's writer where the file just offered goes (see
+    /// [`spool::forward_session_events`]).
+    spool_answers: HashMap<Uuid, mpsc::UnboundedSender<spool::SpoolAnswer>>,
     /// Confirms fingerprint verification with the running session task.
     fingerprint_confirm_senders: HashMap<Uuid, mpsc::UnboundedSender<bool>>,
     /// incoming_chat_id -> session id (the host placeholder the peer connected
@@ -177,8 +181,9 @@ pub struct ChatManager {
     awaiting_ack: HashMap<(Uuid, u64), (Uuid, Uuid)>,
     /// Live handles for in-flight outgoing transfers, keyed by transfer id.
     outgoing_transfers: HashMap<Uuid, OutgoingTransfer>,
-    /// Open spool files for incoming transfers, keyed by transfer id.
-    incoming_files: HashMap<Uuid, IncomingFileSync>,
+    /// Open spool files for incoming transfers, keyed by transfer id. Written
+    /// by the session's own task, not by the manager.
+    incoming_files: HashMap<Uuid, Arc<spool::Spool>>,
     /// Held incoming offers whose `FileEnd` already arrived (value: its wire
     /// seq, for the receipt), until accepted or declined.
     pending_file_end: HashMap<Uuid, u64>,
@@ -837,6 +842,7 @@ impl ChatManager {
         self.abort_session_task(session_id);
         self.sessions.remove(&session_id);
         self.session_events.remove(&session_id);
+        self.spool_answers.remove(&session_id);
         self.fingerprint_confirm_senders.remove(&session_id);
         self.drop_fingerprint_requests_for_session(session_id);
         self.expected_fingerprints.remove(&session_id);
@@ -1019,6 +1025,7 @@ impl ChatManager {
         self.stop_all_tasks();
         self.sessions.clear();
         self.session_events.clear();
+        self.spool_answers.clear();
         self.chat_id_mapping.clear();
         self.fingerprint_confirm_senders.clear();
         self.outgoing_transfers.clear();
@@ -1026,7 +1033,7 @@ impl ChatManager {
         self.active_transfers.clear();
         // Clean up spools too: dropping the receivers would strand temp files.
         for (transfer_id, incoming) in self.incoming_files.drain() {
-            if let Err(e) = incoming.abort_cleanup() {
+            if let Err(e) = incoming.discard() {
                 tracing::warn!(%transfer_id, error = %e, "failed to clean up a transfer while clearing data");
             }
         }
@@ -1070,7 +1077,7 @@ impl ChatManager {
         self.history_key = None;
         // Waits for an in-progress background save and makes later ones refuse.
         let mut gate = self.persist_gate.lock().unwrap_or_else(|e| e.into_inner());
-        *gate = true;
+        gate.wiped = true;
 
         // Remove only what this app writes, and the folder only if then empty:
         // `P2PEM_DATA_DIR` can point anywhere.
@@ -1089,13 +1096,19 @@ impl ChatManager {
             // A legacy plaintext history that was never migrated.
             files.push(dir.join("history.json"));
             dirs.push(dir.join("diagnostics"));
+            dirs.push(crate::app::history_blocks::blocks_dir(history_path));
             // Unreadable histories set aside by `set_aside_unreadable_history`.
             if let Ok(entries) = std::fs::read_dir(dir) {
                 for entry in entries.flatten() {
                     let name = entry.file_name();
                     let name = name.to_string_lossy();
                     if name.starts_with("history.json") && name.contains(".unreadable-") {
-                        files.push(entry.path());
+                        // The file, or the folder of its message blocks.
+                        if entry.path().is_dir() {
+                            dirs.push(entry.path());
+                        } else {
+                            files.push(entry.path());
+                        }
                     }
                 }
             }
@@ -1160,6 +1173,7 @@ mod contacts;
 mod events;
 mod files;
 mod invites;
+mod spool;
 mod text;
 pub use text::{SendOutcome, MAX_QUEUED_BYTES_PER_CHAT, MAX_QUEUED_MESSAGES_PER_CHAT};
 

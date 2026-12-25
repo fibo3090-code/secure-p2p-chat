@@ -1,10 +1,9 @@
 //! A measurement, not an assertion: how does saving cost scale with history size?
 //!
-//! `save_encrypted` serialises the whole history to JSON, encrypts it as one
-//! blob and rewrites the file. So the cost of saving one message is proportional
-//! to every message that came before it, and the cost of a conversation's life
-//! is quadratic. This prints the numbers so the decision about whether that
-//! matters is made from data rather than from the shape of the code.
+//! A save serialises the whole history to find which message blocks changed, and
+//! writes only those. This prints what one new message costs at several sizes,
+//! in time and in bytes written, so the decision about whether that matters is
+//! made from data rather than from the shape of the code.
 //!
 //! Ignored by default — it is a probe, not a test. Run with:
 //!
@@ -20,9 +19,11 @@
 //! fine up to N messages" from a debug measurement decides it about a program
 //! nobody runs.
 
-use messenger_core::types::{Chat, ChatKind, Message, MessageContent, Transport};
-use p2pem_classic::app::persistence::HistoryFile;
-use std::time::Instant;
+use messenger_core::types::{Chat, ChatKind, Config, Message, MessageContent, Transport};
+use p2pem_classic::app::ChatManager;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 fn chat_with(messages: usize) -> Chat {
@@ -51,41 +52,55 @@ fn chat_with(messages: usize) -> Chat {
 #[ignore = "measurement probe, not an assertion"]
 fn how_does_saving_scale_with_history_size() {
     let dir = tempfile::tempdir().expect("dir");
-    let key = [7u8; 32];
 
     println!();
-    println!("  messages |  file size |  one save | cost of reaching it");
-    println!("  ---------+------------+-----------+--------------------");
+    println!("  messages |  on disk   | rewritten |  one save");
+    println!("  ---------+------------+-----------+----------");
 
-    for &n in &[100usize, 1_000, 5_000, 20_000, 50_000] {
-        let history = HistoryFile::new(vec![chat_with(n)]);
+    for n in [1_000usize, 10_000, 50_000, 200_000] {
+        let index = dir.path().join(format!("history-{n}.enc"));
+        let blocks = dir.path().join(format!("history-{n}.enc.d"));
+        let files = || -> HashMap<PathBuf, u64> {
+            std::fs::read_dir(&blocks)
+                .map(|d| d.flatten().collect::<Vec<_>>())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|e| (e.path(), e.metadata().map_or(0, |m| m.len())))
+                .collect()
+        };
+        let index_size = || std::fs::metadata(&index).map_or(0, |m| m.len());
 
-        let path = dir.path().join(format!("history-{n}.enc"));
-        // Warm: one save so the file exists.
-        history.save_encrypted(&path, &key).expect("save");
+        let mut mgr = ChatManager::new(Config::default());
+        mgr.set_history_key([7u8; 32]);
+        let chat = chat_with(n);
+        let id = chat.id;
+        mgr.chats.insert(id, chat);
+        mgr.save_history(&index).expect("first save");
 
-        let start = Instant::now();
+        let mut spent = Duration::ZERO;
+        let mut rewritten = 0;
         const REPS: u32 = 5;
         for _ in 0..REPS {
-            history.save_encrypted(&path, &key).expect("save");
+            let before = files();
+            let message = chat_with(1).messages.remove(0);
+            mgr.chats.get_mut(&id).unwrap().messages.push(message);
+            let start = Instant::now();
+            mgr.save_history(&index).expect("save");
+            spent += start.elapsed();
+            rewritten += index_size();
+            for (path, size) in files() {
+                if !before.contains_key(&path) {
+                    rewritten += size;
+                }
+            }
         }
-        let per_save = start.elapsed() / REPS;
-        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-
-        // Every message written cost a full rewrite, so reaching n messages cost
-        // roughly n/2 * per_save in total — the quadratic term.
-        let cumulative = per_save.mul_f64(n as f64 / 2.0);
-
         println!(
-            "  {:>8} | {:>7} KB | {:>7.1?} | {:>8.1?}",
+            "  {:>8} | {:>7} KB | {:>6} KB | {:>7.1?}",
             n,
-            size / 1024,
-            per_save,
-            cumulative
+            (index_size() + files().values().sum::<u64>()) / 1024,
+            rewritten / u64::from(REPS) / 1024,
+            spent / REPS,
         );
     }
-    println!();
-    println!("  'cost of reaching it' is the total time spent saving over the");
-    println!("  life of a conversation that grew one message at a time.");
     println!();
 }

@@ -16,6 +16,8 @@ pub(crate) struct PartyMemberDto {
     is_me: bool,
     /// Messages in my DM thread with this member, for unread badges.
     dm_messages: usize,
+    /// How many of them are on the server only (see `party_earlier`).
+    dm_earlier: usize,
     role: &'static str,
 }
 
@@ -25,6 +27,8 @@ pub(crate) struct PartyChannelDto {
     name: String,
     /// Message count, for unread badges.
     messages: usize,
+    /// How many of them are on the server only (see `party_earlier`).
+    earlier: usize,
     kind: &'static str,
     /// A private channel's member ids; empty for every other kind.
     members: Vec<String>,
@@ -139,6 +143,8 @@ pub(crate) struct PartyBannedDto {
 
 #[derive(Serialize)]
 pub(crate) struct PartyMessageDto {
+    /// Position in the thread, 0 while our own send is unconfirmed.
+    seq: u64,
     sender_name: String,
     from_me: bool,
     kind: &'static str,
@@ -147,10 +153,9 @@ pub(crate) struct PartyMessageDto {
     /// Content hash of a file message, to request its download.
     hash: Option<String>,
     timestamp: u64,
-    /// The channel or DM thread it is in, with its place there (0 until the
-    /// server confirms it): what `party_delete_message` needs.
+    /// The channel or DM thread it is in: with `seq`, what
+    /// `party_delete_message` needs.
     thread: String,
-    seq: u64,
     deleted: bool,
     /// Whether the server would let this client delete it.
     can_delete: bool,
@@ -181,16 +186,19 @@ fn server_dto(
     let members = conn
         .members
         .iter()
-        .map(|m| PartyMemberDto {
-            id: m.id.to_string(),
-            username: m.username.clone(),
-            online: m.online,
-            is_me: conn.member_id == Some(m.id),
-            dm_messages: conn.member_id.map_or(0, |me| {
-                let thread = messenger_core::party::dm_thread_id(me, m.id);
-                conn.messages.get(&thread).map_or(0, |v| v.len())
-            }),
-            role: role_str(m.role),
+        .map(|m| {
+            let thread = conn
+                .member_id
+                .map(|me| messenger_core::party::dm_thread_id(me, m.id));
+            PartyMemberDto {
+                id: m.id.to_string(),
+                username: m.username.clone(),
+                online: m.online,
+                is_me: conn.member_id == Some(m.id),
+                dm_messages: thread.map_or(0, |t| conn.thread_total(t)),
+                dm_earlier: thread.map_or(0, |t| conn.earlier_messages(t)),
+                role: role_str(m.role),
+            }
         })
         .collect();
     let channels = conn
@@ -199,7 +207,8 @@ fn server_dto(
         .map(|c| PartyChannelDto {
             id: c.id.to_string(),
             name: c.name.clone(),
-            messages: conn.messages.get(&c.id).map_or(0, |v| v.len()),
+            messages: conn.thread_total(c.id),
+            earlier: conn.earlier_messages(c.id),
             kind: kind_str(c.kind),
             members: c.members.iter().map(|m| m.to_string()).collect(),
             // Mirrors the server's rule.
@@ -300,6 +309,7 @@ fn message_dto(
         MessagePayload::File(f) => ("file", f.name.clone(), Some(f.size), Some(f.hash.clone())),
     };
     PartyMessageDto {
+        seq: env.seq,
         sender_name,
         from_me,
         kind,
@@ -308,7 +318,6 @@ fn message_dto(
         hash,
         timestamp: env.timestamp,
         thread: env.channel.to_string(),
-        seq: env.seq,
         deleted: env.is_deleted(),
         can_delete: may_delete && env.seq != 0 && !env.is_deleted(),
     }
@@ -467,6 +476,26 @@ pub(crate) async fn party_history(
         .map(|v| v.iter().map(|e| message_dto(e, conn)).collect())
         .unwrap_or_default();
     Ok(msgs)
+}
+
+/// Ask the server for the messages before the oldest one loaded in a channel
+/// or a DM (`peer`). They arrive with a later `party-updated`.
+#[tauri::command]
+pub(crate) async fn party_earlier(
+    server: String,
+    channel: Option<String>,
+    peer: Option<String>,
+    state: tauri::State<'_, Bridge>,
+) -> Result<(), String> {
+    ensure_ready(&state)?;
+    let sid = parse_id(&server)?;
+    let target = match (channel, peer) {
+        (Some(channel), None) => UploadTarget::Channel(parse_id(&channel)?),
+        (None, Some(peer)) => UploadTarget::Dm(parse_id(&peer)?),
+        _ => return Err("name a channel or a member".to_string()),
+    };
+    let mut party = state.party.lock().await;
+    party.fetch_earlier(sid, target).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

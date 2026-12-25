@@ -418,32 +418,38 @@ impl TuiApp {
         // this client has seen on the server.
         let q = query.to_ascii_lowercase();
         let meta = self.party_manager.server(server_id).and_then(|s| {
+            let wanted = |name: &str, hash: &str| {
+                name.to_ascii_lowercase().contains(&q) || hash.starts_with(&q)
+            };
             s.messages
                 .values()
                 .flatten()
                 .find_map(|env| match &env.payload {
-                    messenger_core::party::MessagePayload::File(f)
-                        if f.name.to_ascii_lowercase().contains(&q) || f.hash.starts_with(&q) =>
-                    {
-                        Some(f.clone())
+                    messenger_core::party::MessagePayload::File(f) if wanted(&f.name, &f.hash) => {
+                        Some((f.name.clone(), f.hash.clone()))
                     }
                     _ => None,
                 })
+                // Only the newest messages are loaded; an older file is still
+                // in the server's listing.
+                .or_else(|| {
+                    s.files
+                        .iter()
+                        .find(|f| wanted(&f.name, &f.hash))
+                        .map(|f| (f.name.clone(), f.hash.clone()))
+                })
         });
-        let Some(f) = meta else {
+        let Some((name, hash)) = meta else {
             self.toast(
                 ToastLevel::Error,
                 format!("No shared file matches '{query}'"),
             );
             return;
         };
-        match self
-            .party_manager
-            .request_download(server_id, f.hash.clone())
-        {
+        match self.party_manager.request_download(server_id, hash) {
             Ok(rx) => {
-                self.pending_party_downloads.push((rx, f.name.clone()));
-                self.toast(ToastLevel::Info, format!("Downloading '{}'…", f.name));
+                self.toast(ToastLevel::Info, format!("Downloading '{name}'…"));
+                self.pending_party_downloads.push((rx, name));
             }
             Err(e) => self.toast(ToastLevel::Error, format!("Download failed: {e}")),
         }
