@@ -85,6 +85,8 @@ predate tagged releases.
   is lost, instead of a second click on the same button.
 - Community conversations read like the others: day separators, clickable
   links, and the time beside the text.
+- Choosing a connection password shorter than 12 characters shows a warning. It is
+  still accepted.
 - Every sentence the core sends to the desktop app (errors, warnings, community
   notices, the activity log) is now translated, and file sizes follow the
   language ("1,5 Mo"). CI fails when a new one has no translation.

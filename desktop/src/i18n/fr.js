@@ -130,6 +130,7 @@ export default {
   "Connection token from your peer": "Jeton de connexion de votre correspondant",
   "Port": "Port",
   "Require a password": "Exiger un mot de passe",
+  "Short password: someone pretending to be you on the network could guess it. {n} characters or more are safer.": "Mot de passe court : quelqu'un qui se fait passer pour vous sur le réseau pourrait le deviner. {n} caractères ou plus sont plus sûrs.",
   "optional": "facultatif",
   "Share this address": "Partagez cette adresse",
   "address unavailable — share an invite link instead": "adresse indisponible — partagez plutôt un lien d'invitation",

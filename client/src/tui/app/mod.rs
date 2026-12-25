@@ -3012,6 +3012,17 @@ mod tests {
         )))
         .await;
         assert!(app.chat_manager.has_connection_password());
+        let warned = |app: &TuiApp| {
+            app.chat_manager
+                .toasts
+                .iter()
+                .any(|t| t.message.contains("it is short"))
+        };
+        assert!(!warned(&app));
+        app.execute_command(TuiCommand::ConnectionPassword(Some("pw".into())))
+            .await;
+        assert!(app.chat_manager.has_connection_password(), "still accepted");
+        assert!(warned(&app));
         app.execute_command(TuiCommand::ConnectionPassword(None))
             .await;
         assert!(!app.chat_manager.has_connection_password());
