@@ -371,6 +371,7 @@ fn invoke_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool
         commands::party::party_join,
         commands::party::party_list,
         commands::party::party_history,
+        commands::party::party_earlier,
         commands::party::party_post,
         commands::party::party_create_channel,
         commands::party::party_send_dm,
@@ -757,6 +758,8 @@ fn party_signature(p: &PartyManager) -> u64 {
             for (thread, msgs) in threads {
                 thread.hash(&mut h);
                 msgs.len().hash(&mut h);
+                // Learning that there is nothing earlier changes no message.
+                conn.earlier_messages(*thread).hash(&mut h);
                 msgs.last().map(|e| (e.seq, e.timestamp)).hash(&mut h);
             }
         }
@@ -768,7 +771,8 @@ fn toast_level_str(l: ToastLevel) -> &'static str {
     match l {
         ToastLevel::Success => "success",
         ToastLevel::Error => "error",
-        ToastLevel::Warning | ToastLevel::Info => "info",
+        ToastLevel::Warning => "warning",
+        ToastLevel::Info => "info",
     }
 }
 

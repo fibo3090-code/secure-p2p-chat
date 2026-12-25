@@ -1,19 +1,20 @@
 use anyhow::{anyhow, Result};
-use chacha20poly1305::{
-    aead::{Aead, AeadCore, AeadInPlace},
-    ChaCha20Poly1305, KeyInit,
-};
-use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+use crate::app::history_blocks::{self, ChatBlocks, WrittenBlocks};
 use crate::types::{Chat, Config, ToastLevel};
 use uuid::Uuid;
 
-const CURRENT_HISTORY_VERSION: &str = "1.1";
+/// Every message in the file itself.
+const SINGLE_FILE_VERSION: &str = "1.1";
+/// Messages in blocks beside the file. A version of its own so that an app that
+/// does not know blocks refuses the file instead of showing, then saving,
+/// conversations without their messages.
+const BLOCKS_VERSION: &str = "1.2";
 
 fn history_version_supported(version: &str) -> bool {
-    matches!(version, "1.0" | "1.1")
+    matches!(version, "1.0" | SINGLE_FILE_VERSION | BLOCKS_VERSION)
 }
 
 /// System locations a history file must never redirect writes into, compared
@@ -91,6 +92,12 @@ pub struct HistoryFile {
     /// Contact -> chat association map so we can reconnect automatically
     #[serde(default)]
     pub contact_chat_map: Vec<(Uuid, Uuid)>,
+    /// Where the rest of the messages are; only ever filled in on disk.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    blocks: Vec<ChatBlocks>,
+    /// What a load found on disk, handed to the manager's gate.
+    #[serde(skip)]
+    written: WrittenBlocks,
     /// The owning manager's write gate, attached by `history_snapshot`.
     #[serde(skip)]
     pub(crate) gate: Option<PersistGate>,
@@ -100,16 +107,26 @@ pub struct HistoryFile {
 /// snapshot under the lock and write later, so a save holds this gate for its
 /// whole write and refuses once it reads `true`; the wipe sets it while holding
 /// it (Codex review on PR #191).
-pub type PersistGate = std::sync::Arc<std::sync::Mutex<bool>>;
+pub(crate) type PersistGate = std::sync::Arc<std::sync::Mutex<PersistState>>;
+
+/// What every save of one manager shares.
+#[derive(Default)]
+pub(crate) struct PersistState {
+    pub(crate) wiped: bool,
+    /// The message blocks already on disk, which a save does not write again.
+    written: WrittenBlocks,
+}
 
 impl HistoryFile {
     pub fn new(chats: Vec<Chat>) -> Self {
         Self {
-            version: CURRENT_HISTORY_VERSION.to_string(),
+            version: SINGLE_FILE_VERSION.to_string(),
             chats,
             contacts: Vec::new(),
             config: Config::default(),
             contact_chat_map: Vec::new(),
+            blocks: Vec::new(),
+            written: WrittenBlocks::default(),
             gate: None,
         }
     }
@@ -128,18 +145,12 @@ impl HistoryFile {
         Ok(history)
     }
 
-    /// Load encrypted history (`nonce || ciphertext || tag`) from file.
+    /// Load an encrypted history (`nonce || ciphertext || tag`) and its blocks.
     pub fn load_encrypted(path: &Path, key: &[u8; 32]) -> Result<Self> {
-        let encrypted_data = std::fs::read(path)?;
-        if encrypted_data.len() < 12 {
-            return Err(anyhow!("Invalid encrypted history file: too short"));
-        }
-        let (nonce_bytes, ciphertext) = encrypted_data.split_at(12);
-        let nonce = chacha20poly1305::Nonce::from(*<&[u8; 12]>::try_from(nonce_bytes)?);
-        let plaintext = ChaCha20Poly1305::new(key.into())
-            .decrypt(&nonce, ciphertext)
-            .map_err(|e| anyhow!("Decryption failed (wrong password?): {}", e))?;
-        let history = Self::checked(serde_json::from_slice(&plaintext)?)?;
+        let plaintext = history_blocks::open(key, b"", std::fs::read(path)?)?;
+        let mut history = Self::checked(serde_json::from_slice(&plaintext)?)?;
+        let blocks = std::mem::take(&mut history.blocks);
+        history.written = history_blocks::read_blocks(path, key, &mut history.chats, &blocks)?;
         tracing::info!(
             "Loaded {} chats from encrypted history",
             history.chats.len()
@@ -147,35 +158,46 @@ impl HistoryFile {
         Ok(history)
     }
 
-    /// Save encrypted history to file. The only writer: plaintext history is
-    /// read solely to migrate it.
+    /// Save the encrypted history. The only writer: plaintext history is read
+    /// solely to migrate it. Only the message blocks that changed are written
+    /// (see [`history_blocks`]), then the index, atomically.
     pub fn save_encrypted(&self, path: &Path, key: &[u8; 32]) -> Result<()> {
         // Held to the end of the write: see `PersistGate`.
-        let _gate = match &self.gate {
+        let mut gate = match &self.gate {
             Some(gate) => {
                 let held = gate.lock().unwrap_or_else(|e| e.into_inner());
-                if *held {
+                if held.wiped {
                     anyhow::bail!("refusing to save: all data was deleted");
                 }
                 Some(held)
             }
             None => None,
         };
-        // Compact JSON encrypted in place in one buffer (PERF-03); on disk it is
-        // `nonce || ciphertext || tag`.
-        const NONCE: usize = 12;
-        let mut output = vec![0u8; NONCE];
-        serde_json::to_writer(&mut output, &self)?;
-        let cipher = ChaCha20Poly1305::new(key.into());
-        let nonce = ChaCha20Poly1305::generate_nonce(&mut OsRng);
-        output[..NONCE].copy_from_slice(&nonce);
-        let tag = cipher
-            .encrypt_in_place_detached(&nonce, b"", &mut output[NONCE..])
-            .map_err(|e| anyhow!("Encryption failed: {}", e))?;
-        output.extend_from_slice(&tag);
-
+        let nothing = WrittenBlocks::default();
+        let known = gate.as_ref().map_or(&nothing, |g| &g.written);
+        let split = history_blocks::write_blocks(path, key, &self.chats, known)?;
+        let version = if split.blocks.is_empty() {
+            SINGLE_FILE_VERSION
+        } else {
+            BLOCKS_VERSION
+        };
+        let index = Self {
+            version: version.to_string(),
+            contacts: self.contacts.clone(),
+            config: self.config.clone(),
+            contact_chat_map: self.contact_chat_map.clone(),
+            blocks: split.blocks,
+            ..Self::new(split.chats)
+        };
         // Atomic + fsynced, 0600 from creation on Unix.
-        crate::util::write_file_atomic(path, &output)?;
+        crate::util::write_file_atomic(path, &history_blocks::seal(key, b"", &index)?)?;
+
+        // Only now: until the new index was in place, the old one named them.
+        split.unnamed.keep();
+        history_blocks::sweep(&split.written);
+        if let Some(gate) = &mut gate {
+            gate.written = split.written;
+        }
 
         tracing::info!("Saved {} chats to encrypted history", self.chats.len());
         Ok(())
@@ -237,6 +259,15 @@ impl ChatManager {
             return self
                 .load_history_encrypted(encrypted_path, key)
                 .map(|_| true);
+        }
+
+        // Starting afresh here would delete them at the first save.
+        if history_blocks::has_blocks(encrypted_path) {
+            anyhow::bail!(
+                "{} is missing, but the messages it lists are still in {}",
+                encrypted_path.display(),
+                history_blocks::blocks_dir(encrypted_path).display()
+            );
         }
 
         let plaintext_path = encrypted_path.with_file_name("history.json");
@@ -309,41 +340,48 @@ impl ChatManager {
         &mut self,
         path: &Path,
     ) -> Result<Option<std::path::PathBuf>> {
+        let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+        let aside_of = |path: &Path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            path.with_file_name(format!("{name}.unreadable-{stamp}"))
+        };
         // With no encrypted file, the legacy `history.json` is what failed to
         // load, so that is the one to set aside (Codex review on PR #191).
         let legacy = path.with_file_name("history.json");
-        let path = if !path.exists() && legacy.exists() {
-            legacy.as_path()
-        } else {
-            path
-        };
-        let moved = if path.exists() {
-            let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
-            let file_name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "history.json.enc".to_string());
-            let aside = path.with_file_name(format!("{file_name}.unreadable-{stamp}"));
-            std::fs::rename(path, &aside)?;
-            tracing::warn!(from = %path.display(), to = %aside.display(), "unreadable history set aside");
-            Some(aside)
-        } else {
-            None
-        };
+        let blocks = history_blocks::blocks_dir(path);
+        let moved = [path, legacy.as_path()]
+            .into_iter()
+            .find(|p| p.exists())
+            .map(|from| (from, aside_of(from)));
+        if let Some((from, aside)) = &moved {
+            std::fs::rename(from, aside)?;
+            tracing::warn!(from = %from.display(), to = %aside.display(), "unreadable history set aside");
+        }
+        let mut moved = moved.map(|(_, aside)| aside);
+        // Its messages go with it, named so that the pair still loads.
+        if blocks.is_dir() {
+            let aside = history_blocks::blocks_dir(&aside_of(path));
+            std::fs::rename(&blocks, &aside)?;
+            moved.get_or_insert(aside);
+        }
         self.history_load_error = None;
         Ok(moved)
     }
 
     /// Load encrypted chat history from file
     pub fn load_history_encrypted(&mut self, path: &Path, key: &[u8; 32]) -> Result<()> {
-        let history = HistoryFile::load_encrypted(path, key)?;
+        let mut history = HistoryFile::load_encrypted(path, key)?;
+        self.persist_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .written = std::mem::take(&mut history.written);
         self.apply_history(history);
         Ok(())
     }
 
     /// A cheap fingerprint of everything persisted (chats, contacts and their
     /// chat links, config). Shells skip a save when it is unchanged, since every
-    /// save re-encrypts and fsyncs the whole history (PERF-03).
+    /// save reads through the whole history to find what changed (PERF-03).
     pub fn persisted_signature(&self) -> u64 {
         use std::hash::{Hash, Hasher};
 
@@ -612,7 +650,7 @@ mod tests {
         .unwrap();
 
         let loaded = HistoryFile::load(temp_file.path()).unwrap();
-        assert_eq!(loaded.version, CURRENT_HISTORY_VERSION);
+        assert_eq!(loaded.version, SINGLE_FILE_VERSION);
         assert_eq!(loaded.chats.len(), 1);
         assert_eq!(loaded.chats[0].id, chat.id);
         assert_eq!(loaded.chats[0].title, chat.title);

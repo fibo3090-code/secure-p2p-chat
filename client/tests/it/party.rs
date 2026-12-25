@@ -20,7 +20,7 @@
 //! got round to the request yet.
 
 use crate::common::*;
-use messenger_core::party::{blob_hash, ChannelKind, MessagePayload, Role};
+use messenger_core::party::{blob_hash, ChannelKind, MessagePayload, Role, UploadTarget};
 use p2pem_classic::app::party_manager::{PartyJoinOutcome, PartyManager, PartyStatus};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -545,10 +545,30 @@ async fn a_channel_of_maximum_size_messages_is_joinable_and_pages_to_the_end() {
     }
 
     let (mut bob, bob_sid) = join(&server, "bob", None).await;
-    pump_until(&mut bob, "every page arrives", |m| {
-        texts_in(m, bob_sid, general).len() >= POSTS
+    // It opens on the newest page, already whole at its end; then back to the
+    // first message, a page at a time.
+    pump_until(&mut bob, "the newest page", |m| {
+        !texts_in(m, bob_sid, general).is_empty()
     })
     .await;
+    let opened = texts_in(&bob, bob_sid, general);
+    assert!(opened.len() < POSTS);
+    assert!(opened
+        .last()
+        .unwrap()
+        .starts_with(&format!("{:04}", POSTS - 1)));
+    loop {
+        let left = bob.server(bob_sid).unwrap().earlier_messages(general);
+        if left == 0 {
+            break;
+        }
+        bob.fetch_earlier(bob_sid, UploadTarget::Channel(general))
+            .expect("ask for earlier messages");
+        pump_until(&mut bob, "an earlier page", |m| {
+            m.server(bob_sid).unwrap().earlier_messages(general) < left
+        })
+        .await;
+    }
     let texts = texts_in(&bob, bob_sid, general);
     assert_eq!(texts.len(), POSTS);
     for (i, t) in texts.iter().enumerate() {

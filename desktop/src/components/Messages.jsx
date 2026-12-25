@@ -1,10 +1,12 @@
 // Unified Messages surface — conversation list + chat pane. Clean port of the
 // mockup's chat.jsx, driven by live data adapted in lib/bridge.js.
-import { memo, useCallback, useMemo, useRef, useEffect, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useEffect, useState, useSyncExternalStore } from "react";
 import { Icon } from "../lib/Icon.jsx";
 import { api, fmtDay, friendlyError } from "../lib/bridge.js";
+import { shrinkPreview, trimPreviews } from "../lib/thumbnail.js";
 import { toast } from "../lib/toast.js";
-import { cx, Avatar, IconButton, Button, Modal, arrowNav } from "./ui.jsx";
+import { getDraft, setDraft, restoreDraft, subscribeDrafts } from "../lib/drafts.js";
+import { cx, Avatar, IconButton, Button, Modal, arrowNav, usePopover } from "./ui.jsx";
 import { fileKind, splitName } from "../lib/fileKind.js";
 import { Logo } from "./Logo.jsx";
 import { useT } from "../i18n/I18n.jsx";
@@ -22,7 +24,7 @@ const isImageName = (name) => IMAGE_RE.test(name || "");
 // inside a link made `https://evil.example/\u202Emoc.knab` display as a
 // different address from the one it opened (UI-11).
 const URL_RE = /(https?:\/\/[^\s<>"'\p{Cf}]+)/giu;
-function LinkifiedText({ text }) {
+export function LinkifiedText({ text }) {
   const parts = String(text ?? "").split(URL_RE);
   if (parts.length === 1) return <>{text}</>;
   return (
@@ -48,17 +50,8 @@ function LinkifiedText({ text }) {
 
 function ChatMenu({ contact, onVerify, onRename, onDelete, onInfo, onDisconnect, onSaveContact, onBlock }) {
   const { t } = useT();
-  const [open, setOpen] = useState(false);
-  const ref = useRef(null);
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
-    const onKey = (e) => { if (e.key === "Escape") setOpen(false); };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => { window.removeEventListener("mousedown", onDown); window.removeEventListener("keydown", onKey); };
-  }, [open]);
-  const item = (fn) => () => { setOpen(false); fn && fn(contact); };
+  const { open, setOpen, close, ref } = usePopover();
+  const item = (fn) => () => { close(); fn && fn(contact); };
   // A listener has no peer yet, so there is nothing to verify and nothing to
   // rename it after: offering either was a control that could only fail.
   const isPlaceholder = contact.placeholder;
@@ -72,7 +65,10 @@ function ChatMenu({ contact, onVerify, onRename, onDelete, onInfo, onDisconnect,
           <div className="pop-menu" role="menu" onKeyDown={arrowNav('[role="menuitem"]')}
             ref={(el) => { if (el && !el.contains(document.activeElement)) el.querySelector('[role="menuitem"]')?.focus(); }}>
             {!isPlaceholder && (
-              <button role="menuitem" onClick={item(onVerify)}><Icon name="fingerprint" size={15} /> {t("Verify safety code")}</button>
+              <button role="menuitem" onClick={item(onVerify)}><Icon name="fingerprint" size={15} />{" "}
+                {/* The code is shown while connecting; afterwards there is
+                    only the pair of fingerprints to look at. */}
+                {contact.trust === "verified" ? t("Show fingerprints") : t("Verify safety code")}</button>
             )}
             {!isPlaceholder && (
               <button role="menuitem" onClick={item(onRename)}><Icon name="edit" size={15} /> {t("Rename")}</button>
@@ -127,7 +123,7 @@ function HostingCard({ onStop, paused }) {
       <div className="hosting-h">{paused ? t("Paused — not accepting new peers") : t("Waiting for someone to connect")}</div>
       <p className="hosting-p">
         {paused
-          ? t("New peers are refused while “Accepting” is switched off in the sidebar. Switch it back on to let someone connect.")
+          ? t("New peers are refused while “Accept new peers” is off. Turn it back on from the status under the Chats title.")
           : t("Give the other person one of these. When they connect you'll both see a safety code to compare before anything is sent.")}
       </p>
       {lines.length > 0 ? (
@@ -169,7 +165,7 @@ const OFFLINE_NOTICE = {
 // reader reached the row and announced only the name and preview — the
 // unverified warning and the unread badge, the two things that decide whether
 // you open it, were invisible. Spelled out here and stitched into the row's
-// accessible name.
+// text, hidden from sight.
 export function rowStatusLabel(c) {
   const bits = [];
   if (c.unread > 0) bits.push(trn(c.unread, "{n} unread message", "{n} unread messages"));
@@ -191,6 +187,7 @@ export function rowStatusLabel(c) {
 // fresh bridge payload on every poll tick, so every row object is new each time
 // and the default shallow compare would never hit. Comparing the fields the row
 // actually renders is what stops an idle poll from re-rendering the whole list.
+// `onSelect` is compared by identity, so its owner must keep it stable.
 function convRowsEqual(a, b) {
   if (a.onSelect !== b.onSelect || a.active !== b.active || a.paused !== b.paused || a.tabStop !== b.tabStop) return false;
   const x = a.c;
@@ -199,7 +196,8 @@ function convRowsEqual(a, b) {
     x.id === y.id && x.name === y.name && x.last === y.last && x.lastT === y.lastT &&
     x.typing === y.typing && x.kind === y.kind && x.transport === y.transport &&
     x.state === y.state && x.trust === y.trust && x.unread === y.unread &&
-    x.lastFromMe === y.lastFromMe && x.nameFromPeer === y.nameFromPeer
+    x.lastFromMe === y.lastFromMe && x.nameFromPeer === y.nameFromPeer &&
+    x.codeUnchecked === y.codeUnchecked
   );
 }
 
@@ -215,7 +213,6 @@ const ConvRow = memo(function ConvRow({ c, active, onSelect, paused, tabStop = t
       role="option"
       aria-selected={active}
       tabIndex={tabStop ? 0 : -1}
-      aria-label={`${c.name}. ${status}`}
       onClick={() => onSelect(c.id)}
     >
       <Avatar name={c.name} size={44} state={hosting ? undefined : c.state}
@@ -224,13 +221,16 @@ const ConvRow = memo(function ConvRow({ c, active, onSelect, paused, tabStop = t
         <div className="conv-line1">
           <span className={cx("conv-name", c.nameFromPeer && "is-claimed")}
             title={c.nameFromPeer ? tr("They chose this name themselves. Only the safety code shows who they are.") : undefined}>{c.name}</span>
-          {/* aria-hidden: every marker here is repeated in the row's aria-label
-              above, in words. Leaving them exposed makes a reader announce a
-              bare glyph after the name. */}
+          {/* Part of the row's text rather than an aria-label over it: a label
+              replaced the time and the preview, so a reader never heard them
+              and voice control could not match what is on screen. */}
+          <span className="sr-only">. {status}. </span>
           <span className="conv-time">{c.lastT}</span>
         </div>
         <div className="conv-line2">
           <span className="conv-preview">
+            {/* aria-hidden on the markers beside it: each is said in words in
+                the hidden status above. */}
             {c.typing ? <em className="conv-typing">{t("typing…")}</em>
               : <>{c.lastFromMe && c.last && <span className="conv-you">{t("You: ")}</span>}{c.last}</>}
           </span>
@@ -610,24 +610,75 @@ const MSG_WINDOW = 150;
 // Messages closer together than this, from the same side, are one "turn".
 const GROUP_GAP_MS = 5 * 60 * 1000;
 
-// How many image previews are held as `data:` URLs at once. Each is a
-// base64-encoded copy of the file in webview memory (up to the bridge's 4 MiB
-// cap), so an image-heavy thread could otherwise pin hundreds of megabytes just
-// by being scrolled through. Keeping the most recent handful covers what is on
-// screen; anything older is re-fetched if the user scrolls back.
-const MAX_CACHED_PREVIEWS = 24;
+// How much image preview data one conversation holds, in characters of `data:`
+// URL. Photos are reduced to the size they are drawn at (`shrinkPreview`), so
+// this is hundreds of pictures; it exists for what cannot be reduced, such as
+// a thread full of 4 MiB animations.
+const PREVIEW_BUDGET = 48 * 1024 * 1024;
 
-/// Keep only the newest `MAX_CACHED_PREVIEWS` entries, preserving insertion
-/// order (JS objects keep string-key insertion order for non-numeric keys, and
-/// message ids are UUIDs).
-function trimPreviews(map) {
-  const keys = Object.keys(map);
-  if (keys.length <= MAX_CACHED_PREVIEWS) return map;
-  const keep = keys.slice(-MAX_CACHED_PREVIEWS);
-  return Object.fromEntries(keep.map((k) => [k, map[k]]));
+// Images fetched at once. One slow file no longer holds up the others, and the
+// bridge never reads a whole thread's worth together.
+const PREVIEW_FETCHES = 2;
+
+/// Whether this conversation has a message box: connected, or away with a
+/// verified peer to keep messages for.
+export function canWriteTo(contact) {
+  if (!contact || contact.state === "hosting") return false;
+  if (contact.state === "connected") return true;
+  return !contact.blocked && contact.state !== "connecting" && contact.trust === "verified";
 }
 
-export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisconnect, onSaveContact, onBlock, onUnblock, onSendFile, draft, setDraft, onSend, onSendQueued, onDiscardQueued, transfers, onAcceptTransfer, onDeclineTransfer, onCancelTransfer, isFirstRun, onStart, reconnectContact, onReconnect, gateClosed, waiting, onJump }) {
+/// A date break is a structural divider, not decoration: without the role a
+/// screen reader reads the date as a stray line of text between two messages,
+/// with nothing saying the thread has moved to another day.
+export function DaySeparator({ day }) {
+  const { t } = useT();
+  return (
+    <div className="day-sep" role="separator" aria-label={t("Messages from {day}", { day })}>
+      <span>{day}</span>
+    </div>
+  );
+}
+
+/// The message box. It owns the draft (one per conversation, see `drafts.js`),
+/// so a keystroke renders this and not the whole thread. `onSend(id, text)`
+/// resolves to `false` when the text did not go, and it comes back.
+function Composer({ contact, online, clipTitle, clipDisabled, onSend, onSendFile }) {
+  const { t } = useT();
+  const id = contact.id;
+  const draft = useSyncExternalStore(subscribeDrafts, () => getDraft(id));
+  const send = async () => {
+    const text = draft.trim();
+    if (!text) return;
+    setDraft(id, "");
+    if (await onSend(id, text) === false) restoreDraft(id, text);
+  };
+  const first = contact.name.split(" ")[0];
+  return (
+    <div className={cx("composer", !online && "is-offline")}>
+      <div className={cx("composer-box", !online && "is-off")}>
+        {/* Files still need a live session: a transfer streams, it is not
+            something to keep on disk for later. */}
+        <button className="composer-clip" title={clipTitle} aria-label={clipTitle} disabled={clipDisabled}
+          onClick={() => onSendFile && onSendFile(contact)}><Icon name="paperclip" size={19} /></button>
+        <textarea className="composer-input" id="composer-input" rows={1}
+          aria-label={online ? t("Message {name}", { name: contact.name }) : t("Message {name} — sent when they're back online", { name: contact.name })}
+          placeholder={online
+            ? t("Message {name}", { name: first })
+            : t("Message {name} — sent when they're back online", { name: first })}
+          value={draft} onChange={(e) => setDraft(id, e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
+        <button className={cx("composer-send", draft.trim() && "is-ready")}
+          onClick={send} title={online ? t("Send (Enter)") : t("Send when they're back online (Enter)")}
+          aria-label={online ? t("Send") : t("Send when they're back online")}>
+          <Icon name={online ? "send" : "clock"} size={17} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisconnect, onSaveContact, onBlock, onUnblock, onSendFile, onSend, onSendQueued, onDiscardQueued, transfers, onAcceptTransfer, onDeclineTransfer, onCancelTransfer, isFirstRun, onStart, onLoadEarlier, reconnectContact, onReconnect, gateClosed, waiting, onJump }) {
   const { t, tn, tj } = useT();
   const scrollRef = useRef(null);
   const [shown, setShown] = useState(MSG_WINDOW);
@@ -638,10 +689,15 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
   const [riskyOpen, setRiskyOpen] = useState(null);
   const requested = useRef(new Set());
   const contactId = contact ? contact.id : null;
-  const messageCount = contact ? contact.messages.length : 0;
+  // The bridge sends only the newest part of a long conversation; `total` is
+  // how many messages it really has. Counting `messages.length` would stop
+  // moving once the part is full, and new arrivals with it.
+  const messageCount = contact ? (contact.total ?? contact.messages.length) : 0;
   // The conversation on screen *now*, for async work started on an earlier
   // render to check before it writes (see the preview effect below).
   const visibleContact = useRef(contactId);
+  const messageOrder = useRef([]);
+  messageOrder.current = contact ? contact.messages : [];
   useEffect(() => {
     visibleContact.current = contactId;
     setShown(MSG_WINDOW);
@@ -662,6 +718,11 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
   useEffect(() => {
     if (atBottom.current) toBottom(); else setNewBelow(true);
   }, [messageCount]);
+  const showEarlier = () => {
+    const next = shown + MSG_WINDOW;
+    setShown(next);
+    if (next > contact.messages.length && contact.messages.length < messageCount && onLoadEarlier) onLoadEarlier(next);
+  };
   const onThreadScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -685,12 +746,19 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
     if (want.length === 0) return;
     want.forEach((m) => requested.current.add(m.id));
     const forContact = contact.id;
-    (async () => {
-      const updates = {};
-      for (const m of want) {
-        try { updates[m.id] = await api.filePreview(forContact, m.id); }
-        catch { updates[m.id] = null; }
+    // Newest first — that is what is on screen — and each shown as soon as it
+    // is ready: waiting for the whole batch left a thread of photos blank until
+    // the last one had crossed the bridge.
+    const queue = want.reverse();
+    const worker = async () => {
+      for (let m = queue.shift(); m; m = queue.shift()) {
+        if (visibleContact.current !== forContact) return;
+        let url = null;
+        try { url = await shrinkPreview(await api.filePreview(forContact, m.id)); } catch { /* plain card */ }
+        show(m.id, url);
       }
+    };
+    const show = (id, url) => {
       // Dropped only if the user has since switched conversations. This used
       // to be an effect-cleanup flag, so *any* re-run cancelled the write —
       // and the effect re-runs whenever another file card's progress ticks.
@@ -701,9 +769,10 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
       // preview is not re-fetched in a loop — it simply renders as a plain card
       // until the conversation is reopened.
       if (visibleContact.current === forContact) {
-        setPreviews((p) => trimPreviews({ ...p, ...updates }));
+        setPreviews((p) => trimPreviews({ ...p, [id]: url }, messageOrder.current.map((m) => m.id), PREVIEW_BUDGET));
       }
-    })();
+    };
+    for (let i = 0; i < PREVIEW_FETCHES; i++) void worker();
   }, [contactId, previewKey, shown]); // eslint-disable-line react-hooks/exhaustive-deps -- `contact` changes identity every poll; previewKey captures what matters
 
   // Opening a peer's file can mean running their code. The bridge refuses
@@ -746,11 +815,11 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
   // the strip said "what you write is sent when you reconnect" to someone
   // whose every connection is refused.
   const blocked = !!contact && !!contact.blocked;
-  const canQueue = !!contact && !blocked && !online && !hosting && contact.state !== "connecting" && contact.trust === "verified";
+  const writable = canWriteTo(contact);
+  const canQueue = writable && !online;
   // Verified means someone compared codes; a key the auto-trust setting
   // accepted is pinned but unchecked, and says so.
   const codeChecked = !!contact && contact.trust === "verified" && !contact.codeUnchecked;
-  const writable = online || canQueue;
   const canRedial = !!(reconnectContact && reconnectContact.reachable && reconnectContact.trust !== "blocked");
   const [redial, setRedial] = useState({ busy: false, failed: "" });
   useEffect(() => { setRedial({ busy: false, failed: "" }); }, [contactId]);
@@ -921,21 +990,15 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
               </span>
             </button>
           )}
-          {contact.messages.length > shown && (
-            <button className="thread-more" onClick={() => setShown((s) => s + MSG_WINDOW)}>
-              {t("Show earlier messages ({n} more)", { n: contact.messages.length - shown })}
+          {messageCount > shown && (
+            <button className="thread-more" onClick={showEarlier}>
+              {t("Show earlier messages ({n} more)", { n: messageCount - shown })}
             </button>
           )}
           {visible.map(({ m, sep, key, pos }) => (
             <div key={key}>
-              {/* A date break is a structural divider, not decoration: without
-                  the role a screen reader reads the date as a stray line of
-                  text between two messages, with nothing saying the thread has
-                  moved to another day. */}
               {sep && (
-                <div className="day-sep" role="separator" aria-label={t("Messages from {day}", { day: sep })}>
-                  <span>{sep}</span>
-                </div>
+                <DaySeparator day={sep} />
               )}
               <MessageItem m={m} preview={m.id ? previews[m.id] : null} pos={pos} peerName={contact.name}
                 onOpen={openFile} onReveal={revealFile} online={online}
@@ -1018,28 +1081,8 @@ export function ChatPane({ contact, onVerify, onRename, onDelete, onInfo, onDisc
         </div>
       )}
 
-      {writable && <div className={cx("composer", !online && "is-offline")}>
-        <div className={cx("composer-box", !online && "is-off")}>
-          {/* Files still need a live session: a transfer streams, it is not
-              something to keep on disk for later. */}
-          <button className="composer-clip"
-            title={clipTitle} aria-label={clipTitle}
-            disabled={!online || sending}
-            onClick={() => onSendFile && onSendFile(contact)}><Icon name="paperclip" size={19} /></button>
-          <textarea className="composer-input" id="composer-input" rows={1}
-            aria-label={online ? t("Message {name}", { name: contact.name }) : t("Message {name} — sent when they're back online", { name: contact.name })}
-            placeholder={online
-              ? t("Message {name}", { name: contact.name.split(" ")[0] })
-              : t("Message {name} — sent when they're back online", { name: contact.name.split(" ")[0] })}
-            value={draft} onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); onSend(); } }} />
-          <button className={cx("composer-send", draft.trim() && "is-ready")}
-            onClick={onSend} title={online ? t("Send (Enter)") : t("Send when they're back online (Enter)")}
-            aria-label={online ? t("Send") : t("Send when they're back online")}>
-            <Icon name={online ? "send" : "clock"} size={17} />
-          </button>
-        </div>
-      </div>}
+      {writable && <Composer key={contact.id} contact={contact} online={online}
+        clipTitle={clipTitle} clipDisabled={!online || sending} onSend={onSend} onSendFile={onSendFile} />}
 
       {riskyOpen && !riskyOpen.runs && (
         <Modal open onClose={() => setRiskyOpen(null)} width={440}

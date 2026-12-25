@@ -5,7 +5,7 @@ import { computeUnread } from "./lib/partyUnread.js";
 import { Icon } from "./lib/Icon.jsx";
 import { Logo } from "./components/Logo.jsx";
 import { cx, Avatar } from "./components/ui.jsx";
-import { ConvList, ChatPane } from "./components/Messages.jsx";
+import { ConvList, ChatPane, canWriteTo } from "./components/Messages.jsx";
 import { Reachability } from "./components/Reachability.jsx";
 import { BootScreen, LockScreen, SetPasswordScreen, BackupPrompt } from "./components/Onboarding.jsx";
 import { Creator } from "./components/Creator.jsx";
@@ -18,6 +18,7 @@ import { Toasts } from "./components/Toasts.jsx";
 import { HistoryBanner } from "./components/HistoryBanner.jsx";
 import { RenameDialog, ConfirmDelete, ConfirmBlock, InfoDialog } from "./components/ChatDialogs.jsx";
 import { toast } from "./lib/toast.js";
+import { setDraft } from "./lib/drafts.js";
 import { t as tNow } from "./i18n/index.js";
 import { loadTheme, saveTheme, themeScheme } from "./lib/themes.js";
 import { loadTextSize, saveTextSize, applyTextSize } from "./lib/textSize.js";
@@ -71,7 +72,6 @@ function AppShell() {
   const [activeId, setActiveId] = useState(null);
   const [active, setActive] = useState(null);
   const [query, setQuery] = useState("");
-  const [draft, setDraft] = useState("");
   const [creatorOpen, setCreatorOpen] = useState(false);
   // Which tab the connection dialog opens on, so the get-started suggestions
   // land the user on the path they picked instead of a generic dialog.
@@ -93,6 +93,11 @@ function AppShell() {
   const readyRef = useRef(null);
   const creatorOpenRef = useRef(false);
   const openConvRef = useRef(null);
+  // How many messages of the open conversation are asked for. Grows when the
+  // user goes back through it, and returns to the bridge's default on a switch.
+  const limitRef = useRef(undefined);
+  const convsRef = useRef(convs);
+  convsRef.current = convs;
   const visibleRef = useRef(true);
   // The open conversation is only "on screen" while the Chats section is: a
   // conversation left open behind Communities or Settings had its arrivals
@@ -210,6 +215,18 @@ function AppShell() {
     api.setPresence(focused, nav === "chats" ? activeId : null).catch(() => {});
   }, [ready, focused, activeId, nav]);
 
+  // Fetch a conversation and put it on screen, unless the user has moved on.
+  const loadActive = useCallback(async (id, list) => {
+    const limit = limitRef.current;
+    const chat = await api.getConversation(id, limit);
+    // The user may have switched while this was in flight; showing it now would
+    // put A on screen with B as the recipient. The same goes for an answer that
+    // holds fewer messages than have been asked for since.
+    if (activeIdRef.current !== id || limitRef.current !== limit) return;
+    const row = list.find((c) => c.id === id);
+    setActive(chatToContact(chat, row?.connected, row?.ready, row?.awaiting_peer, row?.name_from_peer));
+  }, []);
+
   const refresh = useCallback(async () => {
     if (!ready) return;
     try {
@@ -264,18 +281,12 @@ function AppShell() {
       api.listContacts().then((l) => setSavedContacts(l || [])).catch(() => {});
       setActiveId((cur) => {
         if (cur) {
-          api.getConversation(cur).then((chat) => {
-            // The user may have switched while this was in flight; showing it
-            // now would put A on screen with B as the recipient.
-            if (activeIdRef.current !== cur) return;
-            const row = list.find((c) => c.id === cur);
-            setActive(chatToContact(chat, row?.connected, row?.ready, row?.awaiting_peer, row?.name_from_peer));
-          }).catch(() => {});
+          loadActive(cur, list).catch(() => {});
         }
         return cur;
       });
     } catch { /* ignore */ }
-  }, [ready]);
+  }, [ready, loadActive]);
 
   useEffect(() => {
     if (!ready) return;
@@ -301,6 +312,28 @@ function AppShell() {
     });
     return () => { [u1, u2, u3, u4, u5].forEach((u) => u.then((f) => f())); };
   }, [ready, refresh]);
+
+  // Stable: every row of the conversation list is memoised on it.
+  const openConv = useCallback(async (id) => {
+    setActiveId(id);
+    activeIdRef.current = id;
+    limitRef.current = undefined;
+    // Opening a conversation reads it. Clear the badge locally for an instant
+    // response; `mark_read` persists it so the badge stays cleared next launch.
+    setConvs((cs) => cs.map((c) => (c.id === id ? { ...c, unread: 0 } : c)));
+    api.markRead(id).catch(() => {});
+    setNav("chats");
+    try { await loadActive(id, convsRef.current); } catch { /* ignore */ }
+  }, [loadActive, setNav]);
+
+  // The user went back past what the bridge sent. Ask for double what is
+  // needed, so a long read back costs few round trips.
+  const loadEarlier = useCallback((needed) => {
+    const id = activeIdRef.current;
+    if (!id) return;
+    limitRef.current = needed * 2;
+    loadActive(id, convsRef.current).catch((e) => toast(friendlyError(e), "error"));
+  }, [loadActive]);
 
   // A message still waiting on this device: send it now (a held one — the
   // peer's key changed after it was written — goes only this way), or delete
@@ -379,44 +412,19 @@ function AppShell() {
 
   creatorOpenRef.current = creatorOpen;
   openConvRef.current = openConv;
-  async function openConv(id) {
-    setActiveId(id);
-    activeIdRef.current = id;
-    // Opening a conversation reads it. Clear the badge locally for an instant
-    // response; `mark_read` persists it so the badge stays cleared next launch.
-    setConvs((cs) => cs.map((c) => (c.id === id ? { ...c, unread: 0 } : c)));
-    api.markRead(id).catch(() => {});
-    setNav("chats");
-    // Drafts are per-conversation: clear on switch so unsent text can't follow
-    // the user into another thread and be sent to the wrong recipient.
-    setDraft("");
-    try {
-      const chat = await api.getConversation(id);
-      // A slower response for an earlier click must not replace a later one.
-      if (activeIdRef.current !== id) return;
-      const row = convs.find((c) => c.id === id);
-      setActive(chatToContact(chat, row?.connected, row?.ready, row?.awaiting_peer, row?.name_from_peer));
-    } catch { /* ignore */ }
-  }
 
-  async function send() {
-    const text = draft.trim();
+  // Resolves to whether the text left the composer for good; the composer
+  // puts it back otherwise.
+  async function send(id, text) {
     // Send to the conversation that is on screen, and only when it is the
     // selected one. They can differ for a moment while a switch is loading;
     // sending to `activeId` then delivered the text to a conversation other
     // than the one the user was looking at (audit UI-02).
-    const target = active && active.id === activeId ? active.id : null;
-    if (!text || !target) return;
-    setDraft("");
-    // Restore the draft if the send fails, so a transient error doesn't lose
-    // what the user typed — but only into the conversation it was meant for.
-    try { await api.sendMessage(target, text); }
-    catch (e) {
-      if (activeIdRef.current === target) setDraft(text);
-      toast(friendlyError(e), "error");
-      return;
-    }
+    if (!text || activeIdRef.current !== id) return false;
+    try { await api.sendMessage(id, text); }
+    catch (e) { toast(friendlyError(e), "error"); return false; }
     refresh();
+    return true;
   }
 
   // The saved contact behind a conversation: the bridge's own association
@@ -507,6 +515,7 @@ function AppShell() {
     if (contacts.find((c) => c.id === id)?.placeholder) { await stopListening(id); return; }
     try {
       await api.deleteChat(id);
+      setDraft(id, "");
       if (activeId === id) { setActiveId(null); activeIdRef.current = null; setActive(null); }
       toast(t("Conversation deleted"), "success");
       refresh();
@@ -521,7 +530,7 @@ function AppShell() {
           conversation in the list — twenty-plus stops before typing, every
           launch. Hidden until focused (see .skip-link). */}
       <a className="skip-link" href="#main-content">{t("Skip to main content")}</a>
-      {nav === "chats" && activeId && (
+      {nav === "chats" && active && active.id === activeId && canWriteTo({ ...active, blocked: convs.find((c) => c.id === activeId)?.blocked }) && (
         <a className="skip-link" href="#composer-input">{t("Skip to message box")}</a>
       )}
       {historyIssue && (
@@ -588,9 +597,9 @@ function AppShell() {
               <ChatPane contact={active && (() => {
                 const row = contacts.find((c) => c.id === active.id);
                 return row ? { ...active, isContact: row.isContact, blocked: row.blocked } : active;
-              })()} draft={draft} setDraft={setDraft} onSend={send}
+              })()} onSend={send}
                 onSendQueued={sendQueued} onDiscardQueued={discardQueued}
-                onSendFile={sendFile}
+                onSendFile={sendFile} onLoadEarlier={loadEarlier}
                 reconnectContact={contactFor(active)}
                 onReconnect={reconnect}
                 // A user with no conversations at all gets the get-started
@@ -660,7 +669,8 @@ function AppShell() {
       <ConfirmDelete target={deleteTarget} onClose={() => setDeleteTarget(null)} onConfirm={doDelete} />
       <ConfirmBlock target={blockTarget} onClose={() => setBlockTarget(null)} onConfirm={blockChat} />
       <InfoDialog target={infoTarget} onClose={() => setInfoTarget(null)} myFingerprint={auth.fingerprint}
-        onRename={(c) => setRenameTarget(c)} onDelete={(c) => setDeleteTarget(c)} />
+        onRename={(c) => setRenameTarget(c)} onDelete={(c) => setDeleteTarget(c)}
+        onDisconnect={disconnectChat} onSaveContact={saveContact} onBlock={(c) => setBlockTarget(c)} />
       <Toasts />
     </div>
   );

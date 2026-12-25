@@ -100,6 +100,7 @@ client/src/
       tests.rs        ChatManager unit tests
       adversarial_tests.rs  hostile-peer inputs against the manager
     party_manager.rs  Party server client-side state and operations
+    history_blocks.rs   message blocks on disk, incremental saves
     persistence.rs
     saved_parties.rs  parties.json (pinned community fingerprints), shared by both shells
   tui/
@@ -172,9 +173,30 @@ desktop/
 ### `client/src/app/persistence.rs`
 
 - encrypted history serialization/deserialization
-- compatibility with history versions `1.0` and `1.1`
+- compatibility with history versions `1.0`, `1.1` (one file) and `1.2` (index +
+  blocks)
 - background-save snapshot support
 - loaded-config sanitization
+
+### `client/src/app/history_blocks.rs`
+
+- `history.json.enc` is the index (contacts, settings, conversations, block
+  names); `history.json.enc.d/` holds the messages, one encrypted file per 512
+  of one conversation. A conversation's last messages stay in the index while
+  there are fewer than 64 of them, and a history that needs no block at all is
+  still written as version `1.1`, which older apps read
+- a block is never modified: changed blocks are written under new names, then
+  the index is replaced atomically, then unnamed blocks are deleted
+- each block is bound to its conversation and name (AEAD associated data); a
+  missing or damaged one fails the load like a damaged index does, and nothing
+  is saved over it
+
+### `client/src/app/chat_manager/spool.rs`
+
+- received file chunks go from the session task to the disk without passing
+  through the UI's event poll; each holds one of `INBOUND_CHUNKS_IN_FLIGHT`
+  slots until it is written, and the socket is not read while none is free, so
+  a slow receiver slows the sender down instead of filling memory
 
 ### `core/src/core/crypto.rs`
 
@@ -320,12 +342,11 @@ These are real limitations, not hidden assumptions:
 - two front-ends (Tauri/React desktop, ratatui TUI) share backend state but not identical UX depth; the desktop app is the product and the TUI is for headless/terminal use
 - the desktop crate's *bridge* is tested over mock IPC; the frontend by vitest (pure logic + jsdom component tests) and Playwright smoke tests in headless Chromium. The real Tauri webview, native dialogs and OS notifications are not driven by any test
 - there is no mobile client
-- **history writes are O(total history) per change.** The whole `HistoryFile` is
-  re-serialized, encrypted, and rewritten on every save. Saves are coalesced —
-  the desktop writes at most once per `HISTORY_SAVE_MIN_INTERVAL` (3 s), the
-  TUI autosaves only when the persisted signature moved — but each one still
-  costs the whole history. Compact JSON keeps
-  the constant factor down, and the write is atomic + `fsync`ed, but the cost
-  still grows with history size and there is no retention policy or incremental
-  format. A per-conversation or append-only store is the real fix
+- **a history save writes only what changed, but still reads through all of it.**
+  Messages are stored in immutable encrypted blocks of 512 beside the index (see
+  `history_blocks.rs`), so a new message rewrites its conversation's last block
+  and the index. Finding out *which* blocks changed serializes and hashes the
+  whole history, off the state lock; saves are coalesced (`HISTORY_SAVE_MIN_INTERVAL`,
+  3 s, on the desktop; the TUI autosaves only when the persisted signature moved).
+  There is no retention policy, and the whole history is still held in memory
 - persistence and migration are practical, but still lightweight rather than enterprise-grade

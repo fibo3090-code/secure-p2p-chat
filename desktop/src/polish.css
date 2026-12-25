@@ -65,7 +65,8 @@
   background: var(--s2); border-radius: var(--r-sm); padding: 10px 12px; letter-spacing: .5px; }
 .verify-hint { color: var(--dim); font-size: 12.5px; line-height: 1.5; max-width: 360px; }
 .verify-actions { display: flex; gap: 10px; width: 100%; }
-.verify-actions .btn { flex: 1; min-width: 0; white-space: normal; text-align: center; line-height: 1.25; height: auto; min-height: 38px; }
+/* `auto`, not equal halves: « Refuser » needs a third of what the other says. */
+.verify-actions .btn { flex: 1 1 auto; min-width: 0; white-space: normal; text-align: center; line-height: 1.25; height: auto; min-height: 38px; }
 /* Optional name for a peer who dialled in: names travel only in invite links. */
 .verify-name { display: flex; flex-direction: column; gap: 6px; width: 100%; font-size: 12.5px; color: var(--text-2); }
 .verify-name .input { width: 100%; }
@@ -139,6 +140,8 @@
 }
 .toast-success { border-left-color: var(--success); }
 .toast-error { border-left-color: var(--error); }
+.toast-warning { border-left-color: var(--warning); }
+.toast-warning > svg { color: var(--warning); }
 .toast > svg { flex: none; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
@@ -151,7 +154,7 @@
 .set-id-fp { display: block; font-family: var(--mono); font-size: 12px; color: var(--dim);
   max-width: 40ch; line-height: 1.6; margin-top: 4px; }
 .set-note { color: var(--dim); font-size: 13px; margin: 10px 2px 12px; line-height: 1.55; }
-.set-themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.set-themes { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-bottom: 8px; }
 .set-theme { display: flex; align-items: center; gap: 10px; padding: 11px 13px; border-radius: var(--radius);
   background: var(--s2); border: 1px solid var(--border); color: var(--text); font-size: 13px; font-weight: 500; transition: .13s; }
 .set-theme:hover { border-color: var(--border-2); }
@@ -185,7 +188,10 @@ button.set-row:hover { border-color: var(--border-2); }
 .set-badge { margin-left: 8px; padding: 1px 7px; border-radius: 999px; font-size: 11px;
   font-weight: 600; letter-spacing: .2px; vertical-align: middle; }
 .set-badge.is-ok { background: color-mix(in srgb, var(--success) 18%, transparent); color: var(--success); }
-.set-badge.is-warn { background: color-mix(in srgb, var(--warning) 20%, transparent); color: var(--warning); }
+.set-badge.is-warn { background: color-mix(in srgb, var(--warning) 20%, transparent);
+  /* Pulled towards the text colour: plain --warning on its own tint is under
+     4.5:1 on the light themes. */
+  color: color-mix(in oklab, var(--warning) 70%, var(--text)); }
 
 /* ---------- Party / relay panes for the Tauri redesign ---------- */
 .party-join {
@@ -212,19 +218,21 @@ button.set-row:hover { border-color: var(--border-2); }
 .contact-card .trust-badge { flex: none; }
 .contact-card-actions .icon-btn:disabled { opacity: .35; cursor: default; }
 
-@media (max-width: 760px) {
+@container app (max-width: 760px) {
   .app-body { min-width: 0; }
   .rail { width: 60px; }
   .rail-btn { width: 48px; min-height: 46px; }
   .rail-label { display: none; }
-  .col-list { width: min(284px, calc(100vw - 58px)); }
+  .col-list { width: min(284px, calc(100% - 58px)); }
   .chat-head { padding: 10px 12px; }
   .chat-head-name { font-size: 14px; }
-  .chat-head-sub { max-width: 58vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chat-head-sub { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .composer { padding: 10px 12px; }
-  .modal { width: min(460px, calc(100vw - 28px)) !important; }
+  .modal { width: min(460px, 100%) !important; }
   .creator-row { flex-direction: column; }
   .creator-row .btn { width: 100%; }
+  /* In a column, `flex: 1` is about height and shrank the field to 20px. */
+  .creator-row .input { flex: none; }
   .contacts-head { align-items: flex-start; flex-direction: column; gap: 12px; }
   .party-work { grid-template-columns: 1fr; }
   .party-inspector { border-left: none; border-top: 1px solid var(--border); }
@@ -298,7 +306,7 @@ button.set-row:hover { border-color: var(--border-2); }
 .history-banner-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
 /* Community trust disclosure (audit JOURNEY-04 / PRIV-01). */
-.party-operator-badge { margin-left: 6px; font-family: var(--sans, inherit); white-space: nowrap; }
+.party-operator-badge { display: inline-block; margin: 3px 0 0; }
 .party-dm-note { display: flex; align-items: center; gap: 6px; margin: 0 16px 6px;
   font-size: 12px; color: var(--warning); }
 
@@ -389,3 +397,10 @@ button.party-fp:hover { color: var(--text); background: var(--s3); }
 .seg-inline .seg-btn { height: 28px; padding: 0 10px; font-size: 12.5px; white-space: nowrap; }
 
 .field-hint.is-warn { color: var(--warning, var(--danger)); display: inline-flex; gap: 6px; align-items: flex-start; }
+@container app (max-width: 640px) {
+  .col-list { width: 208px; }
+  .reach-btn { flex-wrap: wrap; white-space: nowrap; }
+  .file-risk svg { display: none; }
+  .party-head { flex-wrap: wrap; }
+  .party-head-l { flex: 1 1 100%; }
+}

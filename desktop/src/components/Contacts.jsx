@@ -1,7 +1,7 @@
 // Contacts directory — saved peers (from invite links), with connect + import.
 import { useCallback, useEffect, useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
-import { cx, Avatar, Button, Modal, Page, OverflowMenu } from "./ui.jsx";
+import { cx, Avatar, Button, FormError, Modal, Page, OverflowMenu } from "./ui.jsx";
 import { api, friendlyError } from "../lib/bridge.js";
 import { toast } from "../lib/toast.js";
 import { useT } from "../i18n/I18n.jsx";
@@ -37,7 +37,7 @@ export function Contacts({ onConnected, onOpenChat, connectedChats }) {
       // on first connection — but importing both kinds with the same silent
       // success told the user nothing.
       if (res && res.signed === false) {
-        toast(t("Added from an unsigned invite link — anyone can create one. Compare the safety code when you first connect."), "error");
+        toast(t("Added from an unsigned invite link — anyone can create one. Compare the safety code when you first connect."), "warning");
       } else {
         toast(res?.contact?.name ? t("Added {name}.", { name: res.contact.name }) : t("Contact added."), "success");
       }
@@ -91,7 +91,7 @@ export function Contacts({ onConnected, onOpenChat, connectedChats }) {
         <p className="field-hint">
           {t("A link tells the app how to reach someone. It is not proof of who they are — you still compare the safety code the first time you connect.")}
         </p>
-        {err && <div className="onb-err"><Icon name="alert" size={13} /> {err}</div>}
+        <FormError>{err}</FormError>
       </form>
 
       <ul className="list-card" aria-label={t("Contacts")}>

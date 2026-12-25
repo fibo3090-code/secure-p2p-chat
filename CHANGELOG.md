@@ -14,6 +14,28 @@ predate tagged releases.
 > **Hosts that use a connection password: update them first.** The password proof
 > changed (protocol v6), and an updated client refuses to answer a host on 1.18 or
 > older that asks for one. Connections without a password are unaffected.
+>
+> **Going back to an older version:** once a conversation has more than about
+> 60 messages, your history is stored in a new format that 1.18 and older
+> refuse to open. They say so and change nothing.
+
+### Performance
+
+- **Typing no longer slows down with many conversations.** The list is not
+  redrawn at each key press, and dates are formatted with shared formatters.
+- **Long conversations open quickly.** The app loads the last 300 messages and
+  fetches earlier ones when you ask for them, instead of sending the whole
+  conversation to the screen at every update.
+- Image previews appear one by one as they load, newest first, reduced to the
+  size shown, within a fixed memory budget.
+- **Receiving a large file no longer fills the memory.** Data goes straight to
+  disk, and a receiver that cannot keep up now slows the sender down.
+- **Communities open on their latest messages.** They used to load every channel
+  from its first message at each launch. **Show earlier messages** fetches the
+  rest. Works with older community servers, without the speed-up.
+- **Saving writes only what changed** instead of the whole history. Messages of
+  longer conversations move to encrypted files in `history.json.enc.d`, beside
+  `history.json.enc`; keep the two together if you copy your data by hand.
 
 ### Added
 
@@ -31,6 +53,14 @@ predate tagged releases.
   comparing the safety code, no longer shows as **Verified**: the conversation
   says "Not compared", a contact saved from it starts **Unverified**, and it
   no longer vouches for the same key in another conversation.
+
+- Deleting a community channel or a shared file asks in a dialog that says what
+  is lost, instead of a second click on the same button.
+- Community conversations read like the others: day separators, clickable
+  links, and the time beside the text.
+- Every sentence the core sends to the desktop app (errors, warnings, community
+  notices, the activity log) is now translated, and file sizes follow the
+  language ("1,5 Mo"). CI fails when a new one has no translation.
 
 ### Security
 
@@ -66,6 +96,20 @@ predate tagged releases.
   way to open it. macOS still asks you to approve the app once, because it is
   not notarized. The README, user guide and release page now explain that prompt
   and the Windows one.
+- **Larger text sizes no longer push the message box out of the window.** Panes
+  also switch to their narrow layout at the size where they really run out of
+  room, and the first-run screen scrolls in a small window.
+- Switching conversations no longer throws away an unsent message: each one
+  keeps its own draft until the app closes (it is never written to disk).
+- Warnings, including the security ones, looked like ordinary information and
+  vanished in four seconds. They now look like warnings and stay twelve.
+- Conversation info no longer says "Verified, you compared safety codes" about
+  a key that was accepted automatically.
+- In Communities, the button for a channel of a specific kind was outside its
+  column, and the "operator can read messages" badge was covered in French.
+- Keyboard and screen readers: focus returns to the button after Escape and
+  moves to what replaces a form, errors are announced, form fields have real
+  labels, and badge contrast meets WCAG AA in the light themes.
 - Opening **Shared files** right after the Communities page appears no longer
   jumps back to the conversation.
 - The desktop app now says when your messages are no longer being saved (a full

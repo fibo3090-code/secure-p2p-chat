@@ -640,7 +640,7 @@ fn frontend_payload_keys_bind_to_command_args() {
     let calls: Vec<(&str, Value)> = vec![
         ("set_display_name", json!({ "name": "Alice" })),
         ("set_locked", json!({ "locked": false })),
-        ("get_conversation", json!({ "id": uuid })),
+        ("get_conversation", json!({ "id": uuid, "limit": null })),
         ("send_message", json!({ "id": uuid, "text": "hello" })),
         ("send_queued", json!({ "id": uuid, "message": uuid })),
         ("discard_queued", json!({ "id": uuid, "message": uuid })),
@@ -727,6 +727,10 @@ fn frontend_payload_keys_bind_to_command_args() {
         ("party_clear_error", json!({ "server": uuid })),
         ("party_reconnect", json!({ "server": uuid })),
         ("party_history", json!({ "server": uuid, "channel": uuid })),
+        (
+            "party_earlier",
+            json!({ "server": uuid, "channel": uuid, "peer": null }),
+        ),
         ("party_dm_history", json!({ "server": uuid, "peer": uuid })),
         (
             "party_post",
@@ -3453,6 +3457,22 @@ fn a_release_build_does_not_log_at_debug_level_by_default() {
     assert!(crate::default_log_filter(true).contains("debug"));
 }
 
+/// A warning is not an "info": the front-end announces it and keeps it on
+/// screen longer, and it can only do that if it is told which one it got.
+#[test]
+fn each_toast_level_reaches_the_front_end_under_its_own_name() {
+    use messenger_core::types::ToastLevel;
+    let names = [
+        (ToastLevel::Info, "info"),
+        (ToastLevel::Success, "success"),
+        (ToastLevel::Warning, "warning"),
+        (ToastLevel::Error, "error"),
+    ];
+    for (level, name) in names {
+        assert_eq!(crate::toast_level_str(level), name);
+    }
+}
+
 /// The poll loop's own body, one tick at a time on the mock runtime: what the
 /// webview is told and what reaches disk. Each piece is tested on its own
 /// (`refresh_events`, `poll_delay`, the signatures); this pins that the loop
@@ -3648,6 +3668,39 @@ fn get_conversation_cuts_a_huge_message_for_display_only() {
         }
     });
     assert_eq!(kept, huge.len(), "the stored message was shortened");
+}
+
+/// The pane asks for the conversation again on every change, so it gets the
+/// newest page and a count, not the whole history; `limit` reaches further back.
+#[test]
+fn get_conversation_sends_the_newest_page_and_the_total() {
+    use crate::commands::chats::CONVERSATION_PAGE;
+    let h = ready_harness();
+    let chat = h.seed_chat_with_incoming("Peer", 0);
+    let all = CONVERSATION_PAGE + 5;
+    for i in 0..all {
+        h.push_incoming(chat, &format!("m{i}"));
+    }
+    let texts = |args: Value| -> (usize, String, String, Value) {
+        let conv = h.ipc("get_conversation", args).unwrap();
+        let m = conv["messages"].as_array().unwrap();
+        let text = |i: usize| m[i]["content"]["text"].as_str().unwrap().to_string();
+        (m.len(), text(0), text(m.len() - 1), conv["total"].clone())
+    };
+    let newest = format!("m{}", all - 1);
+    let id = chat.to_string();
+    assert_eq!(
+        texts(json!({ "id": id, "limit": null })),
+        (CONVERSATION_PAGE, "m5".into(), newest.clone(), json!(all))
+    );
+    assert_eq!(
+        texts(json!({ "id": id, "limit": 2 })),
+        (2, format!("m{}", all - 2), newest.clone(), json!(all))
+    );
+    assert_eq!(
+        texts(json!({ "id": id, "limit": 10_000 })),
+        (all, "m0".into(), newest, json!(all))
+    );
 }
 
 /// Unlocking honours "host on startup": with it on, the app is listening as

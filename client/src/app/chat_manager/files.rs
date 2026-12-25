@@ -494,6 +494,8 @@ impl ChatManager {
     /// Accept an offer awaiting the user's decision: finalize it now if fully
     /// received, otherwise let it continue.
     pub fn accept_incoming_file(&mut self, transfer_id: Uuid) -> Result<()> {
+        // It may have run past its allowance since the last poll.
+        self.sync_incoming_spool(transfer_id);
         let status = self
             .active_transfers
             .get(&transfer_id)
@@ -501,6 +503,9 @@ impl ChatManager {
             .ok_or_else(|| anyhow!("No such transfer"))?;
         if status != TransferStatus::AwaitingAcceptance {
             bail!("Transfer is not awaiting acceptance");
+        }
+        if let Some(spool) = self.incoming_files.get(&transfer_id) {
+            spool.set_allowance(u64::MAX);
         }
         if let Some(end_seq) = self.pending_file_end.remove(&transfer_id) {
             self.finalize_incoming_file(transfer_id, Some(end_seq));
@@ -540,7 +545,11 @@ impl ChatManager {
     /// Move a fully received file into downloads, record it in the chat, and
     /// drop its bookkeeping. `ack_seq` (the FileEnd's wire seq) gets a receipt.
     pub(super) fn finalize_incoming_file(&mut self, transfer_id: Uuid, ack_seq: Option<u64>) {
-        let Some(incoming) = self.incoming_files.remove(&transfer_id) else {
+        let Some(incoming) = self
+            .incoming_files
+            .remove(&transfer_id)
+            .and_then(|spool| spool.take())
+        else {
             return;
         };
         // `finalize` is an fsync of up to `MAX_FILE_SIZE` and a rename: run
@@ -707,26 +716,82 @@ impl ChatManager {
         anyhow!(message)
     }
 
-    /// Whether this held offer has taken its conversation's held data past
-    /// [`MAX_UNACCEPTED_SPOOL_BYTES`].
-    pub(super) fn unaccepted_spool_exceeded(&self, transfer_id: Uuid) -> bool {
+    /// How much an offer may put on disk before the user decides: what its
+    /// conversation's other held offers leave of [`MAX_UNACCEPTED_SPOOL_BYTES`].
+    /// No limit once accepted.
+    fn spool_allowance(&self, transfer_id: Uuid) -> u64 {
         let Some(offer) = self.active_transfers.get(&transfer_id) else {
-            return false;
+            return 0;
         };
         if offer.status != TransferStatus::AwaitingAcceptance {
-            return false;
+            return u64::MAX;
         }
-        let held: u64 = self
+        let others: u64 = self
             .active_transfers
-            .values()
-            .filter(|t| {
-                t.chat_id == offer.chat_id
+            .iter()
+            .filter(|(id, t)| {
+                **id != transfer_id
+                    && t.chat_id == offer.chat_id
                     && t.direction == TransferDirection::Incoming
                     && t.status == TransferStatus::AwaitingAcceptance
             })
-            .map(|t| t.received)
+            .map(|(_, t)| t.received)
             .sum();
-        held > MAX_UNACCEPTED_SPOOL_BYTES
+        MAX_UNACCEPTED_SPOOL_BYTES.saturating_sub(others)
+    }
+
+    /// Open the spool of a transfer just registered.
+    pub(super) fn open_spool(
+        &mut self,
+        transfer_id: Uuid,
+        filename: &str,
+        size: u64,
+    ) -> Result<()> {
+        // Directory and peer-supplied name are passed separately so the receiver
+        // sanitises the name itself.
+        let file = IncomingFileSync::new(&self.config.download_dir, filename, size)?;
+        let spool = spool::Spool::new(file, self.spool_allowance(transfer_id));
+        self.incoming_files.insert(transfer_id, Arc::new(spool));
+        Ok(())
+    }
+
+    /// Mirror what the session tasks wrote since the last poll into the
+    /// transfer list, and act on a spool that stopped.
+    pub(super) fn sync_incoming_spools(&mut self) {
+        for transfer_id in self.incoming_files.keys().copied().collect::<Vec<_>>() {
+            self.sync_incoming_spool(transfer_id);
+        }
+    }
+
+    pub(super) fn sync_incoming_spool(&mut self, transfer_id: Uuid) {
+        let Some(spool) = self.incoming_files.get(&transfer_id).cloned() else {
+            return;
+        };
+        // Declining another held offer frees its share of the allowance.
+        spool.set_allowance(self.spool_allowance(transfer_id));
+        let received = spool.received();
+        let known = self.active_transfers.get(&transfer_id).map(|t| t.received);
+        if known.is_some_and(|known| known != received) {
+            self.update_transfer_progress(transfer_id, received);
+        }
+        match spool.problem() {
+            None => {}
+            Some(SpoolProblem::OverAllowance) => self.auto_decline_oversized_offer(transfer_id),
+            Some(SpoolProblem::WriteFailed(e)) => self.fail_incoming_write(transfer_id, e),
+        }
+    }
+
+    /// The spool could not be written: tell the sender, or it streams the rest
+    /// of the file (up to `MAX_FILE_SIZE`) into nothing and then reports it
+    /// sent; and close the stream, so its remaining chunks go nowhere (APP-04).
+    fn fail_incoming_write(&mut self, transfer_id: Uuid, error: String) {
+        if let Some(chat_id) = self.active_transfers.get(&transfer_id).map(|t| t.chat_id) {
+            self.send_control(chat_id, ProtocolMessage::FileCancel { seq: 0 });
+            self.incoming_streams.remove(&chat_id);
+        }
+        self.add_toast(ToastLevel::Error, format!("File transfer error: {}", error));
+        self.set_transfer_status(transfer_id, TransferStatus::Failed(error));
+        self.discard_spool(transfer_id, "write failed");
     }
 
     /// Decline an offer on the user's behalf because it spooled too much while
@@ -778,7 +843,7 @@ impl ChatManager {
     /// would leave the `tmp_<uuid>_` file behind).
     pub(super) fn discard_spool(&mut self, transfer_id: Uuid, why: &str) {
         if let Some(incoming) = self.incoming_files.remove(&transfer_id) {
-            if let Err(e) = incoming.abort_cleanup() {
+            if let Err(e) = incoming.discard() {
                 tracing::warn!(%transfer_id, why, error = %e, "failed to delete a partial download");
             }
         }

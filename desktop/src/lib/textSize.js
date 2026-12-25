@@ -25,5 +25,9 @@ export function saveTextSize(id) {
 
 export function applyTextSize(id) {
   const t = TEXT_SIZES.find((x) => x.id === id) || TEXT_SIZES[1];
+  // `vh`/`vw` ignore a CSS zoom: 100vh of zoomed content is taller than the
+  // window, which pushed the composer off the bottom with no way to scroll to
+  // it. So the stylesheet never sizes the window with them — percentages all
+  // the way up from <html> do follow the zoom (`textSize.test.js` checks).
   document.documentElement.style.zoom = t.scale === 1 ? "" : String(t.scale);
 }

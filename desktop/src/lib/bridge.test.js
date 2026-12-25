@@ -260,7 +260,7 @@ describe("chatToContact", () => {
       ...chat,
       messages: [{ id: "f1", from_me: false, timestamp: 0, content: { type: "file", filename: "a.png", size: 2048, path: "/dl/a.png" } }],
     }, true).messages[0];
-    expect(withPath).toMatchObject({ kind: "file", name: "a.png", hasPath: true, size: "2.0 KB" });
+    expect(withPath).toMatchObject({ kind: "file", name: "a.png", hasPath: true, size: "2 KB" });
 
     // Old history has no path; the card must render as plain rather than
     // offering an open that cannot work.
@@ -321,6 +321,25 @@ describe("fmtWhen", () => {
     expect(fmtWhen(null)).toBe("");
     expect(fmtWhen("")).toBe("");
     expect(fmtWhen("not a date")).toBe("");
+  });
+});
+
+// Building an Intl formatter costs far more than using one, and the list calls
+// this once per conversation on every render: with 1,000 conversations that was
+// most of a 55 ms keystroke.
+describe("date formatters", () => {
+  it("are built once per shape, not once per call", () => {
+    const now = Date.now();
+    const stamps = [0, 3, 200].map((days) => new Date(now - days * 86400000).toISOString());
+    const all = () => stamps.forEach((s) => { fmtWhen(s); fmtTime(s); fmtDay(s); });
+    all();
+    const built = vi.spyOn(Intl, "DateTimeFormat");
+    const localised = vi.spyOn(Date.prototype, "toLocaleDateString");
+    for (let i = 0; i < 50; i++) all();
+    const calls = [built.mock.calls.length, localised.mock.calls.length];
+    built.mockRestore();
+    localised.mockRestore();
+    expect(calls).toEqual([0, 0]);
   });
 });
 
