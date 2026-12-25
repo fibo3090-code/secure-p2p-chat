@@ -348,6 +348,13 @@ where
         }
     }
 
+    leave(conn_id, &conn, &state, &hub).await;
+    served
+}
+
+/// What a closed connection leaves behind: its place in the hub, its unfinished
+/// uploads and, when it was the member's last one, their presence.
+async fn leave(conn_id: Uuid, conn: &ConnState, state: &Mutex<PartyState>, hub: &Hub) {
     hub.unregister(conn_id);
     if let Some(member) = conn.member() {
         // Release this connection's uploads (not the member's: their other
@@ -368,7 +375,6 @@ where
             hub.broadcast_all(PartyResponse::Members(directory));
         }
     }
-    served
 }
 
 #[cfg(test)]

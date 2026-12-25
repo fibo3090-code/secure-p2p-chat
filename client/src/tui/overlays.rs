@@ -4,7 +4,7 @@
 use crate::tui::app::TuiApp;
 use crate::tui::command::{command_help, COMMANDS};
 use crate::types::{ToastLevel, TransferStatus};
-use messenger_app::FingerprintWarning;
+use messenger_app::{party_manager::PartyServerConn, FingerprintWarning};
 use ratatui::{prelude::*, widgets::*};
 use uuid::Uuid;
 
@@ -619,7 +619,34 @@ fn render_party(f: &mut Frame, app: &TuiApp, full: Rect) {
     .split(inner);
 
     let sel = app.party_sel.min(servers.len().saturating_sub(1));
-    // Server tabs across the top, so it is obvious which one the rest describes.
+    render_party_tabs(f, app, &servers, sel, rows[0]);
+
+    let Some(conn) = servers
+        .get(sel)
+        .and_then(|id| app.party_manager.server(*id))
+    else {
+        return;
+    };
+
+    let cols =
+        Layout::horizontal([Constraint::Percentage(34), Constraint::Percentage(66)]).split(rows[1]);
+
+    render_party_threads(f, app, conn, cols[0]);
+
+    // Right: the thread's messages, newest at the bottom, then files/quota.
+    let right_rows = Layout::vertical([Constraint::Min(3), Constraint::Length(7)]).split(cols[1]);
+    render_party_messages(f, app, conn, right_rows[0]);
+    render_party_files(f, conn, right_rows[1]);
+
+    hint(
+        f,
+        "←/→ community · ↑/↓ thread · :party-post writes here · :party-files · Esc close",
+        rows[2],
+    );
+}
+
+/// The joined servers, with the one the rest of the pane describes highlighted.
+fn render_party_tabs(f: &mut Frame, app: &TuiApp, servers: &[uuid::Uuid], sel: usize, area: Rect) {
     let mut tabs: Vec<Span> = servers
         .iter()
         .enumerate()
@@ -645,24 +672,18 @@ fn render_party(f: &mut Frame, app: &TuiApp, full: Rect) {
         "  ⚠ operator can read messages, DMs and files",
         Style::default().fg(Color::Yellow),
     ));
-    f.render_widget(Paragraph::new(Line::from(tabs)), rows[0]);
+    f.render_widget(Paragraph::new(Line::from(tabs)), area);
+}
 
-    let Some(conn) = servers
-        .get(sel)
-        .and_then(|id| app.party_manager.server(*id))
-    else {
-        return;
-    };
+fn section_title(label: &'static str) -> Line<'static> {
+    Line::styled(label, Style::default().fg(Color::DarkGray).bold())
+}
 
-    let cols =
-        Layout::horizontal([Constraint::Percentage(34), Constraint::Percentage(66)]).split(rows[1]);
-
-    // Left: channels, then a DM with each member; ↑/↓ picks the one shown on
-    // the right (and that :party-post writes to).
+/// Channels, then a DM with each member; ↑/↓ picks the one shown on the right
+/// (and that :party-post writes to).
+fn render_party_threads(f: &mut Frame, app: &TuiApp, conn: &PartyServerConn, area: Rect) {
     let threads = app.party_threads();
     let thread_sel = app.party_thread_sel.min(threads.len().saturating_sub(1));
-    let section =
-        |label: &'static str| Line::styled(label, Style::default().fg(Color::DarkGray).bold());
     let mut left: Vec<Line> = Vec::new();
     left.push(Line::from(dim(format!(
         "{}  ({})",
@@ -670,7 +691,7 @@ fn render_party(f: &mut Frame, app: &TuiApp, full: Rect) {
         party_status_label(&conn.status)
     ))));
     left.push(Line::raw(""));
-    left.push(section("CHANNELS"));
+    left.push(section_title("CHANNELS"));
     let mut dm_header_shown = false;
     for (i, thread) in threads.iter().enumerate() {
         let marker = if i == thread_sel { "▶ " } else { "  " };
@@ -692,7 +713,7 @@ fn render_party(f: &mut Frame, app: &TuiApp, full: Rect) {
             crate::tui::app::PartyThread::Dm { member, name } => {
                 if !dm_header_shown {
                     left.push(Line::raw(""));
-                    left.push(section("DIRECT MESSAGES"));
+                    left.push(section_title("DIRECT MESSAGES"));
                     dm_header_shown = true;
                 }
                 let info = conn.members.iter().find(|m| m.id == *member);
@@ -709,10 +730,11 @@ fn render_party(f: &mut Frame, app: &TuiApp, full: Rect) {
             }
         }
     }
-    f.render_widget(Paragraph::new(left).wrap(Wrap { trim: false }), cols[0]);
+    f.render_widget(Paragraph::new(left).wrap(Wrap { trim: false }), area);
+}
 
-    // Right: the thread's messages, newest at the bottom, then files/quota.
-    let right_rows = Layout::vertical([Constraint::Min(3), Constraint::Length(7)]).split(cols[1]);
+/// The selected thread's messages, newest at the bottom.
+fn render_party_messages(f: &mut Frame, app: &TuiApp, conn: &PartyServerConn, area: Rect) {
     let name_of = |id: uuid::Uuid| {
         if Some(id) == conn.member_id {
             "you".to_string()
@@ -725,7 +747,7 @@ fn render_party(f: &mut Frame, app: &TuiApp, full: Rect) {
         }
     };
     let messages = app.selected_party_messages();
-    let capacity = right_rows[0].height as usize;
+    let capacity = area.height as usize;
     let mut msg_lines: Vec<Line> = Vec::new();
     if messages.is_empty() {
         msg_lines.push(Line::from(dim(
@@ -754,13 +776,13 @@ fn render_party(f: &mut Frame, app: &TuiApp, full: Rect) {
             Span::raw(format!("{body}{pending}")),
         ]));
     }
-    f.render_widget(
-        Paragraph::new(msg_lines).wrap(Wrap { trim: false }),
-        right_rows[0],
-    );
+    f.render_widget(Paragraph::new(msg_lines).wrap(Wrap { trim: false }), area);
+}
 
+/// The files you can see, how much storage is left, and the last error.
+fn render_party_files(f: &mut Frame, conn: &PartyServerConn, area: Rect) {
     let mut right: Vec<Line> = Vec::new();
-    right.push(section("SHARED FILES"));
+    right.push(section_title("SHARED FILES"));
     if conn.files.is_empty() {
         right.push(Line::from(dim(
             "  none visible — :party-files refreshes this",
@@ -800,16 +822,7 @@ fn render_party(f: &mut Frame, app: &TuiApp, full: Rect) {
             Style::default().fg(Color::Red),
         ));
     }
-    f.render_widget(
-        Paragraph::new(right).wrap(Wrap { trim: false }),
-        right_rows[1],
-    );
-
-    hint(
-        f,
-        "←/→ community · ↑/↓ thread · :party-post writes here · :party-files · Esc close",
-        rows[2],
-    );
+    f.render_widget(Paragraph::new(right).wrap(Wrap { trim: false }), area);
 }
 
 fn party_status_label(status: &messenger_app::party_manager::PartyStatus) -> String {
