@@ -61,13 +61,13 @@ jobs:
     steps:
       - name: Checkout
         # actions/checkout v4
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
       - name: Initialize CodeQL
         # github/codeql-action/init v3
-        uses: github/codeql-action/init@faaca9a8f6edddba5725ffe5adefdab6669a2eca
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
@@ -75,6 +75,6 @@ jobs:
 
       - name: Analyze
         # github/codeql-action/analyze v3
-        uses: github/codeql-action/analyze@faaca9a8f6edddba5725ffe5adefdab6669a2eca
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
         with:
           category: /language:${{ matrix.language }}
