@@ -13,8 +13,8 @@ mod cmd_misc;
 mod cmd_party;
 pub(crate) use cmd_party::PartyThread;
 
-use crate::app::chat_manager::ChatManager;
-use crate::app::party_manager::{PartyDial, PartyJoinOutcome, PartyManager};
+use messenger_app::chat_manager::ChatManager;
+use messenger_app::party_manager::{PartyDial, PartyJoinOutcome, PartyManager};
 
 /// A community join held at the verification step: the address and credentials
 /// the user typed, kept locally until they confirm the server's identity. They
@@ -34,10 +34,9 @@ struct PartyDialJob {
     address: String,
     username: String,
     password: Option<String>,
-    rx: tokio::sync::oneshot::Receiver<anyhow::Result<crate::app::party_manager::PartyDial>>,
+    rx: tokio::sync::oneshot::Receiver<anyhow::Result<messenger_app::party_manager::PartyDial>>,
 }
 use crate::identity::Identity;
-use crate::logbuf::LogBuffer;
 use crate::tui::command::{
     command_help, parse_command, parse_setting_bool, settings_keys, COMMANDS,
 };
@@ -45,6 +44,7 @@ use crate::tui::input::EditableField;
 use crate::tui::overlays::{PasswordMode, TuiOverlay};
 use crate::types::{Config, ToastLevel};
 use anyhow::Result;
+use messenger_app::logbuf::LogBuffer;
 use ratatui::widgets::ListState;
 use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::path::PathBuf;
@@ -1846,7 +1846,7 @@ impl TuiApp {
     }
 
     pub fn copy_logs(&mut self) {
-        let log_text = crate::support::shareable_event_logs(&self.logs);
+        let log_text = messenger_app::support::shareable_event_logs(&self.logs);
         match arboard::Clipboard::new() {
             Ok(mut clipboard) => match clipboard.set_text(log_text) {
                 Ok(()) => self.toast(ToastLevel::Success, "Logs copied to clipboard".to_string()),
@@ -1858,7 +1858,7 @@ impl TuiApp {
     }
 
     pub fn export_diagnostics_bundle(&mut self) {
-        let report = crate::support::DiagnosticsReport {
+        let report = messenger_app::support::DiagnosticsReport {
             generated_at_utc: chrono::Utc::now().to_rfc3339(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             os: std::env::consts::OS.to_string(),
@@ -1875,16 +1875,16 @@ impl TuiApp {
             sessions: self.chat_manager.sessions_len(),
             active_toasts: self.chat_manager.toasts.len(),
             discovered_peers: 0,
-            config: crate::support::DiagnosticsConfig::from(&self.chat_manager.config),
+            config: messenger_app::support::DiagnosticsConfig::from(&self.chat_manager.config),
         };
-        let logs = crate::support::format_event_logs(&self.logs);
+        let logs = messenger_app::support::format_event_logs(&self.logs);
         let base_dir = self
             .history_path
             .parent()
             .map(|dir| dir.join("diagnostics"))
-            .unwrap_or_else(crate::support::default_diagnostics_dir);
+            .unwrap_or_else(messenger_app::support::default_diagnostics_dir);
 
-        match crate::support::export_diagnostics_bundle(&base_dir, &report, &logs) {
+        match messenger_app::support::export_diagnostics_bundle(&base_dir, &report, &logs) {
             Ok(bundle_dir) => self.toast(
                 ToastLevel::Success,
                 format!("Diagnostics exported to {}", bundle_dir.display()),
@@ -1936,8 +1936,8 @@ mod tests {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
     }
 
-    fn queued_prompt(session_id: Uuid) -> crate::app::PendingFingerprint {
-        crate::app::PendingFingerprint {
+    fn queued_prompt(session_id: Uuid) -> messenger_app::PendingFingerprint {
+        messenger_app::PendingFingerprint {
             fingerprint: "deadbeef".into(),
             peer_name: "Peer".into(),
             sas: String::new(),
@@ -1954,13 +1954,13 @@ mod tests {
         let chat_id = Uuid::new_v4();
         app.chat_manager
             .create_local_chat_for_test(chat_id, "Peer".into());
-        let warning = crate::app::FingerprintWarning::InviteMismatch {
+        let warning = messenger_app::FingerprintWarning::InviteMismatch {
             contact_id: Uuid::new_v4(),
             contact_name: "Alice".into(),
             expected: "cd".repeat(32),
         };
         app.chat_manager
-            .queue_fingerprint_prompt_for_test(crate::app::PendingFingerprint {
+            .queue_fingerprint_prompt_for_test(messenger_app::PendingFingerprint {
                 warning: Some(warning.clone()),
                 ..queued_prompt(chat_id)
             });
@@ -2374,7 +2374,7 @@ mod tests {
     /// different key is refused with nothing sent and no prompt to wave through.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_joined_community_is_pinned_and_held_to_its_key() {
-        use crate::app::saved_parties::{load_saved_parties, save_saved_parties, SavedParty};
+        use messenger_app::saved_parties::{load_saved_parties, save_saved_parties, SavedParty};
         use messenger_server::state::PartyState;
         use std::sync::Arc;
         use tokio::sync::Mutex;
@@ -3186,7 +3186,7 @@ mod tests {
         assert_eq!(app.party_manager.my_role(sid), Some(Role::Owner));
 
         // A second member, for the DM and the role change.
-        let mut other = crate::app::party_manager::PartyManager::new();
+        let mut other = messenger_app::party_manager::PartyManager::new();
         let other_key = crate::core::generate_rsa_keypair(crate::RSA_KEY_BITS).unwrap();
         let fp = app
             .party_manager
@@ -3430,9 +3430,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, _data) = app();
         app.history_path = dir.path().join("history.json.enc");
-        // `TuiApp::new` reads the machine's real data dir; whatever it found
-        // there is not this test's business.
-        app.chat_manager.history_load_error = None;
         let key: [u8; 32] = rand::random();
         app.chat_manager.set_history_key(key);
         app.chat_manager
@@ -3517,7 +3514,7 @@ mod tests {
             .collect();
         assert_eq!(kept.len(), 1, "the unreadable history was not kept");
         assert_eq!(std::fs::read(kept[0].path()).unwrap(), b"not a history");
-        let mut reader = crate::app::ChatManager::default();
+        let mut reader = messenger_app::ChatManager::default();
         assert!(reader.load_history_auto(&app.history_path, &key).unwrap());
         assert!(reader.chats.contains_key(&chat), "saving did not resume");
     }
@@ -3591,7 +3588,7 @@ mod tests {
             ProtocolMessage::FileEnd { seq: 3 },
         ] {
             app.chat_manager
-                .inject_session_event(chat, SessionEvent::MessageReceived(msg));
+                .inject_session_event_for_test(chat, SessionEvent::MessageReceived(msg));
         }
         app.execute_command(TuiCommand::AcceptFile).await;
         // Finalizing runs off the manager; it lands on a later poll.
@@ -3734,7 +3731,6 @@ mod tests {
         let blocked = dir.path().join("history.json.enc");
         std::fs::create_dir(&blocked).unwrap();
         app.history_path = blocked.clone();
-        app.chat_manager.history_load_error = None;
         app.chat_manager.set_history_key(rand::random());
         app.chat_manager.toasts.clear();
         let failures = |app: &TuiApp| {

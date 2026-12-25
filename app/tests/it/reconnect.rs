@@ -13,7 +13,7 @@
 //!   the replay counters were reset for the new session.
 
 use crate::common::*;
-use p2pem_classic::app::ChatManager;
+use messenger_app::ChatManager;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn redialing_a_verified_peer_continues_the_same_conversation() {

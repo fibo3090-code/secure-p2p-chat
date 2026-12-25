@@ -2,7 +2,7 @@
 //!
 //! `main.rs` only parses arguments, loads state and identity, binds, and hands
 //! everything to [`run_accept_loop`] — so a test can stand the real server up
-//! in process (`client/tests/it/party.rs`).
+//! in process (`app/tests/it/party.rs`).
 
 pub mod connection;
 pub mod dispatch;

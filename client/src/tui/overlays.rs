@@ -1,10 +1,10 @@
 //! Modal overlays drawn over the chat layout. While one is open, keys route to
 //! it first (`TuiApp::handle_key_event`); each has an equivalent `:`-command.
 
-use crate::app::FingerprintWarning;
 use crate::tui::app::TuiApp;
 use crate::tui::command::{command_help, COMMANDS};
 use crate::types::{ToastLevel, TransferStatus};
+use messenger_app::FingerprintWarning;
 use ratatui::{prelude::*, widgets::*};
 use uuid::Uuid;
 
@@ -812,8 +812,8 @@ fn render_party(f: &mut Frame, app: &TuiApp, full: Rect) {
     );
 }
 
-fn party_status_label(status: &crate::app::party_manager::PartyStatus) -> String {
-    use crate::app::party_manager::PartyStatus;
+fn party_status_label(status: &messenger_app::party_manager::PartyStatus) -> String {
+    use messenger_app::party_manager::PartyStatus;
     match status {
         PartyStatus::Connecting => "connecting".to_string(),
         PartyStatus::Joined => "joined".to_string(),

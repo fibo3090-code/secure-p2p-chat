@@ -2,7 +2,7 @@
 //! desktop app is the separate `p2pem-desktop` (`desktop/`).
 use clap::Parser;
 
-use p2pem_classic::logbuf::LogBuffer;
+use messenger_app::logbuf::LogBuffer;
 use p2pem_classic::*;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -64,7 +64,7 @@ To keep using the terminal interface, run without `--gui`.";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    support::install_panic_hook();
+    messenger_app::support::install_panic_hook();
 
     let args = Args::parse();
 
@@ -81,7 +81,7 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,p2pem_classic=debug".into()),
+                .unwrap_or_else(|_| "info,p2pem_classic=debug,messenger_app=debug".into()),
         )
         .with(logs.clone())
         .with(stderr)

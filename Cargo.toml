@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["core", "client", "server", "desktop/src-tauri"]
-# Bare `cargo build`/`test`/`run` target the client app (the default product);
-# use `--workspace` (CI) or `-p messenger-server` to include the server.
-default-members = ["client"]
+members = ["core", "app", "client", "server", "desktop/src-tauri"]
+# Bare `cargo build`/`test`/`run` target the terminal client and the application
+# core it drives; use `--workspace` (CI) or `-p messenger-server` to include the server.
+default-members = ["app", "client"]
 
 [workspace.package]
 version = "1.18.0"
@@ -15,7 +15,9 @@ license = "MIT"
 [workspace.dependencies]
 # Internal crates
 messenger-core = { path = "core" }
-# Only ever a dev-dependency of the client, so `tests/it/party.rs` can stand a
+# The application core both front-ends drive.
+messenger-app = { path = "app" }
+# Only ever a dev-dependency, so `app/tests/it/party.rs` can stand a
 # real Community server up in process. Acyclic: the server depends only on core.
 messenger-server = { path = "server" }
 
@@ -66,7 +68,7 @@ hex = "0.4"
 base64 = { version = "0.23", default-features = false, features = ["std"] }
 
 # Logging. The app keeps its own bounded in-process buffer for the log overlay
-# and diagnostics bundles (`client/src/logbuf.rs`) — that used to be
+# and diagnostics bundles (`app/src/logbuf.rs`) — that used to be
 # `egui_tracing`, dropped along with the egui GUI.
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

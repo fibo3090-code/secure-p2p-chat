@@ -16,8 +16,8 @@
 //! These are checked against randomised sequences of operations rather than one
 //! hand-picked path, since the ordering is where the interesting failures live.
 
-use p2pem_classic::app::chat_manager::ChatManager;
-use p2pem_classic::types::{Config, Contact, TrustState};
+use messenger_app::chat_manager::ChatManager;
+use messenger_core::types::{Config, Contact, TrustState};
 use proptest::prelude::*;
 use uuid::Uuid;
 

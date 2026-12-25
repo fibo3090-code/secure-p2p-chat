@@ -21,8 +21,8 @@ use tauri::{Emitter, Manager};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use p2pem_classic::app::party_manager::{PartyDial, PartyJoinOutcome, PartyManager, PartyStatus};
-use p2pem_classic::app::{ChatManager, FingerprintWarning, PendingFingerprint, SendOutcome};
+use messenger_app::party_manager::{PartyDial, PartyJoinOutcome, PartyManager, PartyStatus};
+use messenger_app::{ChatManager, FingerprintWarning, PendingFingerprint, SendOutcome};
 
 /// The TOFU prompt currently published to the frontend, held for it to poll.
 type PendingFp = Arc<StdMutex<Option<PendingFingerprint>>>;
@@ -288,7 +288,7 @@ pub(crate) enum Dialog {
 }
 
 mod commands;
-use p2pem_classic::app::saved_parties::{
+use messenger_app::saved_parties::{
     load_saved_parties, open_party_password_versioned, seal_party_password,
     set_saved_party_password, upsert_saved_party, SavedParty,
 };
@@ -303,7 +303,7 @@ mod tests;
 /// systemd journal, outside the app's encryption (audit PRIV-05).
 pub(crate) fn default_log_filter(debug_build: bool) -> &'static str {
     if debug_build {
-        "info,p2pem_classic=debug,messenger_core=debug"
+        "info,messenger_app=debug,messenger_core=debug"
     } else {
         "warn,p2pem_desktop=info"
     }
@@ -402,9 +402,9 @@ fn invoke_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool
 
 /// The in-process log buffer: what the app has logged recently, for the
 /// diagnostics bundle (QUAL-07).
-fn app_logs() -> &'static p2pem_classic::logbuf::LogBuffer {
-    static LOGS: std::sync::OnceLock<p2pem_classic::logbuf::LogBuffer> = std::sync::OnceLock::new();
-    LOGS.get_or_init(p2pem_classic::logbuf::LogBuffer::new)
+fn app_logs() -> &'static messenger_app::logbuf::LogBuffer {
+    static LOGS: std::sync::OnceLock<messenger_app::logbuf::LogBuffer> = std::sync::OnceLock::new();
+    LOGS.get_or_init(messenger_app::logbuf::LogBuffer::new)
 }
 
 // ── Entry point ─────────────────────────────────────────────────────────────
@@ -444,7 +444,7 @@ pub fn run() {
     let bridge = init_bridge();
     // Crash reports go beside the app's own data, where the diagnostics
     // bundle and "open data folder" already point (QUAL-07).
-    p2pem_classic::support::install_panic_hook_in(
+    messenger_app::support::install_panic_hook_in(
         bridge.history_path.with_file_name("diagnostics"),
     );
 

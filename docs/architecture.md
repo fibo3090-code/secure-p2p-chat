@@ -4,27 +4,28 @@ This document describes the current codebase structure and the major runtime res
 
 ## Workspace Layout
 
-The project is a Cargo **workspace** of four crates so the client app, the Party
+The project is a Cargo **workspace** of five crates so the client app, the Party
 server, and the desktop shell can share code (see `docs/platform_spec.md`):
 
 ```text
 core/             messenger-core   — crypto, wire protocol, identity, transport, shared types,
                                      and the Party application protocol (core::party)
-client/           p2pem-classic — the app core (ChatManager, PartyManager, persistence)
-                                     plus the ratatui TUI binary. No GUI toolkit.
+app/              messenger-app    — the app core (ChatManager, PartyManager, persistence,
+                                     diagnostics). No UI dependency.
+client/           p2pem-classic    — the ratatui TUI and relay-server binary. No GUI toolkit.
 server/           messenger-server  — the Party server (TCP listener, state, dispatcher, hub)
 desktop/src-tauri p2pem-desktop     — the Tauri 2 desktop shell that bridges the same
                                      ChatManager/PartyManager to a React/Vite web UI (desktop/src/)
 ```
 
-`client` depends on `core` and re-exports it (`pub use messenger_core::*;`), so the
-client modules and integration tests reach core types via the usual paths. The
-`p2pem-desktop` crate depends on `client` (for the managers) and wraps them in
-`#[tauri::command]`s. The client crate/binary is still named `p2pem-classic` for
+`app` depends on `core`, and both front-ends depend on `app`: the terminal client
+drives the managers directly, `p2pem-desktop` wraps them in `#[tauri::command]`s.
+Neither front-end depends on the other, so the desktop app links no terminal
+library. The client crate/binary is still named `p2pem-classic` for
 continuity, but it is now the *terminal* client; the release pipeline ships the
 Tauri app as the primary product and the client binary as a secondary tool
 archive. Bare `cargo build`/`test`/`run`
-target the client via `default-members`; CI builds the whole workspace with
+target `app` and `client` via `default-members`; CI builds the whole workspace with
 `--workspace` (installing the WebKitGTK system libraries the desktop crate needs).
 
 ## High-Level Shape
@@ -82,27 +83,30 @@ core/src/
     mod.rs
     receiver.rs     incoming file spool, size checks, finalize
 
-client/src/
-  main.rs         entry point: terminal UI + relay-server mode
-  lib.rs          client exports; re-exports messenger-core
+app/src/
+  lib.rs          module list and exports
   support.rs      diagnostics export and panic/crash support
   logbuf.rs       bounded in-process tracing buffer (Ctrl+L copy + diagnostics)
+  chat_manager/   ChatManager split by concern:
+    mod.rs          struct, constructor, accessors, toasts, data deletion
+    connect.rs      hosting, connecting (direct/relay/contact), TOFU confirm
+    contacts.rs     contact CRUD, auto-reconnect, group-chat creation
+    events.rs       session-event pump (poll + handle)
+    files.rs        file transfers (validate, send, receive, wire confirm)
+    invites.rs      invite links + QR codes
+    text.rs         text send/chunk/reassembly, typing indicators
+    tests.rs        ChatManager unit tests
+    adversarial_tests.rs  hostile-peer inputs against the manager
+  party_manager.rs  Party server client-side state and operations
+  history_blocks.rs   message blocks on disk, incremental saves
+  persistence.rs
+  saved_parties.rs  parties.json (pinned community fingerprints), shared by both shells
+app/tests/it/     the app core's integration suite: one binary, shared harness in common.rs
+
+client/src/
+  main.rs         entry point: terminal UI + relay-server mode
+  lib.rs          client exports
   colorgrid.rs    fingerprint safety-grid colours as plain (r,g,b) — toolkit-agnostic
-  app/
-    chat_manager/   ChatManager split by concern:
-      mod.rs          struct, constructor, accessors, toasts, data deletion
-      connect.rs      hosting, connecting (direct/relay/contact), TOFU confirm
-      contacts.rs     contact CRUD, auto-reconnect, group-chat creation
-      events.rs       session-event pump (poll + handle)
-      files.rs        file transfers (validate, send, receive, wire confirm)
-      invites.rs      invite links + QR codes
-      text.rs         text send/chunk/reassembly, typing indicators
-      tests.rs        ChatManager unit tests
-      adversarial_tests.rs  hostile-peer inputs against the manager
-    party_manager.rs  Party server client-side state and operations
-    history_blocks.rs   message blocks on disk, incremental saves
-    persistence.rs
-    saved_parties.rs  parties.json (pinned community fingerprints), shared by both shells
   tui/
     mod.rs          terminal setup, the event loop, launch flags
     app/            state machine and key routing (mod.rs) + command
@@ -113,7 +117,7 @@ client/src/
     input.rs        EditableField (cursor-aware UTF-8 text editing)
     overlays.rs     modal overlays (verify, contacts, settings, etc.)
     ui.rs           frame composition (chat list, messages, toasts)
-client/tests/it/   the client integration suite: one binary, shared harness in common.rs
+client/tests/it/   terminal-client tests: keystrokes, the real binary, the doc paths
 
 server/src/
   main.rs         binary entry point: argument parsing and bind
@@ -160,7 +164,7 @@ desktop/
 - configures tracing
 - starts the ratatui TUI, or the relay server in `--relay-server` mode
 
-### `client/src/app/chat_manager/`
+### `app/src/chat_manager/`
 
 - central application state (`mod.rs`)
 - contact/chat/session mapping (`contacts.rs`, `connect.rs`)
@@ -170,7 +174,7 @@ desktop/
 - invite links and QR codes (`invites.rs`)
 - toast notifications (`mod.rs`)
 
-### `client/src/app/persistence.rs`
+### `app/src/persistence.rs`
 
 - encrypted history serialization/deserialization
 - compatibility with history versions `1.0`, `1.1` (one file) and `1.2` (index +
@@ -178,7 +182,7 @@ desktop/
 - background-save snapshot support
 - loaded-config sanitization
 
-### `client/src/app/history_blocks.rs`
+### `app/src/history_blocks.rs`
 
 - `history.json.enc` is the index (contacts, settings, conversations, block
   names); `history.json.enc.d/` holds the messages, one encrypted file per 512
@@ -191,7 +195,7 @@ desktop/
   missing or damaged one fails the load like a damaged index does, and nothing
   is saved over it
 
-### `client/src/app/chat_manager/spool.rs`
+### `app/src/chat_manager/spool.rs`
 
 - received file chunks go from the session task to the disk without passing
   through the UI's event poll; each holds one of `INBOUND_CHUNKS_IN_FLIGHT`
@@ -281,7 +285,7 @@ desktop/
   member's 100 MiB transfer no longer stalls every other member's messages for
   its duration
 
-### `client/src/app/party_manager.rs`
+### `app/src/party_manager.rs`
 
 - client-side Party state: connect/join (two-step, with server-identity
   verification before credentials are sent), post, DMs, channel creation and

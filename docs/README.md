@@ -56,7 +56,7 @@ compatibility and continuity:
 | Identifier | Where it appears | Meaning |
 |---|---|---|
 | `P2PEM` | Desktop app (`p2pem-desktop`, window title, data dir) | The product identifier |
-| `p2pem-classic` | Client crate/binary name | Renamed from the historical `encodeur_rsa_rust` (an RSA-era name; the protocol moved to X25519 session establishment long ago, RSA remains for identity signatures only). The "classic" once distinguished the egui GUI, which has been deleted — the crate is now the app core plus the terminal UI, and renaming it is deferred to avoid churning packaging again |
+| `p2pem-classic` | Client crate/binary name | Renamed from the historical `encodeur_rsa_rust` (an RSA-era name; the protocol moved to X25519 session establishment long ago, RSA remains for identity signatures only). The "classic" once distinguished the egui GUI, which has been deleted — the crate is now the terminal UI only (the app core is `messenger-app`, in `app/`), and renaming it is deferred to avoid churning packaging again |
 | `messenger-core` / `messenger-server` | Core and server crate names | Descriptive crate names |
 | `chat-p2p://` | Invite-link URI scheme | Wire-compatible URI scheme; renaming it would break existing invites |
 | `EncryptedMessenger` | Terminal client's data dir (`ProjectDirs`) | Historical; deliberately **not** shared with the desktop app's `P2PEM` dir, so the two are distinct peers |

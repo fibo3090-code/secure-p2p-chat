@@ -5,6 +5,8 @@
 //! `start_server`s, two `free_port`s — and the copies had drifted (one fixed
 //! the bind race, the others did not). There is one of each now.
 
+use messenger_app::party_manager::{PartyJoinOutcome, PartyManager, PartyStatus};
+use messenger_app::ChatManager;
 use messenger_core::core::generate_rsa_keypair;
 use messenger_core::party::MessagePayload;
 use messenger_core::types::{Config, MessageContent};
@@ -12,8 +14,6 @@ use messenger_core::RSA_KEY_BITS;
 use messenger_server::hub::Hub;
 use messenger_server::run_accept_loop;
 use messenger_server::state::PartyState;
-use p2pem_classic::app::party_manager::{PartyJoinOutcome, PartyManager, PartyStatus};
-use p2pem_classic::app::ChatManager;
 use rsa::PrivateKey;
 use std::path::Path;
 use std::sync::Arc;

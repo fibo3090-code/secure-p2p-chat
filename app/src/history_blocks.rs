@@ -335,9 +335,9 @@ fn create_private_dir(dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::persistence::HistoryFile;
-    use crate::app::ChatManager;
+    use crate::persistence::HistoryFile;
     use crate::types::{ChatKind, MessageContent, Transport};
+    use crate::ChatManager;
     use std::collections::BTreeSet;
 
     static KEY: std::sync::LazyLock<[u8; 32]> =

@@ -6,13 +6,14 @@ This document is the technical guide for building, testing, changing, and releas
 
 - Rust: `1.92+`
 - Edition: `2021`
-- The repo is a Cargo **workspace** of four crates: `core/` (`messenger-core`),
-  `client/` (`p2pem-classic`), `server/` (`messenger-server`), and
-  `desktop/src-tauri/` (`p2pem-desktop`). Bare `cargo` commands target the client.
+- The repo is a Cargo **workspace** of five crates: `core/` (`messenger-core`),
+  `app/` (`messenger-app`), `client/` (`p2pem-classic`), `server/` (`messenger-server`), and
+  `desktop/src-tauri/` (`p2pem-desktop`). Bare `cargo` commands target
+  the app core and the terminal client.
 - Main entry points:
   - Terminal client / relay launcher: `client/src/main.rs`
   - Client library root: `client/src/lib.rs` (re-exports `messenger-core`)
-  - App coordinator: `client/src/app/chat_manager/` (module split by concern)
+  - App coordinator: `app/src/chat_manager/` (module split by concern)
   - Core (crypto/protocol/network/identity): `core/src/`
   - Party server: `server/src/main.rs`
   - Tauri desktop bridge: `desktop/src-tauri/src/lib.rs`; React UI: `desktop/src/`
@@ -21,8 +22,8 @@ This document is the technical guide for building, testing, changing, and releas
 > historical `encodeur_rsa_rust`, an RSA-era name; the protocol has long since
 > moved to X25519-based session establishment, with RSA kept for identity
 > signatures only). The "classic" in that crate name is now vestigial — the egui
-> GUI it referred to has been deleted, and the crate is the app core plus the
-> terminal UI. The shipped product is **P2PEM Desktop**; the terminal client and
+> GUI it referred to has been deleted, and the crate is the terminal UI only (the
+> app core is `messenger-app`). The shipped product is **P2PEM Desktop**; the terminal client and
 > server ship as **P2PEM Tools**. See [docs/README.md](docs/README.md#naming).
 
 ## Build and Run
@@ -100,9 +101,10 @@ The canonical module map and directory tree live in
 
 - `core/` — crypto, protocol, framing, network session, discovery, relay,
   identity, Party protocol, file transfer. UI-agnostic.
-- `client/` — `ChatManager` (application state, split by concern under
-  `client/src/app/chat_manager/`), persistence, and the ratatui TUI. No GUI
-  toolkit: the desktop crate links this as a library.
+- `app/` — `ChatManager` (application state, split by concern under
+  `app/src/chat_manager/`), `PartyManager`, persistence. No UI dependency: both
+  front-ends link it.
+- `client/` — the ratatui TUI and the relay-server binary.
 - `server/` — the Party server (accept loop, `PartyState`, dispatcher, hub).
 - `desktop/` — the Tauri command/event bridge (`src-tauri/`) and the React/Vite
   web UI (`src/`).
@@ -125,7 +127,7 @@ Review carefully before changing:
 - `core/src/core/crypto.rs`
 - `core/src/core/protocol.rs`
 - `core/src/identity/mod.rs`
-- `client/src/app/persistence.rs`
+- `app/src/persistence.rs`
 - `server/src/state/` (Party access control, incl. `plan_blob_read` and the
   three-phase upload — `begin_upload` / `write_staging` / `commit_upload`)
 - `desktop/src-tauri/src/lib.rs` (the IPC boundary + CSP)

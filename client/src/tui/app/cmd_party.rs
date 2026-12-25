@@ -1,8 +1,8 @@
 //! Community (Party server) commands: bodies of `TuiApp::execute_command`.
 
 use super::*;
-use crate::app::party_manager::PartyStatus;
-use crate::app::saved_parties::{load_saved_parties, upsert_saved_party, SavedParty};
+use messenger_app::party_manager::PartyStatus;
+use messenger_app::saved_parties::{load_saved_parties, upsert_saved_party, SavedParty};
 use messenger_core::party::{ChannelKind, Role};
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
