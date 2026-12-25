@@ -1,6 +1,6 @@
 [package]
 name = "p2pem-classic"
-description = "Encrypted P2P Messenger - a secure peer-to-peer messaging application with end-to-end encryption and forward secrecy"
+description = "P2PEM terminal client: encrypted peer-to-peer messaging in a terminal, plus the relay server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,69 +16,37 @@ name = "p2pem-classic"
 path = "src/main.rs"
 
 [dependencies]
-zeroize = { workspace = true }
+# The application: everything except the terminal it is drawn in.
+messenger-app = { workspace = true }
 # Shared core (crypto, protocol, identity, transport)
 messenger-core = { workspace = true }
 
-# Runtime async
 tokio = { workspace = true }
-
-# Serialization
-serde = { workspace = true }
-serde_json = { workspace = true }
-
-# Encoding
-hex = { workspace = true }
-base64 = { workspace = true }
-
-# Cryptography (used by persistence + identity-facing UI)
-rsa = { workspace = true }
-rand = { workspace = true }
-chacha20poly1305 = { workspace = true }
-hkdf = { workspace = true }
-sha2 = { workspace = true }
-
-# Logging
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-
-# CLI
 clap = { workspace = true }
 
-# TUI. There is deliberately no GUI toolkit here: the egui desktop GUI was
-# retired in favour of the Tauri app in `desktop/`, so this crate is the app
-# core plus a terminal interface, and the desktop bridge no longer compiles a
-# windowing stack it never uses.
 ratatui = { workspace = true }
 ratatui-crossterm = { workspace = true }
-
-# Utilities
-anyhow = { workspace = true }
-uuid = { workspace = true }
-chrono = { workspace = true }
-directories = { workspace = true }
-
-# Desktop notifications (the manager raises them; the shell decides when)
-notify-rust = { workspace = true }
-
 # Terminal clipboard + width-correct rendering
 arboard = { workspace = true }
 unicode-width = { workspace = true }
 
-[features]
-# Test hooks (`ChatManager::*_for_test`, `SessionHandle::for_test_control`)
-# for tests in *other* crates and in this crate's `tests/` directory, which do
-# not see `cfg(test)`. Off in every shipped build: nothing but a
-# dev-dependency enables it.
-test-support = []
+anyhow = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+directories = { workspace = true }
+hex = { workspace = true }
+rsa = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
-# This crate's own integration tests (`tests/it`) use the test hooks.
-p2pem-classic = { path = ".", features = ["test-support"] }
-# The Community server, so `tests/it/party.rs` can stand a real one up in
-# process. Acyclic: the server depends only on messenger-core.
+# The manager's test hooks, for the terminal's tests only; never in the app.
+messenger-app = { workspace = true, features = ["test-support"] }
 messenger-server = { workspace = true }
 # Paused time in tests.
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
+rand = { workspace = true }
 proptest = { workspace = true }
+serde_json = { workspace = true }

@@ -113,18 +113,17 @@ install — and the older, less capable one looked like the default. Nothing
 in the workspace depends on egui/eframe any more, which also removed the
 winit/wayland half of the Linux dependency surface. Two capabilities that
 lived in egui-coupled code were rehomed rather than lost: the log collector
-(now `client/src/logbuf.rs`, a bounded `tracing` layer) and the design-token
+(now `app/src/logbuf.rs`, a bounded `tracing` layer) and the design-token
 drift guard (now `desktop/src/lib/tokens.test.js` for the CSS, plus
 `token_drift_tests` in `client/src/tui/overlays.rs` for the TUI accent).
 
-### Crate layout — Cargo workspace (done, four crates)
+### Crate layout — Cargo workspace (done, five crates)
 
-Four crates: `core` (`messenger-core`), `client` (`p2pem-classic`, the
-unified app + binary), `server` (`messenger-server`), and `p2pem-desktop`
-(`desktop/src-tauri`, the Tauri shell). The client re-exports core via
-`pub use messenger_core::*`; the desktop crate depends on `client` for the
-managers. The client crate is `p2pem-classic` (renamed from `encodeur_rsa_rust`) and packaging paths
-are unchanged. Bare `cargo` commands still target the client.
+Five crates: `core` (`messenger-core`), `app` (`messenger-app`, the managers
+and persistence), `client` (`p2pem-classic`, the terminal app), `server` (`messenger-server`), and `p2pem-desktop`
+(`desktop/src-tauri`, the Tauri shell). The desktop crate and the
+client both depend on `app` for the managers. The client crate is `p2pem-classic` (renamed from `encodeur_rsa_rust`) and packaging paths
+are unchanged. Bare `cargo` commands target `app` and `client`.
 
 ---
 
@@ -650,7 +649,7 @@ throughout. Phases A–F are complete:
   `egui_commonmark`/`egui_tracing` dependencies are gone, along with the
   now-unused `rfd`/`emojis`/`windows-sys` entries. `cargo tree` shows no egui
   anywhere in the workspace. Two capabilities were rehomed rather than dropped:
-  the log collector (→ `client/src/logbuf.rs`) and the token drift guard
+  the log collector (→ `app/src/logbuf.rs`) and the token drift guard
   (→ the two tests described above). `colorgrid` now emits plain `(r,g,b)`
   instead of egui `Color32`, so the terminal UI no longer depends on a GUI
   toolkit to draw a safety grid. `--gui` exits with a pointer to the desktop
@@ -968,16 +967,16 @@ wrong within a week every time; run the suites to see them:
   round-trips, backward-compatible deserialization.
 - **Identity / persistence**: encrypted identity storage, encrypted-history
   round-trip, wrong-key rejection, corrupt-file handling, format auto-detection.
-- **ChatManager** (`client/tests/it/manager.rs` + `chat_manager` unit tests): group
+- **ChatManager** (`app/tests/it/manager.rs` + `chat_manager` unit tests): group
   chats, rename/delete, history clearing, toast lifecycle, file-transfer state,
   typing indicators, contact import/association, invites (v1–v4 + expiry and
   tamper rejection), invite-QR generation.
-- **Transfers & receipts** (`client/src/app/chat_manager`): the acceptance gate
+- **Transfers & receipts** (`app/src/chat_manager`): the acceptance gate
   (`AwaitingAcceptance` → accept/reject), either-direction cancellation, and a
   sent message marked delivered by the peer's `Ack`.
 - **TUI**: command parsing, focus cycling, message round-trip, multi-chat
   isolation, typing flow.
-- **Unread & notifications** (`core/src/types.rs`, `client/src/app/chat_manager`):
+- **Unread & notifications** (`core/src/types.rs`, `app/src/chat_manager`):
   the persisted read mark (back-compat with pre-`read_count` history, own
   messages never badging, saturating on a trimmed history) and the notification
   focus gate (silent only for the conversation actually on screen, session-id

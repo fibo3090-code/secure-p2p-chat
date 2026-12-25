@@ -314,187 +314,17 @@ impl PartyState {
             .expect("reload_from_db requires an open database");
         let resident = self.resident_history;
 
-        let mut members = HashMap::new();
-        let mut removed = HashMap::new();
-        {
-            let mut stmt =
-                conn.prepare("SELECT id, username, fingerprint, role, removed FROM members")?;
-            let rows = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                ))
-            })?;
-            for row in rows {
-                let (id, username, fingerprint, role, state) = row?;
-                let id = Uuid::parse_str(&id)?;
-                let member = Member {
-                    id,
-                    username,
-                    fingerprint,
-                    online: false,
-                    // An unparseable role falls back to the least
-                    // privileged value: a damaged row must not grant authority.
-                    role: serde_json::from_str(&role).unwrap_or(Role::Guest),
-                };
-                if state.is_empty() {
-                    members.insert(id, member);
-                } else {
-                    // Any other value than "removed" is a ban (fail closed).
-                    let banned = state != "removed";
-                    removed.insert(id, RemovedMember { member, banned });
-                }
-            }
-        }
+        let blob_dir = self
+            .blob_dir
+            .as_ref()
+            .expect("reload_from_db requires a blob directory");
 
-        let mut channels = Vec::new();
-        {
-            let mut stmt =
-                conn.prepare("SELECT id, name, kind, members FROM channels ORDER BY position ASC")?;
-            let raw: Vec<(String, String, String, String)> = stmt
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-                .collect::<Result<_, _>>()?;
-            for (id, name, kind, members) in raw {
-                let id = Uuid::parse_str(&id)?;
-                let kind: ChannelKind = serde_json::from_str(&kind)?;
-                let members: Vec<Uuid> = serde_json::from_str::<Vec<String>>(&members)
-                    .unwrap_or_default()
-                    .iter()
-                    .filter_map(|s| Uuid::parse_str(s).ok())
-                    .collect();
-                let history = load_history(conn, ThreadTable::Channel(id), resident)?;
-                channels.push(Channel {
-                    id,
-                    name,
-                    kind,
-                    members,
-                    history,
-                });
-            }
-        }
-
-        let mut dm_threads = HashMap::new();
-        {
-            let mut stmt = conn.prepare("SELECT id FROM dm_threads")?;
-            let ids: Vec<String> = stmt
-                .query_map([], |r| r.get::<_, String>(0))?
-                .collect::<Result<_, _>>()?;
-            for id in ids {
-                let id = Uuid::parse_str(&id)?;
-                let history = load_history(conn, ThreadTable::Dm(id), resident)?;
-                dm_threads.insert(id, DmThread { id, history });
-            }
-        }
-
-        let mut blobs = HashMap::new();
-        {
-            let mut stmt = conn.prepare("SELECT hash, size, mime, refcount FROM blobs")?;
-            let raw: Vec<(String, i64, String, i64)> = stmt
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-                .collect::<Result<_, _>>()?;
-            let blob_dir = self
-                .blob_dir
-                .as_ref()
-                .expect("reload_from_db requires a blob directory");
-            for (hash, size, mime, refcount) in raw {
-                // Presence check only: bytes are read on demand.
-                if !blob_dir.join(&hash).is_file() {
-                    tracing::error!(hash = %hash, "blob bytes missing on disk; skipping");
-                    continue;
-                }
-                blobs.insert(
-                    hash,
-                    BlobRecord {
-                        size: size as u64,
-                        // An older server stored whatever it was sent.
-                        mime: normalize_mime(&mime),
-                        data: None,
-                        refcount: refcount as u32,
-                    },
-                );
-            }
-        }
-
-        let mut file_refs = Vec::new();
-        {
-            let mut stmt = conn.prepare(
-                "SELECT id, hash, name, uploader, location, is_dm, shared_at,
-                        default_perms, grants
-                 FROM file_refs ORDER BY shared_at ASC",
-            )?;
-            let rows = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, i64>(5)?,
-                    r.get::<_, i64>(6)?,
-                    r.get::<_, String>(7)?,
-                    r.get::<_, String>(8)?,
-                ))
-            })?;
-            for row in rows {
-                let (id, hash, name, uploader, location, is_dm, shared_at, default_perms, grants) =
-                    row?;
-                // A reference to a vanished blob grants nothing; drop it.
-                if !blobs.contains_key(&hash) {
-                    continue;
-                }
-                let uploader = Uuid::parse_str(&uploader)?;
-                let location = Uuid::parse_str(&location)?;
-                // Not a column: the thread id is derived from its two members.
-                let dm_peer =
-                    (is_dm != 0)
-                        .then(|| {
-                            members.keys().chain(removed.keys()).copied().find(|m| {
-                                messenger_core::party::dm_thread_id(uploader, *m) == location
-                            })
-                        })
-                        .flatten();
-                file_refs.push(FileRef {
-                    id: Uuid::parse_str(&id)?,
-                    // An unparseable grant falls back to the default.
-                    default_perms: serde_json::from_str(&default_perms).unwrap_or_default(),
-                    grants: serde_json::from_str::<HashMap<String, FilePermissions>>(&grants)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter_map(|(k, v)| Uuid::parse_str(&k).ok().map(|id| (id, v)))
-                        .collect(),
-                    hash,
-                    name,
-                    uploader,
-                    location,
-                    is_dm: is_dm != 0,
-                    dm_peer,
-                    shared_at: shared_at as u64,
-                });
-            }
-        }
-
-        let mut audit = Vec::new();
-        {
-            let mut stmt = conn
-                .prepare("SELECT at, actor, action, detail FROM audit ORDER BY id DESC LIMIT ?1")?;
-            let rows = stmt.query_map(params![MAX_AUDIT_ENTRIES as i64], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })?;
-            for row in rows {
-                let (at, actor, action, detail): (i64, String, String, String) = row?;
-                audit.push(AuditRecord {
-                    at: at as u64,
-                    actor: Uuid::parse_str(&actor)?,
-                    action,
-                    detail,
-                });
-            }
-            // Read newest-first for the LIMIT; stored oldest-first.
-            audit.reverse();
-        }
+        let (members, removed) = load_members(conn)?;
+        let channels = load_channels(conn, resident)?;
+        let dm_threads = load_dm_threads(conn, resident)?;
+        let blobs = load_blobs(conn, blob_dir)?;
+        let file_refs = load_file_refs(conn, &blobs, &members, &removed)?;
+        let audit = load_audit(conn)?;
 
         self.members = members;
         self.removed = removed;
@@ -508,6 +338,198 @@ impl PartyState {
 }
 
 // --- Free-standing SQLite helpers ----------------------------------------------
+
+type Members = HashMap<Uuid, Member>;
+type Removed = HashMap<Uuid, RemovedMember>;
+
+/// Everyone who joined: the current members, and those removed or banned.
+fn load_members(conn: &Connection) -> anyhow::Result<(Members, Removed)> {
+    let mut members = HashMap::new();
+    let mut removed = HashMap::new();
+    let mut stmt = conn.prepare("SELECT id, username, fingerprint, role, removed FROM members")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+        ))
+    })?;
+    for row in rows {
+        let (id, username, fingerprint, role, state) = row?;
+        let id = Uuid::parse_str(&id)?;
+        let member = Member {
+            id,
+            username,
+            fingerprint,
+            online: false,
+            // An unparseable role falls back to the least
+            // privileged value: a damaged row must not grant authority.
+            role: serde_json::from_str(&role).unwrap_or(Role::Guest),
+        };
+        if state.is_empty() {
+            members.insert(id, member);
+        } else {
+            // Any other value than "removed" is a ban (fail closed).
+            let banned = state != "removed";
+            removed.insert(id, RemovedMember { member, banned });
+        }
+    }
+    Ok((members, removed))
+}
+
+fn load_channels(conn: &Connection, resident: usize) -> anyhow::Result<Vec<Channel>> {
+    let mut channels = Vec::new();
+    let mut stmt =
+        conn.prepare("SELECT id, name, kind, members FROM channels ORDER BY position ASC")?;
+    let raw: Vec<(String, String, String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, name, kind, members) in raw {
+        let id = Uuid::parse_str(&id)?;
+        let kind: ChannelKind = serde_json::from_str(&kind)?;
+        let members: Vec<Uuid> = serde_json::from_str::<Vec<String>>(&members)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|s| Uuid::parse_str(s).ok())
+            .collect();
+        let history = load_history(conn, ThreadTable::Channel(id), resident)?;
+        channels.push(Channel {
+            id,
+            name,
+            kind,
+            members,
+            history,
+        });
+    }
+    Ok(channels)
+}
+
+fn load_dm_threads(conn: &Connection, resident: usize) -> anyhow::Result<HashMap<Uuid, DmThread>> {
+    let mut dm_threads = HashMap::new();
+    let mut stmt = conn.prepare("SELECT id FROM dm_threads")?;
+    let ids: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<_, _>>()?;
+    for id in ids {
+        let id = Uuid::parse_str(&id)?;
+        let history = load_history(conn, ThreadTable::Dm(id), resident)?;
+        dm_threads.insert(id, DmThread { id, history });
+    }
+    Ok(dm_threads)
+}
+
+fn load_blobs(conn: &Connection, blob_dir: &Path) -> anyhow::Result<HashMap<String, BlobRecord>> {
+    let mut blobs = HashMap::new();
+    let mut stmt = conn.prepare("SELECT hash, size, mime, refcount FROM blobs")?;
+    let raw: Vec<(String, i64, String, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<Result<_, _>>()?;
+    for (hash, size, mime, refcount) in raw {
+        // Presence check only: bytes are read on demand.
+        if !blob_dir.join(&hash).is_file() {
+            tracing::error!(hash = %hash, "blob bytes missing on disk; skipping");
+            continue;
+        }
+        blobs.insert(
+            hash,
+            BlobRecord {
+                size: size as u64,
+                // An older server stored whatever it was sent.
+                mime: normalize_mime(&mime),
+                data: None,
+                refcount: refcount as u32,
+            },
+        );
+    }
+    Ok(blobs)
+}
+
+fn load_file_refs(
+    conn: &Connection,
+    blobs: &HashMap<String, BlobRecord>,
+    members: &Members,
+    removed: &Removed,
+) -> anyhow::Result<Vec<FileRef>> {
+    let mut file_refs = Vec::new();
+    let mut stmt = conn.prepare(
+        "SELECT id, hash, name, uploader, location, is_dm, shared_at,
+                default_perms, grants
+         FROM file_refs ORDER BY shared_at ASC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+            r.get::<_, i64>(5)?,
+            r.get::<_, i64>(6)?,
+            r.get::<_, String>(7)?,
+            r.get::<_, String>(8)?,
+        ))
+    })?;
+    for row in rows {
+        let (id, hash, name, uploader, location, is_dm, shared_at, default_perms, grants) = row?;
+        // A reference to a vanished blob grants nothing; drop it.
+        if !blobs.contains_key(&hash) {
+            continue;
+        }
+        let uploader = Uuid::parse_str(&uploader)?;
+        let location = Uuid::parse_str(&location)?;
+        // Not a column: the thread id is derived from its two members.
+        let dm_peer = (is_dm != 0)
+            .then(|| {
+                members
+                    .keys()
+                    .chain(removed.keys())
+                    .copied()
+                    .find(|m| messenger_core::party::dm_thread_id(uploader, *m) == location)
+            })
+            .flatten();
+        file_refs.push(FileRef {
+            id: Uuid::parse_str(&id)?,
+            // An unparseable grant falls back to the default.
+            default_perms: serde_json::from_str(&default_perms).unwrap_or_default(),
+            grants: serde_json::from_str::<HashMap<String, FilePermissions>>(&grants)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(k, v)| Uuid::parse_str(&k).ok().map(|id| (id, v)))
+                .collect(),
+            hash,
+            name,
+            uploader,
+            location,
+            is_dm: is_dm != 0,
+            dm_peer,
+            shared_at: shared_at as u64,
+        });
+    }
+    Ok(file_refs)
+}
+
+fn load_audit(conn: &Connection) -> anyhow::Result<Vec<AuditRecord>> {
+    let mut audit = Vec::new();
+    let mut stmt =
+        conn.prepare("SELECT at, actor, action, detail FROM audit ORDER BY id DESC LIMIT ?1")?;
+    let rows = stmt.query_map(params![MAX_AUDIT_ENTRIES as i64], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+    })?;
+    for row in rows {
+        let (at, actor, action, detail): (i64, String, String, String) = row?;
+        audit.push(AuditRecord {
+            at: at as u64,
+            actor: Uuid::parse_str(&actor)?,
+            action,
+            detail,
+        });
+    }
+    // Read newest-first for the LIMIT; stored oldest-first.
+    audit.reverse();
+    Ok(audit)
+}
 
 /// Create the schema if it does not yet exist.
 pub(super) fn init_schema(conn: &Connection) -> rusqlite::Result<()> {

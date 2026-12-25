@@ -2,11 +2,9 @@
 //! the terminal client), plus the saved-communities file (parties.json) with
 //! fingerprint pinning. Params are single words (Tauri arg-naming footgun).
 use crate::*;
+use messenger_app::party_manager::{PartyDial, PartyManager};
+use messenger_app::saved_parties::{load_saved_parties, open_party_password, save_saved_parties};
 use messenger_core::party::{ChannelKind, FilePermissions, Role, UploadTarget};
-use p2pem_classic::app::party_manager::{PartyDial, PartyManager};
-use p2pem_classic::app::saved_parties::{
-    load_saved_parties, open_party_password, save_saved_parties,
-};
 
 #[derive(Serialize)]
 pub(crate) struct PartyMemberDto {
@@ -171,10 +169,7 @@ fn party_status_parts(status: &PartyStatus) -> (&'static str, Option<String>) {
 }
 
 /// Serialize one connection's directory (channels + members), resolving "you".
-fn server_dto(
-    id: Uuid,
-    conn: &p2pem_classic::app::party_manager::PartyServerConn,
-) -> PartyServerDto {
+fn server_dto(id: Uuid, conn: &messenger_app::party_manager::PartyServerConn) -> PartyServerDto {
     let (status, status_detail) = party_status_parts(&conn.status);
     // Fail closed: `Members` arrives after `Joined`/`Channels`, and defaulting to
     // `Role::default()` (Member) would briefly give a guest a composer.
@@ -282,7 +277,7 @@ fn server_dto(
 /// A stored envelope as a display DTO, with the sender's username resolved.
 fn message_dto(
     env: &messenger_core::party::Envelope,
-    conn: &p2pem_classic::app::party_manager::PartyServerConn,
+    conn: &messenger_app::party_manager::PartyServerConn,
 ) -> PartyMessageDto {
     use messenger_core::party::MessagePayload;
     let from_me = conn.member_id == Some(env.sender);

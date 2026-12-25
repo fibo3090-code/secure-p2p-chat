@@ -5,9 +5,9 @@ pub mod input;
 pub mod overlays;
 pub mod ui;
 
-use crate::logbuf::LogBuffer;
 use crate::tui::app::{TuiApp, TuiCommand, TuiFocus, TuiMode};
 use anyhow::Result;
+use messenger_app::logbuf::LogBuffer;
 use ratatui::prelude::*;
 use ratatui_crossterm::crossterm::{
     cursor::Show,
@@ -414,7 +414,7 @@ mod tests {
         // Read it back with the key the app was using. (A fresh identity has
         // no password and is never written, so a relaunch here would be a new
         // identity — that rule is tested where it lives.)
-        let mut reader = crate::app::ChatManager::default();
+        let mut reader = messenger_app::ChatManager::default();
         assert!(reader.load_history_auto(&history, &key).expect("readable"));
         assert!(
             reader.chats.contains_key(&chat),
@@ -451,7 +451,7 @@ mod tests {
         assert!(script.0.is_empty());
         assert!(script.2 <= 3, "{keys} keys took {} frames", script.2);
         // The first command ran: its setting is in the saved history.
-        let mut reader = crate::app::ChatManager::default();
+        let mut reader = messenger_app::ChatManager::default();
         assert!(reader.load_history_auto(&history, &key).expect("readable"));
         assert!(
             !reader.config.enable_notifications,
@@ -587,7 +587,7 @@ mod tests {
             .await
             .expect("quit");
 
-        let mut reader = crate::app::ChatManager::default();
+        let mut reader = messenger_app::ChatManager::default();
         assert!(
             reader.load_history_auto(&history, &key).expect("readable"),
             "nothing was saved on the way out"

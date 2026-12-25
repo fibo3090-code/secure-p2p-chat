@@ -2,9 +2,9 @@
 //! a captured session lane. Command *parsing* is pinned beside the parser in
 //! `tui/command.rs`; this is what the app does with the keys.
 
+use messenger_app::chat_manager::SessionHandle;
+use messenger_app::logbuf::LogBuffer;
 use messenger_core::core::ProtocolMessage;
-use p2pem_classic::app::chat_manager::SessionHandle;
-use p2pem_classic::logbuf::LogBuffer;
 use p2pem_classic::tui::app::{TuiApp, TuiCommand, TuiFocus, TuiMode};
 use ratatui_crossterm::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tokio::sync::mpsc;

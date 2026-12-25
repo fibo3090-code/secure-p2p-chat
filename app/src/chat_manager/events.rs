@@ -6,8 +6,8 @@ use super::*;
 impl ChatManager {
     /// Feed one session event straight in, as the poll would. Lets the TUI's
     /// own tests drive a held file offer without standing up a peer.
-    #[cfg(test)]
-    pub(crate) fn inject_session_event(&mut self, chat_id: Uuid, event: SessionEvent) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn inject_session_event_for_test(&mut self, chat_id: Uuid, event: SessionEvent) {
         self.handle_session_event(chat_id, event);
     }
 
@@ -121,101 +121,18 @@ impl ChatManager {
             warning: None,
         };
 
-        // Dialled as a contact whose invite named a key: that key is what this
-        // session should present. Only a *disagreement* changes anything — a
-        // match falls through to the ordinary branches below, because an
-        // invite is not verification and its key still gets the SAS prompt.
-        let invite_mismatch = self
-            .expected_fingerprints
-            .get(&session_id)
-            .filter(|e| !e.fingerprint.eq_ignore_ascii_case(fingerprint))
-            .map(|e| FingerprintWarning::InviteMismatch {
-                contact_id: e.contact_id,
-                contact_name: e.contact_name.clone(),
-                expected: e.fingerprint.clone(),
-            });
-
-        // A changed key outranks an invite mismatch when both apply: the
-        // conversation's own history is the stronger claim about who this is.
-        let key_changed = stored
-            .as_deref()
-            .filter(|known| *known != fingerprint)
-            .map(|known| FingerprintWarning::KeyChanged {
-                previous: known.to_string(),
-                repoints: match &invite_mismatch {
-                    Some(FingerprintWarning::InviteMismatch { contact_name, .. }) => {
-                        Some(contact_name.clone())
-                    }
-                    _ => None,
-                },
-            });
-        // Listener side: the only binding there is the key itself, so a
-        // contact arriving with another key read as a stranger's first
-        // connection. Its source address is the one other thing known.
-        let address_mismatch =
-            peer_addr.and_then(|addr| self.contact_address_mismatch(addr, fingerprint, chat_id));
         // Checked before every accepting branch on purpose: neither the
         // auto-trust setting nor the key being trusted in some *other*
         // conversation may wave through a key that contradicts what this
         // conversation, or the invite the user imported, says it should be.
-        if let Some(warning) = key_changed.or(invite_mismatch).or(address_mismatch) {
-            let toast = match &warning {
-                FingerprintWarning::KeyChanged { previous, .. } => {
-                    tracing::warn!(%chat_id, stored = %previous, new = %fingerprint, "FINGERPRINT MISMATCH");
-                    "SECURITY WARNING: Peer fingerprint has changed!".to_string()
-                }
-                FingerprintWarning::InviteMismatch {
-                    contact_name,
-                    expected,
-                    ..
-                } => {
-                    tracing::warn!(
-                        %chat_id,
-                        expected = %expected,
-                        new = %fingerprint,
-                        "INVITE FINGERPRINT MISMATCH: the dialled contact's invite named another key"
-                    );
-                    format!(
-                        "SECURITY WARNING: {} answered with a key that is not the one in their invite",
-                        contact_name
-                    )
-                }
-                FingerprintWarning::ContactAddressMismatch {
-                    contact_name,
-                    expected,
-                    ..
-                } => {
-                    tracing::warn!(
-                        %chat_id,
-                        expected = %expected,
-                        new = %fingerprint,
-                        "CONTACT KEY MISMATCH: a connection from a saved contact's address presented another key"
-                    );
-                    format!(
-                        "SECURITY WARNING: a connection from {}'s address presented a key that is not theirs",
-                        contact_name
-                    )
-                }
-            };
-            // The warning is about *this conversation's* person: name it by
-            // the conversation, never by whoever the presented key belongs to
-            // ("Bob's safety code changed" on Alice's conversation misframes
-            // the one decision the warning exists for).
-            let peer_name = match &warning {
-                FingerprintWarning::KeyChanged { .. }
-                | FingerprintWarning::InviteMismatch { .. } => self
-                    .chats
-                    .get(&chat_id)
-                    .map(|c| c.title.clone())
-                    .unwrap_or_else(|| prompt.peer_name.clone()),
-                FingerprintWarning::ContactAddressMismatch { .. } => prompt.peer_name.clone(),
-            };
-            self.queue_fingerprint_request(PendingFingerprint {
-                warning: Some(warning),
-                peer_name,
-                ..prompt
-            });
-            self.add_toast(ToastLevel::Warning, toast);
+        if let Some(warning) = self.key_contradiction(
+            session_id,
+            chat_id,
+            fingerprint,
+            stored.as_deref(),
+            peer_addr,
+        ) {
+            self.prompt_with_warning(chat_id, prompt, warning);
             return;
         }
 
@@ -259,6 +176,118 @@ impl ChatManager {
                 );
             }
         }
+    }
+
+    /// What the key a peer presents contradicts, if anything: this
+    /// conversation's stored key, the invite it was dialled from, or the
+    /// contact whose address it comes from.
+    fn key_contradiction(
+        &self,
+        session_id: Uuid,
+        chat_id: Uuid,
+        fingerprint: &str,
+        stored: Option<&str>,
+        peer_addr: Option<&str>,
+    ) -> Option<FingerprintWarning> {
+        // Dialled as a contact whose invite named a key: that key is what this
+        // session should present. Only a *disagreement* changes anything — a
+        // match is no contradiction and takes the ordinary route, because an
+        // invite is not verification and its key still gets the SAS prompt.
+        let invite_mismatch = self
+            .expected_fingerprints
+            .get(&session_id)
+            .filter(|e| !e.fingerprint.eq_ignore_ascii_case(fingerprint))
+            .map(|e| FingerprintWarning::InviteMismatch {
+                contact_id: e.contact_id,
+                contact_name: e.contact_name.clone(),
+                expected: e.fingerprint.clone(),
+            });
+
+        // A changed key outranks an invite mismatch when both apply: the
+        // conversation's own history is the stronger claim about who this is.
+        let key_changed = stored.filter(|known| *known != fingerprint).map(|known| {
+            FingerprintWarning::KeyChanged {
+                previous: known.to_string(),
+                repoints: match &invite_mismatch {
+                    Some(FingerprintWarning::InviteMismatch { contact_name, .. }) => {
+                        Some(contact_name.clone())
+                    }
+                    _ => None,
+                },
+            }
+        });
+        // Listener side: the only binding there is the key itself, so a
+        // contact arriving with another key read as a stranger's first
+        // connection. Its source address is the one other thing known.
+        let address_mismatch =
+            peer_addr.and_then(|addr| self.contact_address_mismatch(addr, fingerprint, chat_id));
+        key_changed.or(invite_mismatch).or(address_mismatch)
+    }
+
+    /// Ask the user about a key that contradicts what is known, warning first.
+    fn prompt_with_warning(
+        &mut self,
+        chat_id: Uuid,
+        prompt: PendingFingerprint,
+        warning: FingerprintWarning,
+    ) {
+        let toast = match &warning {
+            FingerprintWarning::KeyChanged { previous, .. } => {
+                tracing::warn!(%chat_id, stored = %previous, new = %prompt.fingerprint, "FINGERPRINT MISMATCH");
+                "SECURITY WARNING: Peer fingerprint has changed!".to_string()
+            }
+            FingerprintWarning::InviteMismatch {
+                contact_name,
+                expected,
+                ..
+            } => {
+                tracing::warn!(
+                    %chat_id,
+                    expected = %expected,
+                    new = %prompt.fingerprint,
+                    "INVITE FINGERPRINT MISMATCH: the dialled contact's invite named another key"
+                );
+                format!(
+                    "SECURITY WARNING: {} answered with a key that is not the one in their invite",
+                    contact_name
+                )
+            }
+            FingerprintWarning::ContactAddressMismatch {
+                contact_name,
+                expected,
+                ..
+            } => {
+                tracing::warn!(
+                    %chat_id,
+                    expected = %expected,
+                    new = %prompt.fingerprint,
+                    "CONTACT KEY MISMATCH: a connection from a saved contact's address presented another key"
+                );
+                format!(
+                    "SECURITY WARNING: a connection from {}'s address presented a key that is not theirs",
+                    contact_name
+                )
+            }
+        };
+        // The warning is about *this conversation's* person: name it by
+        // the conversation, never by whoever the presented key belongs to
+        // ("Bob's safety code changed" on Alice's conversation misframes
+        // the one decision the warning exists for).
+        let peer_name = match &warning {
+            FingerprintWarning::KeyChanged { .. } | FingerprintWarning::InviteMismatch { .. } => {
+                self.chats
+                    .get(&chat_id)
+                    .map(|c| c.title.clone())
+                    .unwrap_or_else(|| prompt.peer_name.clone())
+            }
+            FingerprintWarning::ContactAddressMismatch { .. } => prompt.peer_name.clone(),
+        };
+        self.queue_fingerprint_request(PendingFingerprint {
+            warning: Some(warning),
+            peer_name,
+            ..prompt
+        });
+        self.add_toast(ToastLevel::Warning, toast);
     }
 
     /// Title a conversation after the saved contact holding `fingerprint`,
@@ -366,38 +395,7 @@ impl ChatManager {
             }
 
             SessionEvent::Connected { peer } => {
-                tracing::info!("Session {} connected to {}", chat_id, peer);
-                self.meta_mut(chat_id).connected = true;
-                let hole_punched = is_hole_punched(&peer);
-                let relayed = peer.starts_with("relay:");
-                if hole_punched {
-                    self.add_toast(
-                        ToastLevel::Success,
-                        format!("Direct connection established (hole punched): {}", peer),
-                    );
-                } else {
-                    self.add_toast(ToastLevel::Success, format!("Connected to {}", peer));
-                }
-
-                if let Some(chat) = self.chats.get_mut(&chat_id) {
-                    // Keep a title the user chose, and the name the peer
-                    // gave last time: a reconnect must not turn "Alice" back
-                    // into an address until her name arrives again.
-                    if !chat.title_is_custom {
-                        chat.title = chat.peer_name.clone().unwrap_or(peer);
-                    }
-                    chat.is_host_placeholder = false;
-                    // The label says which route won; a dial that fell back
-                    // from a dead direct address to the relay must not still
-                    // read as Direct.
-                    if hole_punched {
-                        chat.transport = Transport::Direct;
-                    } else if relayed {
-                        chat.transport = Transport::Relay;
-                    }
-                    // A new session restarts the wire seq; `recv_seq` must too.
-                    chat.reset_sequences();
-                }
+                self.on_connected(chat_id, peer);
             }
 
             SessionEvent::NewConnection {
@@ -442,17 +440,7 @@ impl ChatManager {
             }
 
             SessionEvent::Ready => {
-                tracing::info!("Session {} is ready", chat_id);
-                self.add_toast(ToastLevel::Success, "Connection established!".to_string());
-                self.ready_sessions.insert(chat_id);
-                let conversation = self.chat_for_session(chat_id);
-                self.forget_lost_link(conversation);
-                // Our name, so the peer sees who this is rather than an
-                // address or a key prefix.
-                self.announce_profile(chat_id);
-                // Only now: the peer's key has been accepted, so what was
-                // written offline goes to the person it was written to.
-                self.flush_queued_messages(chat_id);
+                self.on_ready(chat_id);
             }
 
             SessionEvent::MessageReceived(ProtocolMessage::Bye { .. }) => {
@@ -473,180 +461,15 @@ impl ChatManager {
             }
 
             SessionEvent::FileSendComplete { seq } => {
-                let Some(PendingFileSend {
-                    filename,
-                    transfer_id,
-                    chat_id: target_chat,
-                    message_id,
-                }) = self
-                    .pending_file_sends
-                    .get_mut(&chat_id)
-                    .and_then(|q| q.pop_front())
-                else {
-                    tracing::warn!(seq = %seq, "FileSendComplete with no pending file send");
-                    return;
-                };
-                tracing::info!(file = %filename, seq = %seq, "File send complete (final frame on the wire)");
-                self.outgoing_transfers.remove(&transfer_id);
-                if let Some(state) = self.active_transfers.get_mut(&transfer_id) {
-                    state.received = state.size;
-                    state.status = TransferStatus::Completed;
-                }
-                // Wait for the peer's receipt to mark it delivered.
-                self.register_awaiting_ack(chat_id, seq, target_chat, message_id);
-                self.add_toast(ToastLevel::Success, format!("File sent: {}", filename));
+                self.on_file_sent(chat_id, seq);
             }
 
             SessionEvent::TextSendComplete { seq } => {
-                // The oldest queued text hit the wire with this seq (FIFO).
-                match self
-                    .pending_text_sends
-                    .get_mut(&chat_id)
-                    .and_then(|q| q.pop_front())
-                {
-                    Some((target_chat, message_id)) => {
-                        self.register_awaiting_ack(chat_id, seq, target_chat, message_id);
-                    }
-                    None => {
-                        tracing::warn!(seq = %seq, "TextSendComplete with no pending text send");
-                    }
-                }
+                self.on_text_sent(chat_id, seq);
             }
 
             SessionEvent::Disconnected => {
-                tracing::warn!("Session {} disconnected", chat_id);
-                // A dial that never reached anyone: no key, nothing written,
-                // no name, no contact. It is a failed attempt, not a
-                // conversation — kept, every typo'd address stayed in the
-                // list (above the real conversations) as an empty "127.0.0.1:…".
-                let dialled = self.session_meta.get(&chat_id).is_some_and(|m| m.outgoing);
-                let failed_dial = self.chats.get(&chat_id).is_some_and(|c| {
-                    // Started by this app: at an address, or with a relay code.
-                    (dialled || c.dial_address.is_some())
-                        && !c.is_host_placeholder
-                        && c.peer_fingerprint.is_none()
-                        && c.messages.is_empty()
-                        && !c.title_is_custom
-                }) && !self.contact_to_chat.values().any(|v| *v == chat_id);
-                let is_listener = self
-                    .chats
-                    .get(&chat_id)
-                    .is_some_and(|c| c.is_host_placeholder);
-                let quiet = self.quiet_sessions.remove(&chat_id);
-                // A verified session that ended without the peer's `Bye`: a
-                // dropped network, a reset, a truncated frame, or a peer
-                // older than `Bye`. Not "they left" — that, only the peer
-                // can say, inside the encrypted session.
-                let said_goodbye = self.said_goodbye.remove(&chat_id);
-                let lost = self.ready_sessions.contains(&chat_id) && !said_goodbye;
-                // What left this device without a receipt may never have
-                // arrived — a peer that was still deciding whether to trust
-                // us drops it, and so does a dying socket. Put those texts back
-                // in the queue so they go again with the next session instead
-                // of reading "sent" forever.
-                let never_answered =
-                    never_confirmed(&self.accepted_at_prompt, &self.heard_from, chat_id);
-                let was_ready = self.ready_sessions.contains(&chat_id);
-                let (requeued, unconfirmed) = self.requeue_unacknowledged(chat_id);
-                for filename in &unconfirmed {
-                    self.add_toast(
-                        ToastLevel::Warning,
-                        format!("No confirmation that this file arrived: {}", filename),
-                    );
-                }
-                // The peer is still reached: this was the older of two sessions.
-                let replaced = self.reached_otherwise(chat_id);
-                // A peer that blocked or refused us lets our side get as far as
-                // ready, then hangs up without a word. Dialling that again
-                // would only ring at their door for an hour.
-                let heard = self.heard_from.contains(&chat_id);
-                let retrying =
-                    self.is_quiet_attempt(chat_id) || (self.is_automatic(chat_id) && !heard);
-                if lost && !quiet && !replaced && heard {
-                    self.remember_lost_link(chat_id);
-                }
-                self.automatic_attempt_failed(chat_id);
-                if !failed_dial && !is_listener && !quiet && !replaced && !retrying {
-                    let display = self.chat_for_session(chat_id);
-                    let name = self
-                        .chats
-                        .get(&display)
-                        .map(|c| c.title.clone())
-                        .unwrap_or_default();
-                    // Messages that did not get through are the news: say
-                    // that, rather than a bare "X disconnected" next to a
-                    // message that still read "sent".
-                    let toast = match (requeued, name.is_empty()) {
-                        (0, true) => "Connection lost".to_string(),
-                        (0, false) if was_ready && never_answered => {
-                            format!("The connection to {} ended before they confirmed your safety code", name)
-                        }
-                        (0, false) if lost => format!("Connection to {} lost", name),
-                        (0, false) => format!("{} disconnected", name),
-                        (1, _) => format!(
-                            "{} disconnected — 1 message did not get through and will be sent again when you reconnect",
-                            name
-                        ),
-                        (n, _) => format!(
-                            "{} disconnected — {} messages did not get through and will be sent again when you reconnect",
-                            name, n
-                        ),
-                    };
-                    self.add_toast(ToastLevel::Warning, toast);
-                }
-                self.fail_pending_file_sends(chat_id, "connection lost");
-                // Fail receives before dropping `chat_id_mapping`, which is how a
-                // host-side session id resolves to the transfer's conversation.
-                self.fail_incoming_transfers(chat_id, "connection lost");
-
-                // Incoming conversations this session opened that were never
-                // verified and hold nothing: a caller that hung up before the
-                // user accepted it. Kept, each throwaway key left a persisted
-                // "Peer ab12…" behind forever (audit NET-05). Resolved before
-                // the mapping goes — it is how they are found.
-                let abandoned: Vec<Uuid> = self
-                    .chat_id_mapping
-                    .iter()
-                    .filter(|(incoming, session)| **session == chat_id && **incoming != chat_id)
-                    .map(|(incoming, _)| *incoming)
-                    .filter(|incoming| {
-                        self.chats.get(incoming).is_some_and(|c| {
-                            c.peer_fingerprint.is_none()
-                                && c.messages.is_empty()
-                                && !c.title_is_custom
-                                && !c.is_host_placeholder
-                        }) && !self.contact_to_chat.values().any(|v| v == incoming)
-                    })
-                    .collect();
-
-                let conversation = self.chat_for_session(chat_id);
-                self.teardown_session(chat_id);
-                self.chat_id_mapping.retain(|_, v| *v != chat_id);
-                // Another session already carries the conversation: what this
-                // one had not delivered goes out there, now.
-                if self.is_ready(&conversation) {
-                    self.flush_queued_messages(self.session_for_chat(conversation));
-                }
-                for incoming in abandoned {
-                    tracing::info!(%incoming, "Dropped an incoming conversation that was never verified");
-                    self.chats.remove(&incoming);
-                }
-
-                if failed_dial {
-                    tracing::info!(%chat_id, "Dropped a dial that never connected");
-                    self.chats.remove(&chat_id);
-                }
-
-                // A dead listener's placeholder would make `check_rehost_needed`
-                // think it is still hosting; drop it so auto-rehost rebinds.
-                if self
-                    .chats
-                    .get(&chat_id)
-                    .is_some_and(|c| c.is_host_placeholder)
-                {
-                    tracing::info!(%chat_id, "Host placeholder removed: its listener is gone");
-                    self.chats.remove(&chat_id);
-                }
+                self.on_disconnected(chat_id);
             }
 
             SessionEvent::Error(err) => {
@@ -667,6 +490,255 @@ impl ChatManager {
                 }
             }
         }
+    }
+
+    /// The connection is up; the peer's key is not checked yet.
+    fn on_connected(&mut self, chat_id: Uuid, peer: String) {
+        tracing::info!("Session {} connected to {}", chat_id, peer);
+        self.meta_mut(chat_id).connected = true;
+        let hole_punched = is_hole_punched(&peer);
+        let relayed = peer.starts_with("relay:");
+        if hole_punched {
+            self.add_toast(
+                ToastLevel::Success,
+                format!("Direct connection established (hole punched): {}", peer),
+            );
+        } else {
+            self.add_toast(ToastLevel::Success, format!("Connected to {}", peer));
+        }
+
+        if let Some(chat) = self.chats.get_mut(&chat_id) {
+            // Keep a title the user chose, and the name the peer
+            // gave last time: a reconnect must not turn "Alice" back
+            // into an address until her name arrives again.
+            if !chat.title_is_custom {
+                chat.title = chat.peer_name.clone().unwrap_or(peer);
+            }
+            chat.is_host_placeholder = false;
+            // The label says which route won; a dial that fell back
+            // from a dead direct address to the relay must not still
+            // read as Direct.
+            if hole_punched {
+                chat.transport = Transport::Direct;
+            } else if relayed {
+                chat.transport = Transport::Relay;
+            }
+            // A new session restarts the wire seq; `recv_seq` must too.
+            chat.reset_sequences();
+        }
+    }
+
+    /// Both sides accepted the key: messages may flow.
+    fn on_ready(&mut self, chat_id: Uuid) {
+        tracing::info!("Session {} is ready", chat_id);
+        self.add_toast(ToastLevel::Success, "Connection established!".to_string());
+        self.ready_sessions.insert(chat_id);
+        let conversation = self.chat_for_session(chat_id);
+        self.forget_lost_link(conversation);
+        // Our name, so the peer sees who this is rather than an
+        // address or a key prefix.
+        self.announce_profile(chat_id);
+        // Only now: the peer's key has been accepted, so what was
+        // written offline goes to the person it was written to.
+        self.flush_queued_messages(chat_id);
+    }
+
+    /// The last frame of an outgoing file is on the wire.
+    fn on_file_sent(&mut self, chat_id: Uuid, seq: u64) {
+        let Some(PendingFileSend {
+            filename,
+            transfer_id,
+            chat_id: target_chat,
+            message_id,
+        }) = self
+            .pending_file_sends
+            .get_mut(&chat_id)
+            .and_then(|q| q.pop_front())
+        else {
+            tracing::warn!(seq = %seq, "FileSendComplete with no pending file send");
+            return;
+        };
+        tracing::info!(file = %filename, seq = %seq, "File send complete (final frame on the wire)");
+        self.outgoing_transfers.remove(&transfer_id);
+        if let Some(state) = self.active_transfers.get_mut(&transfer_id) {
+            state.received = state.size;
+            state.status = TransferStatus::Completed;
+        }
+        // Wait for the peer's receipt to mark it delivered.
+        self.register_awaiting_ack(chat_id, seq, target_chat, message_id);
+        self.add_toast(ToastLevel::Success, format!("File sent: {}", filename));
+    }
+
+    /// An outgoing text is on the wire.
+    fn on_text_sent(&mut self, chat_id: Uuid, seq: u64) {
+        // The oldest queued text hit the wire with this seq (FIFO).
+        match self
+            .pending_text_sends
+            .get_mut(&chat_id)
+            .and_then(|q| q.pop_front())
+        {
+            Some((target_chat, message_id)) => {
+                self.register_awaiting_ack(chat_id, seq, target_chat, message_id);
+            }
+            None => {
+                tracing::warn!(seq = %seq, "TextSendComplete with no pending text send");
+            }
+        }
+    }
+
+    /// The session is over, whatever ended it: say so if it is news, settle what
+    /// was in flight, and drop what the session leaves behind.
+    fn on_disconnected(&mut self, chat_id: Uuid) {
+        tracing::warn!("Session {} disconnected", chat_id);
+        let failed_dial = self.is_failed_dial(chat_id);
+        let is_listener = self
+            .chats
+            .get(&chat_id)
+            .is_some_and(|c| c.is_host_placeholder);
+        let quiet = self.quiet_sessions.remove(&chat_id);
+        // A verified session that ended without the peer's `Bye`: a
+        // dropped network, a reset, a truncated frame, or a peer
+        // older than `Bye`. Not "they left" — that, only the peer
+        // can say, inside the encrypted session.
+        let said_goodbye = self.said_goodbye.remove(&chat_id);
+        let lost = self.ready_sessions.contains(&chat_id) && !said_goodbye;
+        // What left this device without a receipt may never have
+        // arrived — a peer that was still deciding whether to trust
+        // us drops it, and so does a dying socket. Put those texts back
+        // in the queue so they go again with the next session instead
+        // of reading "sent" forever.
+        let never_answered = never_confirmed(&self.accepted_at_prompt, &self.heard_from, chat_id);
+        let was_ready = self.ready_sessions.contains(&chat_id);
+        let (requeued, unconfirmed) = self.requeue_unacknowledged(chat_id);
+        for filename in &unconfirmed {
+            self.add_toast(
+                ToastLevel::Warning,
+                format!("No confirmation that this file arrived: {}", filename),
+            );
+        }
+        // The peer is still reached: this was the older of two sessions.
+        let replaced = self.reached_otherwise(chat_id);
+        // A peer that blocked or refused us lets our side get as far as
+        // ready, then hangs up without a word. Dialling that again
+        // would only ring at their door for an hour.
+        let heard = self.heard_from.contains(&chat_id);
+        let retrying = self.is_quiet_attempt(chat_id) || (self.is_automatic(chat_id) && !heard);
+        if lost && !quiet && !replaced && heard {
+            self.remember_lost_link(chat_id);
+        }
+        self.automatic_attempt_failed(chat_id);
+        if !failed_dial && !is_listener && !quiet && !replaced && !retrying {
+            let unanswered = was_ready && never_answered;
+            self.announce_disconnection(chat_id, requeued, lost, unanswered);
+        }
+        self.fail_pending_file_sends(chat_id, "connection lost");
+        // Fail receives before dropping `chat_id_mapping`, which is how a
+        // host-side session id resolves to the transfer's conversation.
+        self.fail_incoming_transfers(chat_id, "connection lost");
+
+        // Resolved before the mapping goes: it is how they are found.
+        let abandoned = self.abandoned_incoming(chat_id);
+        let conversation = self.chat_for_session(chat_id);
+        self.teardown_session(chat_id);
+        self.chat_id_mapping.retain(|_, v| *v != chat_id);
+        // Another session already carries the conversation: what this
+        // one had not delivered goes out there, now.
+        if self.is_ready(&conversation) {
+            self.flush_queued_messages(self.session_for_chat(conversation));
+        }
+        for incoming in abandoned {
+            tracing::info!(%incoming, "Dropped an incoming conversation that was never verified");
+            self.chats.remove(&incoming);
+        }
+
+        if failed_dial {
+            tracing::info!(%chat_id, "Dropped a dial that never connected");
+            self.chats.remove(&chat_id);
+        }
+
+        // A dead listener's placeholder would make `check_rehost_needed`
+        // think it is still hosting; drop it so auto-rehost rebinds.
+        if self
+            .chats
+            .get(&chat_id)
+            .is_some_and(|c| c.is_host_placeholder)
+        {
+            tracing::info!(%chat_id, "Host placeholder removed: its listener is gone");
+            self.chats.remove(&chat_id);
+        }
+    }
+
+    /// A dial that never reached anyone: no key, nothing written,
+    /// no name, no contact. It is a failed attempt, not a
+    /// conversation — kept, every typo'd address stayed in the
+    /// list (above the real conversations) as an empty "127.0.0.1:…".
+    fn is_failed_dial(&self, chat_id: Uuid) -> bool {
+        let dialled = self.session_meta.get(&chat_id).is_some_and(|m| m.outgoing);
+        self.chats.get(&chat_id).is_some_and(|c| {
+            // Started by this app: at an address, or with a relay code.
+            (dialled || c.dial_address.is_some())
+                && !c.is_host_placeholder
+                && c.peer_fingerprint.is_none()
+                && c.messages.is_empty()
+                && !c.title_is_custom
+        }) && !self.contact_to_chat.values().any(|v| *v == chat_id)
+    }
+
+    /// Tell the user a session ended. `requeued` texts will go again with the
+    /// next one; `unanswered` means the peer never confirmed the safety code.
+    fn announce_disconnection(
+        &mut self,
+        chat_id: Uuid,
+        requeued: usize,
+        lost: bool,
+        unanswered: bool,
+    ) {
+        let display = self.chat_for_session(chat_id);
+        let name = self
+            .chats
+            .get(&display)
+            .map(|c| c.title.clone())
+            .unwrap_or_default();
+        // Messages that did not get through are the news: say
+        // that, rather than a bare "X disconnected" next to a
+        // message that still read "sent".
+        let toast = match (requeued, name.is_empty()) {
+            (0, true) => "Connection lost".to_string(),
+            (0, false) if unanswered => {
+                format!("The connection to {} ended before they confirmed your safety code", name)
+            }
+            (0, false) if lost => format!("Connection to {} lost", name),
+            (0, false) => format!("{} disconnected", name),
+            (1, _) => format!(
+                "{} disconnected — 1 message did not get through and will be sent again when you reconnect",
+                name
+            ),
+            (n, _) => format!(
+                "{} disconnected — {} messages did not get through and will be sent again when you reconnect",
+                name, n
+            ),
+        };
+        self.add_toast(ToastLevel::Warning, toast);
+    }
+
+    /// Incoming conversations this session opened that were never verified and
+    /// hold nothing: a caller that hung up before the user accepted it. Kept,
+    /// each throwaway key left a persisted "Peer ab12…" behind forever (audit
+    /// NET-05).
+    fn abandoned_incoming(&self, chat_id: Uuid) -> Vec<Uuid> {
+        self.chat_id_mapping
+            .iter()
+            .filter(|(incoming, session)| **session == chat_id && **incoming != chat_id)
+            .map(|(incoming, _)| *incoming)
+            .filter(|incoming| {
+                self.chats.get(incoming).is_some_and(|c| {
+                    c.peer_fingerprint.is_none()
+                        && c.messages.is_empty()
+                        && !c.title_is_custom
+                        && !c.is_host_placeholder
+                }) && !self.contact_to_chat.values().any(|v| v == incoming)
+            })
+            .collect()
     }
 
     /// Whether a caller's offered conversation id may be used as is. The id is the

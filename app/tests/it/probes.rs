@@ -19,8 +19,8 @@
 //! fine up to N messages" from a debug measurement decides it about a program
 //! nobody runs.
 
+use messenger_app::ChatManager;
 use messenger_core::types::{Chat, ChatKind, Config, Message, MessageContent, Transport};
-use p2pem_classic::app::ChatManager;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};

@@ -96,7 +96,8 @@ async fn relay_server_mode_serves_a_rendezvous() {
                 token: messenger_core::network::generate_relay_token(),
                 hide_address: false,
             },
-            crate::common::rsa_key(),
+            messenger_core::core::generate_rsa_keypair(messenger_core::RSA_KEY_BITS)
+                .expect("rsa key"),
             tx,
             out_rx,
             file_rx,

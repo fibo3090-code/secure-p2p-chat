@@ -418,7 +418,7 @@ pub(crate) async fn export_diagnostics(state: tauri::State<'_, Bridge>) -> Resul
     };
     let report = {
         let mgr = state.manager.lock().await;
-        p2pem_classic::support::DiagnosticsReport {
+        messenger_app::support::DiagnosticsReport {
             generated_at_utc: chrono::Utc::now().to_rfc3339(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             os: std::env::consts::OS.to_string(),
@@ -435,7 +435,7 @@ pub(crate) async fn export_diagnostics(state: tauri::State<'_, Bridge>) -> Resul
             sessions: mgr.sessions_len(),
             active_toasts: mgr.toasts.len(),
             discovered_peers: lock_or_recover(&state.discovered).len(),
-            config: p2pem_classic::support::DiagnosticsConfig::from(&mgr.config),
+            config: messenger_app::support::DiagnosticsConfig::from(&mgr.config),
         }
     };
     let base_dir = state
@@ -445,9 +445,9 @@ pub(crate) async fn export_diagnostics(state: tauri::State<'_, Bridge>) -> Resul
         .ok_or_else(|| "no data directory".to_string())?;
     // The recent log, from the in-process buffer: a release build has no
     // console to read it from (QUAL-07). `export_diagnostics_bundle` scrubs it.
-    let logs = p2pem_classic::support::format_event_logs(crate::app_logs());
+    let logs = messenger_app::support::format_event_logs(crate::app_logs());
     let bundle = tokio::task::spawn_blocking(move || {
-        p2pem_classic::support::export_diagnostics_bundle(&base_dir, &report, &logs)
+        messenger_app::support::export_diagnostics_bundle(&base_dir, &report, &logs)
     })
     .await
     .map_err(|e| e.to_string())?

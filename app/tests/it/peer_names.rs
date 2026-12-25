@@ -6,7 +6,7 @@
 
 use crate::common::*;
 
-fn title(m: &p2pem_classic::app::ChatManager, chat: uuid::Uuid) -> String {
+fn title(m: &messenger_app::ChatManager, chat: uuid::Uuid) -> String {
     m.get_chat(chat).expect("chat").title.clone()
 }
 

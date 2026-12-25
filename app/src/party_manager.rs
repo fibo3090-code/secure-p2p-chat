@@ -1759,8 +1759,8 @@ impl PartyManager {
     /// for shell tests (the TUI's). Returns its id, the channel's id, the
     /// requests it would send, and a handle that keeps it "connected" while
     /// held (its connection counts as closed once that is dropped).
-    #[cfg(test)]
-    pub(crate) fn add_joined_server_for_test(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn add_joined_server_for_test(
         &mut self,
         address: &str,
     ) -> (
@@ -1816,8 +1816,8 @@ impl PartyManager {
     }
 
     /// Test helper: the connection a test set up, to give it members or files.
-    #[cfg(test)]
-    pub(crate) fn server_mut_for_test(&mut self, id: Uuid) -> Option<&mut PartyServerConn> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn server_mut_for_test(&mut self, id: Uuid) -> Option<&mut PartyServerConn> {
         self.servers.get_mut(&id)
     }
 

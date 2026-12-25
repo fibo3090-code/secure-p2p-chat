@@ -3,9 +3,9 @@
 //! those must fail cleanly and leave the running state exactly as it was, and
 //! a save must never write what it cannot encrypt.
 
+use messenger_app::persistence::HistoryFile;
+use messenger_app::ChatManager;
 use messenger_core::types::{Chat, ChatKind, Config, Message, MessageContent, Transport};
-use p2pem_classic::app::persistence::HistoryFile;
-use p2pem_classic::app::ChatManager;
 use uuid::Uuid;
 
 const KEY: [u8; 32] = [42; 32];

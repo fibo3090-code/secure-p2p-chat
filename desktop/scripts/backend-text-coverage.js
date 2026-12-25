@@ -15,7 +15,7 @@ import { localizeBackend, translateKnown } from "../src/lib/backendText.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const SOURCES = [
-  "client/src/app",
+  "app/src",
   "core/src/transfer",
   "desktop/src-tauri/src/commands",
   "desktop/src-tauri/src/lib.rs",

@@ -13,8 +13,8 @@
 //! captured session lane, where no race can make them pass by accident.
 
 use crate::common::*;
+use messenger_app::ChatManager;
 use messenger_core::types::{FileTransferState, MessageContent, TransferStatus};
-use p2pem_classic::app::ChatManager;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 

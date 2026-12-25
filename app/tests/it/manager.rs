@@ -4,9 +4,9 @@
 //! `file_transfer` / `reconnect`; anything that needs crate internals is in the
 //! `chat_manager` unit tests.
 
+use messenger_app::chat_manager::{ChatManager, SessionHandle};
 use messenger_core::core::ProtocolMessage;
 use messenger_core::types::{Config, Contact, ToastLevel, TransferStatus};
-use p2pem_classic::app::chat_manager::{ChatManager, SessionHandle};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -170,7 +170,7 @@ fn incoming_transfers_track_progress_and_refuse_oversized_offers() {
     mgr.create_local_chat_for_test(chat, "Files".into());
 
     assert!(mgr
-        .start_receiving_file(chat, "huge.bin", p2pem_classic::MAX_FILE_SIZE + 1)
+        .start_receiving_file(chat, "huge.bin", messenger_core::MAX_FILE_SIZE + 1)
         .is_err());
     assert!(mgr.active_transfers_snapshot().is_empty());
 

@@ -520,9 +520,9 @@ mod input_layout_tests {
 #[cfg(test)]
 mod tests {
     use super::{render_text, ui, wrapped_rows, MAX_RENDER_TEXT_BYTES};
-    use crate::logbuf::LogBuffer;
     use crate::tui::app::{TuiApp, TuiFocus};
     use crate::tui::overlays::{PasswordMode, TuiOverlay};
+    use messenger_app::logbuf::LogBuffer;
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
     use uuid::Uuid;
@@ -610,7 +610,7 @@ mod tests {
                 peer_name: "Peer".into(),
                 sas: "12-34-56 🐶 🐱 🦊".into(),
                 chat_id: Uuid::new_v4(),
-                warning: Some(crate::app::FingerprintWarning::InviteMismatch {
+                warning: Some(messenger_app::FingerprintWarning::InviteMismatch {
                     contact_id: Uuid::new_v4(),
                     contact_name: "Alice".into(),
                     expected: "cd".repeat(32),
@@ -718,8 +718,8 @@ mod tests {
     /// renders nothing at all.
     #[test]
     fn overlays_say_what_the_state_they_show_is() {
-        use crate::app::party_manager::PartyStatus;
-        use crate::app::FingerprintWarning;
+        use messenger_app::party_manager::PartyStatus;
+        use messenger_app::FingerprintWarning;
         let make = app;
         let joined = |rows: &[String]| rows.join("\n");
         let prompt = |sas: &str, warning| TuiOverlay::FingerprintVerify {

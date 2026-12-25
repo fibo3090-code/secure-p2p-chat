@@ -2872,6 +2872,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "messenger-app"
+version = "1.18.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "chacha20poly1305",
+ "chrono",
+ "directories",
+ "hex",
+ "hkdf",
+ "messenger-app",
+ "messenger-core",
+ "messenger-server",
+ "notify-rust",
+ "proptest",
+ "rand 0.8.7",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "messenger-core"
 version = "1.18.0"
 dependencies = [
@@ -3470,25 +3499,19 @@ version = "1.18.0"
 dependencies = [
  "anyhow",
  "arboard",
- "base64 0.23.1",
- "chacha20poly1305",
  "chrono",
  "clap",
  "directories",
  "hex",
- "hkdf",
+ "messenger-app",
  "messenger-core",
  "messenger-server",
- "notify-rust",
- "p2pem-classic",
  "proptest",
  "rand 0.8.7",
  "ratatui",
  "ratatui-crossterm",
  "rsa",
- "serde",
  "serde_json",
- "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tracing",
@@ -3506,9 +3529,9 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "directories",
+ "messenger-app",
  "messenger-core",
  "messenger-server",
- "p2pem-classic",
  "rfd",
  "serde",
  "serde_json",

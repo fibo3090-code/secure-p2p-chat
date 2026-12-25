@@ -252,7 +252,7 @@ pub struct ChatManager {
     /// flush cannot recreate the history.
     pub(crate) data_wiped: bool,
     /// Shared with every snapshot so a background write cannot outlive a wipe.
-    pub(crate) persist_gate: crate::app::persistence::PersistGate,
+    pub(crate) persist_gate: crate::persistence::PersistGate,
     /// The app intends to be hosting (drives auto-rehost).
     pub is_hosting: bool,
     /// Consecutive failed binds (see [`MAX_CONSECUTIVE_REHOST_FAILURES`]).
@@ -1130,7 +1130,7 @@ impl ChatManager {
             // A legacy plaintext history that was never migrated.
             files.push(dir.join("history.json"));
             dirs.push(dir.join("diagnostics"));
-            dirs.push(crate::app::history_blocks::blocks_dir(history_path));
+            dirs.push(crate::history_blocks::blocks_dir(history_path));
             // Unreadable histories set aside by `set_aside_unreadable_history`.
             if let Ok(entries) = std::fs::read_dir(dir) {
                 for entry in entries.flatten() {

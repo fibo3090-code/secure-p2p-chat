@@ -20,8 +20,8 @@
 //! got round to the request yet.
 
 use crate::common::*;
+use messenger_app::party_manager::{PartyJoinOutcome, PartyManager, PartyStatus};
 use messenger_core::party::{blob_hash, ChannelKind, MessagePayload, Role, UploadTarget};
-use p2pem_classic::app::party_manager::{PartyJoinOutcome, PartyManager, PartyStatus};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -606,7 +606,7 @@ async fn the_owner_is_whoever_presents_the_claim_token_not_whoever_is_first() {
 /// password again.
 #[tokio::test]
 async fn a_dropped_community_rejoins_on_its_own_with_the_same_password() {
-    use p2pem_classic::app::party_manager::PartyDial;
+    use messenger_app::party_manager::PartyDial;
 
     let password = "club-password-long".to_string();
     let server = start_server(Some(password.clone())).await;
@@ -692,7 +692,7 @@ async fn a_dropped_community_rejoins_on_its_own_with_the_same_password() {
 /// on this machine, since the test needs 12345 to answer and 12346 to refuse.
 #[tokio::test]
 async fn a_bare_host_saved_before_1_18_still_reaches_a_server_on_12345() {
-    use p2pem_classic::app::party_manager::PartyDial;
+    use messenger_app::party_manager::PartyDial;
     use std::sync::Arc;
 
     let Ok(listener) =

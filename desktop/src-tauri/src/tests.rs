@@ -12,8 +12,8 @@
 
 use std::sync::{Arc, Mutex as StdMutex};
 
+use messenger_app::ChatManager;
 use messenger_core::identity::Identity;
-use p2pem_classic::app::ChatManager;
 use serde_json::{json, Value};
 use tauri::ipc::{CallbackFn, InvokeBody, InvokeResponseBody};
 use tauri::test::{mock_builder, mock_context, noop_assets, INVOKE_KEY};
@@ -1202,7 +1202,7 @@ fn no_pending_fingerprint_on_fresh_session() {
 /// one in the dialled contact's invite, or `Verify` renders a first contact.
 #[test]
 fn pending_fingerprint_carries_the_invite_mismatch_warning() {
-    use p2pem_classic::app::{FingerprintWarning, PendingFingerprint};
+    use messenger_app::{FingerprintWarning, PendingFingerprint};
     use tauri::Manager;
 
     let h = ready_harness();
@@ -1912,7 +1912,7 @@ fn party_join_is_two_steps_and_pins_only_after_a_real_join() {
 /// forgotten.
 #[test]
 fn a_saved_community_is_rejoined_after_a_restart_without_its_password() {
-    use p2pem_classic::app::saved_parties::{seal_party_password, upsert_saved_party, SavedParty};
+    use messenger_app::saved_parties::{seal_party_password, upsert_saved_party, SavedParty};
     let data = tempfile::tempdir().unwrap();
     let srv = start_party_server(Some("community-pass"));
     let fingerprint = {
@@ -2313,7 +2313,7 @@ fn the_poll_loop_publishes_each_fingerprint_prompt_once() {
     let h = ready_harness();
     let ctx = crate::PollContext::from_bridge(&h.bridge());
     let handle = h._app.handle().clone();
-    let prompt = p2pem_classic::app::PendingFingerprint {
+    let prompt = messenger_app::PendingFingerprint {
         fingerprint: "cd".repeat(32),
         peer_name: "Peer".into(),
         warning: None,
@@ -2678,11 +2678,9 @@ fn an_identity_backup_is_the_encrypted_file_and_is_recorded() {
     let key = crate::lock_identity(&h.bridge().identity)
         .history_key()
         .unwrap();
-    let saved = p2pem_classic::app::persistence::HistoryFile::load_encrypted(
-        &h.bridge_history_path(),
-        &key,
-    )
-    .expect("the record was persisted");
+    let saved =
+        messenger_app::persistence::HistoryFile::load_encrypted(&h.bridge_history_path(), &key)
+            .expect("the record was persisted");
     assert!(saved.config.identity_backed_up_at.is_some());
 }
 
@@ -3838,7 +3836,7 @@ fn a_mistyped_manual_join_keeps_the_saved_community_password() {
 /// it can be left.
 #[test]
 fn a_changed_server_key_at_launch_is_shown_not_swallowed() {
-    use p2pem_classic::app::saved_parties::{upsert_saved_party, SavedParty};
+    use messenger_app::saved_parties::{upsert_saved_party, SavedParty};
     let h = ready_harness();
     let srv = start_party_server(Some("community-pass"));
     upsert_saved_party(

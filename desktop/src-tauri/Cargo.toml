@@ -24,12 +24,10 @@ tauri = { version = "2.11.3", features = [] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
-# App orchestration lives in the client lib (ChatManager, persistence); the
-# bridge reuses it directly. ChatManager itself has no UI dependency, but the
-# crate also holds the terminal UI, so this pulls in ratatui and its crossterm
-# backend transitively (egui is gone; `cargo tree` must show none). Extracting
-# the app core into its own crate would drop them from the desktop build.
-p2pem-classic = { path = "../../client" }
+# The application itself (ChatManager, communities, persistence), shared with
+# the terminal client but free of any terminal code: `cargo tree` must show no
+# ratatui here.
+messenger-app = { workspace = true }
 messenger-core = { workspace = true }
 
 tokio = { workspace = true }
@@ -54,7 +52,7 @@ base64 = { workspace = true }
 [target.'cfg(not(windows))'.dev-dependencies]
 tauri = { version = "2.11.3", features = ["test"] }
 # The ChatManager test hooks, for the bridge tests only; never in the app.
-p2pem-classic = { path = "../../client", features = ["test-support"] }
+messenger-app = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }
 # A real Community server in process, so the `party_*` commands are driven
 # end to end — the two-step join, the pin written only after a real join, and

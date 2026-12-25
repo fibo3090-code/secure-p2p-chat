@@ -429,7 +429,7 @@ mod tests {
         // Not addresses: times, Rust paths, file names, versions.
         for kept in [
             "at 2026-11-24T19:56:54.568Z",
-            "p2pem_classic::app::chat_manager::events",
+            "messenger_app::chat_manager::events",
             "saved report.pdf",
             "v1.2.3 and 12:34:56",
         ] {

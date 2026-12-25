@@ -2,7 +2,7 @@ use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-use crate::app::history_blocks::{self, ChatBlocks, WrittenBlocks};
+use crate::history_blocks::{self, ChatBlocks, WrittenBlocks};
 use crate::types::{Chat, Config, ToastLevel};
 use uuid::Uuid;
 
@@ -213,7 +213,7 @@ impl HistoryFile {
     }
 }
 
-use crate::app::ChatManager;
+use crate::ChatManager;
 
 impl ChatManager {
     /// Load chat history from file

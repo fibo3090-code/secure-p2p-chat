@@ -400,8 +400,8 @@ jobs:
 
       # No dependency cache: see the desktop job.
 
-      # No GUI toolkit is needed any more: the client crate is the app core plus
-      # a terminal UI, and the server is headless.
+      # No GUI toolkit is needed any more: the client crate is a terminal UI
+      # over the app core, and the server is headless.
       - name: Build
         run: cargo build --release --locked -p p2pem-classic -p messenger-server
 
