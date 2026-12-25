@@ -583,10 +583,12 @@ predate tagged releases.
 - Native file dialogs: `rfd` 0.17 → 0.18 (GTK3 memory-leak fixes among
   others). It needs Rust 1.92, so the minimum supported Rust version for
   building from source rises from 1.90 to 1.92.
-- Desktop front-end: lucide-react 1.70, and the Tauri CLI moves to 2.12 to
+- `rusqlite` 0.43 → 0.44 (community server database) and `mdns-sd` 0.22 → 0.23
+  (nearby devices).
+- Desktop front-end: lucide-react 1.96, and the Tauri CLI moves to 2.12 to
   match the Tauri crate and `@tauri-apps/api`.
-- Development tooling only, nothing that ships: jsdom 30, Playwright 1.64,
-  `@vitejs/plugin-react` 6.1.2, Vitest 5.1. The Vitest, `undici`,
+- Development tooling only, nothing that ships: jsdom 30, Playwright 1.66,
+  `@vitejs/plugin-react` 6.4, Vitest 5.1. The Vitest, `undici`,
   `brace-expansion` and `zod` updates clear five advisories in the test and
   build tooling; `npm audit` now reports none, with or without dev
   dependencies.
