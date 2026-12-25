@@ -804,6 +804,7 @@ export default {
   "Not everything could be deleted: {reason}": "Tout n'a pas pu être supprimé : {reason}",
   "The app's data folder cannot be used: {reason}": "Le dossier des données de l'application est inutilisable : {reason}",
   "P2PEM is already open. Close the other window first: two copies would overwrite each other's messages.": "P2PEM est déjà ouvert. Fermez d'abord l'autre fenêtre : deux copies écraseraient mutuellement leurs messages.",
+  "An older version of the app started a new history. Your previous messages were kept at {path}": "Une version plus ancienne de l'application a commencé un nouvel historique. Vos messages précédents ont été conservés ici : {path}",
   "Your message history could not be read. It has not been changed, and nothing will be saved over it until you choose what to do.": "Votre historique de messages n'a pas pu être lu. Il n'a pas été modifié, et rien ne sera enregistré par-dessus tant que vous n'aurez pas choisi quoi faire.",
   "Your old unencrypted history could not be removed. Your messages are still readable in this file, so delete it yourself: {path}": "Votre ancien historique non chiffré n'a pas pu être supprimé. Vos messages restent lisibles dans ce fichier, supprimez-le vous-même : {path}",
   "The history was written by another version of the app.": "L'historique a été écrit par une autre version de l'application.",

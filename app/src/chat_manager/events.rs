@@ -410,6 +410,12 @@ impl ChatManager {
                     incoming_chat_id,
                     chat_id,
                 );
+                if self.is_uninvited(chat_id, &fingerprint) {
+                    tracing::warn!("Refused a stranger at a rendezvous kept for a lost peer");
+                    self.quiet_sessions.insert(chat_id);
+                    self.answer_fingerprint_check(chat_id, false);
+                    return;
+                }
                 if !self.accept_incoming_connection(
                     chat_id,
                     incoming_chat_id,

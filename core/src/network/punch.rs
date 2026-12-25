@@ -448,6 +448,9 @@ async fn connect_once(local_port: u16, dest: SocketAddr) -> Result<TcpStream> {
     Ok(stream)
 }
 
+/// How long one address of a relay may take to accept a connection.
+const RELAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Connect to `host:port` from a reuse-enabled socket. The relay control connection
 /// must be dialed this way: on Linux, re-binding its port later only works if the
 /// first socket on it had the reuse flags set.
@@ -461,7 +464,12 @@ pub(crate) async fn connect_reusable(host: &str, port: u16) -> Result<TcpStream>
                 continue;
             }
         };
-        match socket.connect(addr).await {
+        // The system's own limit is over two minutes on an address that drops
+        // packets, with the user told nothing.
+        let connected = timeout(RELAY_CONNECT_TIMEOUT, socket.connect(addr))
+            .await
+            .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()));
+        match connected {
             Ok(stream) => {
                 stream.set_nodelay(true).ok(); // Every frame is small and latency-bound; see NET-04 in `framing.rs`.
                 return Ok(stream);

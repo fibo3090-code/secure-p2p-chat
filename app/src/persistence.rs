@@ -95,6 +95,11 @@ pub struct HistoryFile {
     /// Where the rest of the messages are; only ever filled in on disk.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     blocks: Vec<ChatBlocks>,
+    /// Written by an app that manages the block folder. One that does not
+    /// (1.18 and older) leaves this out, and says nothing about blocks lying
+    /// beside its file: they belong to a history it set aside.
+    #[serde(default)]
+    manages_blocks: bool,
     /// What a load found on disk, handed to the manager's gate.
     #[serde(skip)]
     written: WrittenBlocks,
@@ -105,6 +110,10 @@ pub struct HistoryFile {
     /// the peers are told "delivered" only then.
     #[serde(skip)]
     pub(crate) receipts: Option<(u64, std::sync::Arc<std::sync::atomic::AtomicU64>)>,
+    /// Where this snapshot stands among those of its manager (see
+    /// [`PersistState::newest`]).
+    #[serde(skip)]
+    order: u64,
 }
 
 /// Serialises history writes against `ChatManager::delete_all_data`. Shells
@@ -119,6 +128,12 @@ pub(crate) struct PersistState {
     pub(crate) wiped: bool,
     /// The message blocks already on disk, which a save does not write again.
     written: WrittenBlocks,
+    /// The last snapshot taken.
+    taken: u64,
+    /// The newest snapshot on disk. Snapshots are taken under the manager's
+    /// lock but written after it is released, in any order: an older one
+    /// written last would take back messages already acknowledged to the peer.
+    newest: u64,
 }
 
 impl HistoryFile {
@@ -130,9 +145,11 @@ impl HistoryFile {
             config: Config::default(),
             contact_chat_map: Vec::new(),
             blocks: Vec::new(),
+            manages_blocks: true,
             written: WrittenBlocks::default(),
             gate: None,
             receipts: None,
+            order: 0,
         }
     }
 
@@ -155,6 +172,7 @@ impl HistoryFile {
         let plaintext = history_blocks::open(key, b"", std::fs::read(path)?)?;
         let mut history = Self::checked(serde_json::from_slice(&plaintext)?)?;
         let blocks = std::mem::take(&mut history.blocks);
+        history.manages_blocks |= !blocks.is_empty();
         history.written = history_blocks::read_blocks(path, key, &mut history.chats, &blocks)?;
         tracing::info!(
             "Loaded {} chats from encrypted history",
@@ -173,6 +191,10 @@ impl HistoryFile {
                 let held = gate.lock().unwrap_or_else(|e| e.into_inner());
                 if held.wiped {
                     anyhow::bail!("refusing to save: all data was deleted");
+                }
+                if self.order < held.newest {
+                    tracing::debug!("a newer history is already on disk; not saving over it");
+                    return Ok(());
                 }
                 Some(held)
             }
@@ -206,6 +228,7 @@ impl HistoryFile {
         history_blocks::sweep(&split.written);
         if let Some(gate) = &mut gate {
             gate.written = split.written;
+            gate.newest = self.order;
         }
 
         tracing::info!("Saved {} chats to encrypted history", self.chats.len());
@@ -214,6 +237,38 @@ impl HistoryFile {
 }
 
 use crate::ChatManager;
+
+fn aside_name(path: &Path, stamp: &impl std::fmt::Display) -> std::path::PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!("{name}.unreadable-{stamp}"))
+}
+
+/// Move the blocks beside `path`, which its index knows nothing of, next to the
+/// set-aside index that names them, so that the pair loads again. 1.18 sets
+/// aside only the index. Returns what they now belong to.
+fn keep_foreign_blocks(path: &Path, key: &[u8; 32]) -> Result<std::path::PathBuf> {
+    let blocks = history_blocks::blocks_dir(path);
+    let prefix = aside_name(path, &"");
+    let prefix = prefix.file_name().unwrap_or_default().to_string_lossy();
+    let names_them = |index: &Path| {
+        let read = || -> Result<HistoryFile> {
+            let plaintext = history_blocks::open(key, b"", std::fs::read(index)?)?;
+            Ok(serde_json::from_slice(&plaintext)?)
+        };
+        read().is_ok_and(|h| history_blocks::all_in(&blocks, &h.blocks))
+    };
+    let owner = std::fs::read_dir(path.parent().unwrap_or(Path::new("")))?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&*prefix))
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && !history_blocks::blocks_dir(p).exists() && names_them(p))
+        .max()
+        .unwrap_or_else(|| aside_name(path, &chrono::Utc::now().format("%Y%m%dT%H%M%SZ")));
+    let aside = history_blocks::blocks_dir(&owner);
+    std::fs::rename(&blocks, &aside)?;
+    tracing::warn!(to = %aside.display(), "kept the message blocks of an earlier history");
+    Ok(if owner.exists() { owner } else { aside })
+}
 
 impl ChatManager {
     /// Load chat history from file
@@ -350,10 +405,7 @@ impl ChatManager {
         path: &Path,
     ) -> Result<Option<std::path::PathBuf>> {
         let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
-        let aside_of = |path: &Path| {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            path.with_file_name(format!("{name}.unreadable-{stamp}"))
-        };
+        let aside_of = |path: &Path| aside_name(path, &stamp);
         // With no encrypted file, the legacy `history.json` is what failed to
         // load, so that is the one to set aside (Codex review on PR #191).
         let legacy = path.with_file_name("history.json");
@@ -362,17 +414,24 @@ impl ChatManager {
             .into_iter()
             .find(|p| p.exists())
             .map(|from| (from, aside_of(from)));
+        // Its messages go with it, named so that the pair still loads: both
+        // move or neither does.
+        let blocks_aside = blocks
+            .is_dir()
+            .then(|| history_blocks::blocks_dir(&aside_of(path)));
+        if let Some(aside) = &blocks_aside {
+            std::fs::rename(&blocks, aside)?;
+        }
         if let Some((from, aside)) = &moved {
-            std::fs::rename(from, aside)?;
+            if let Err(e) = std::fs::rename(from, aside) {
+                if let Some(aside) = &blocks_aside {
+                    std::fs::rename(aside, &blocks)?;
+                }
+                return Err(e.into());
+            }
             tracing::warn!(from = %from.display(), to = %aside.display(), "unreadable history set aside");
         }
-        let mut moved = moved.map(|(_, aside)| aside);
-        // Its messages go with it, named so that the pair still loads.
-        if blocks.is_dir() {
-            let aside = history_blocks::blocks_dir(&aside_of(path));
-            std::fs::rename(&blocks, &aside)?;
-            moved.get_or_insert(aside);
-        }
+        let moved = moved.map(|(_, aside)| aside).or(blocks_aside);
         self.history_load_error = None;
         Ok(moved)
     }
@@ -380,11 +439,30 @@ impl ChatManager {
     /// Load encrypted chat history from file
     pub fn load_history_encrypted(&mut self, path: &Path, key: &[u8; 32]) -> Result<()> {
         let mut history = HistoryFile::load_encrypted(path, key)?;
-        self.persist_gate
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .written = std::mem::take(&mut history.written);
+        // An app without blocks started this history over one that had some.
+        // The next save would delete them as leftovers of ours.
+        let kept = if !history.manages_blocks && history_blocks::has_blocks(path) {
+            Some(keep_foreign_blocks(path, key)?)
+        } else {
+            None
+        };
+        {
+            let mut gate = self.persist_gate.lock().unwrap_or_else(|e| e.into_inner());
+            gate.written = std::mem::take(&mut history.written);
+            // A snapshot of what this load replaces must not be written after it.
+            gate.taken += 1;
+            gate.newest = gate.taken;
+        }
         self.apply_history(history);
+        if let Some(kept) = kept {
+            self.add_toast(
+                ToastLevel::Warning,
+                format!(
+                    "An older version of the app started a new history. Your previous messages were kept at {}",
+                    kept.display()
+                ),
+            );
+        }
         Ok(())
     }
 
@@ -486,6 +564,11 @@ impl ChatManager {
             .collect();
         let mut history = HistoryFile::new(chats);
         history.receipts = Some(self.receipt_mark());
+        history.order = {
+            let mut gate = self.persist_gate.lock().unwrap_or_else(|e| e.into_inner());
+            gate.taken += 1;
+            gate.taken
+        };
         history.gate = Some(self.persist_gate.clone());
         history.contacts = self.contacts.values().cloned().collect();
         history.config = self.config.clone();

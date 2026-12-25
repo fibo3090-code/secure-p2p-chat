@@ -16,6 +16,10 @@ const RECONNECT_STEPS: [u64; 6] = [2, 5, 10, 20, 40, 60];
 /// conversation keeps its Reconnect button.
 const MAX_RECONNECT_ATTEMPTS: u32 = 65;
 
+/// The same limit in time, for the one attempt that does not end by itself:
+/// waiting at a relay for the peer to come back.
+const RECONNECT_WINDOW: Duration = Duration::from_secs(3600);
+
 /// What is known about a session besides its channels.
 #[derive(Default)]
 pub(super) struct SessionMeta {
@@ -52,6 +56,8 @@ pub(super) struct LostLink {
     route: Route,
     attempts: u32,
     due: Instant,
+    /// When the app gives up, whatever is running.
+    until: Instant,
     /// The session of the attempt that is running.
     trying: Option<Uuid>,
 }
@@ -259,6 +265,7 @@ impl ChatManager {
                 route,
                 attempts: 0,
                 due: Instant::now() + Duration::from_secs(RECONNECT_STEPS[0]),
+                until: Instant::now() + RECONNECT_WINDOW,
                 trying: None,
             },
         );
@@ -299,13 +306,33 @@ impl ChatManager {
         }
     }
 
+    /// Whether `session_id` waits, on the app's own initiative, for one lost
+    /// peer and someone holding another key came instead. Whoever has the relay
+    /// code can do that, and nobody asked for a first contact.
+    pub(super) fn is_uninvited(&self, session_id: Uuid, fingerprint: &str) -> bool {
+        self.is_automatic(session_id)
+            && self
+                .lost_links
+                .iter()
+                .find(|(_, l)| l.trying == Some(session_id))
+                .and_then(|(chat, _)| self.chats.get(chat)?.peer_fingerprint.as_deref())
+                .is_some_and(|key| !key.eq_ignore_ascii_case(fingerprint))
+    }
+
+    #[cfg(test)]
+    pub(super) fn end_reconnect_window_for_test(&mut self) {
+        for link in self.lost_links.values_mut() {
+            link.until = Instant::now();
+        }
+    }
+
     /// Whether [`Self::reconnect_lost`] has anything to do now. Cheap, so a
     /// shell can ask on every turn before fetching the private key.
     pub fn reconnect_due(&self) -> bool {
         let now = Instant::now();
         self.lost_links
             .values()
-            .any(|l| l.trying.is_none() && l.due <= now)
+            .any(|l| l.until <= now || (l.trying.is_none() && l.due <= now))
     }
 
     /// Whether the app is trying to get this conversation's connection back.
@@ -318,6 +345,16 @@ impl ChatManager {
     /// verified session, and the handshake checks the key again.
     pub async fn reconnect_lost(&mut self, privkey: &RsaPrivateKey) {
         let now = Instant::now();
+        let over: Vec<Uuid> = self
+            .lost_links
+            .iter()
+            .filter(|(_, l)| l.until <= now)
+            .map(|(id, _)| *id)
+            .collect();
+        for chat_id in over {
+            tracing::info!(chat = %chat_id, "stopped trying to reconnect");
+            self.forget_lost_link(chat_id);
+        }
         let due: Vec<(Uuid, Route)> = self
             .lost_links
             .iter()

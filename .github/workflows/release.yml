@@ -59,8 +59,45 @@ permissions:
 # by this repository's identity, over an attacker's bytes. The comment beside
 # each pin records which version it is, so a bump is still a readable diff.
 jobs:
+  # CI reports a published advisory without blocking when the change under test
+  # does not touch dependencies, so a green commit can still ship one. A release
+  # is where that has to stop: update the crate, or accept the advisory in
+  # deny.toml, then tag again.
+  advisories:
+    name: No known vulnerability
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        # actions/checkout v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        # dtolnay/rust-toolchain, stable branch
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: stable
+
+      - name: Install cargo-deny
+        # taiki-e/install-action v2
+        uses: taiki-e/install-action@9534c84618278caac52cb373bb164ed464dbd8af
+        with:
+          tool: cargo-deny
+
+      - name: Rust advisories
+        run: cargo deny --all-features check advisories
+
+      - name: npm advisories
+        run: npm audit --package-lock-only --omit=dev --audit-level=high
+        working-directory: desktop
+
   create-release:
     name: Draft the release
+    needs: advisories
     runs-on: ubuntu-latest
     # Mostly the wait for CI below.
     timeout-minutes: 100

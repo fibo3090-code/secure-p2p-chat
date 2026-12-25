@@ -435,7 +435,7 @@ impl EstablishedTunnel {
     /// commitment. Any path attacker can force that by announcing v3 to both
     /// ends, and can then search for a key that makes both codes match — so the
     /// code is withheld and the UIs ask for the full fingerprint instead.
-    fn safety_code(&self) -> String {
+    pub(crate) fn safety_code(&self) -> String {
         if self.sas_committed {
             crate::core::derive_sas(&self.transport_aad)
         } else {
@@ -1078,7 +1078,10 @@ where
         .ok_or_else(|| anyhow!("Failed to decrypt password response"))?;
     if let Some(pw) = expected {
         let admitted = if peer_version >= SLOW_PASSWORD_PROOF_VERSION {
-            constant_time_eq(&resp, &slow_password_proof_off_runtime(pw, aad).await?)
+            // The length first: a reply that cannot be a proof is not worth an
+            // Argon2 run.
+            resp.len() == 32
+                && constant_time_eq(&resp, &slow_password_proof_off_runtime(pw, aad).await?)
         } else if peer_version >= PASSWORD_PROOF_VERSION {
             constant_time_eq(&resp, &password_proof(pw, aad))
         } else {

@@ -615,6 +615,44 @@ fn a_change_the_database_refuses_is_undone_and_not_confirmed() {
     }
 }
 
+/// A full disk again, for what [`a_change_the_database_refuses_is_undone_and_not_confirmed`]
+/// does not reach: a member whose own row was never written, and an ownership
+/// claim, whose token works only once.
+#[test]
+fn a_refused_change_leaves_nothing_to_an_unsaved_member_or_claimant() {
+    let (_dir, mut s) = disk_state();
+    let sql = |s: &PartyState, sql: &str| s.db.as_ref().unwrap().execute_batch(sql).unwrap();
+    let full = "CREATE TRIGGER refuse BEFORE INSERT ON members
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+
+    let token = s.owner_claim_token().unwrap().to_string();
+    sql(&s, full);
+    let claim = s.join("owner", Some(&token), Some("FP-O".into()));
+    assert_eq!(claim, Err(JoinError::NotSaved));
+    assert!(!s.has_owner());
+    assert_eq!(s.owner_claim_token(), Some(token.as_str()), "token spent");
+    sql(&s, "DROP TRIGGER refuse;");
+    let owner = s.join("owner", Some(&token), Some("FP-O".into())).unwrap();
+    assert_eq!(s.role_of(owner), Role::Owner);
+
+    sql(&s, full);
+    let bob = s.join("bob", None, Some("FP-B".into())).unwrap();
+    s.set_role(owner, bob, Role::Admin).unwrap_err();
+    assert_eq!(s.role_of(bob), Role::Member, "refused, yet in force");
+
+    // The database cannot even be read back: nobody is served from memory
+    // until it can.
+    let general = s.default_channel();
+    sql(&s, "ALTER TABLE channels RENAME TO gone;");
+    s.set_role(owner, bob, Role::Admin).unwrap_err();
+    assert_eq!(s.role_of(bob), Role::Member);
+    assert!(!s.back_in_step());
+    sql(&s, "ALTER TABLE gone RENAME TO channels;");
+    assert!(s.back_in_step());
+    assert_eq!(s.default_channel(), general);
+    assert!(s.is_member(bob));
+}
+
 /// A blob whose bytes cannot be written must fail the upload outright, not be
 /// recorded and broadcast as a file every download then calls "unknown".
 #[test]

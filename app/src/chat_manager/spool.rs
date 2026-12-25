@@ -135,8 +135,19 @@ pub(super) async fn forward_session_events(
                 event,
                 SessionEvent::MessageReceived(ProtocolMessage::FileMeta { .. })
             );
+            let over = matches!(
+                event,
+                SessionEvent::MessageReceived(
+                    ProtocolMessage::FileEnd { .. } | ProtocolMessage::FileCancel { .. }
+                )
+            );
             if to_manager.send(event).is_err() {
                 return;
+            }
+            if over {
+                // Chunks after the end belong to no file. Written, they made a
+                // complete offer overflow, which deleted it.
+                spool = None;
             }
             if offer {
                 spool = answers.recv().await.flatten();
@@ -163,5 +174,47 @@ async fn write_chunks(spool: &SpoolAnswer, chunks: &mut Vec<SessionEvent>) {
     });
     if let Err(e) = written.await {
         tracing::error!("Writing a received file stopped: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A peer that went on sending after `FileEnd` overflowed the declared
+    /// size, and the write error deleted an offer that was complete.
+    #[tokio::test]
+    async fn chunks_after_the_end_of_a_file_do_not_touch_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = IncomingFileSync::new(dir.path(), "a.bin", 4).unwrap();
+        let spool = Arc::new(Spool::new(file, u64::MAX));
+        let (events, from_session) = mpsc::unbounded_channel();
+        let (to_manager, mut manager) = mpsc::unbounded_channel();
+        let (answers, answered) = mpsc::unbounded_channel();
+        answers.send(Some(spool.clone())).unwrap();
+        let chunk = |seq| SessionEvent::FileChunk {
+            chunk: b"data".to_vec(),
+            seq,
+            slot: Default::default(),
+        };
+        let message = SessionEvent::MessageReceived;
+        for event in [
+            message(ProtocolMessage::FileMeta {
+                filename: "a.bin".into(),
+                size: 4,
+                seq: 1,
+            }),
+            chunk(2),
+            message(ProtocolMessage::FileEnd { seq: 3 }),
+            chunk(4),
+            message(ProtocolMessage::Ping { seq: 5 }),
+        ] {
+            events.send(event).unwrap();
+        }
+        drop(events);
+        forward_session_events(from_session, to_manager, answered).await;
+        while manager.recv().await.is_some() {}
+        assert_eq!(spool.problem(), None);
+        assert_eq!(spool.received(), 4);
     }
 }

@@ -271,12 +271,12 @@ async fn host_on_relay(route: &RelayRoute) -> Result<RelayStream> {
     let mut registered = false;
     let mut failures = 0u32;
     loop {
-        let started = std::time::Instant::now();
         // Bounded from this side too: a relay that vanished without closing the socket
         // would never report the end of the wait.
+        let mut accepted = false;
         let attempt = tokio::time::timeout(
             RELAY_WAIT_TIMEOUT + RELAY_HELLO_TIMEOUT,
-            connect_to_relay(route, true),
+            connect_to_relay(route, true, &mut accepted),
         )
         .await;
         let error = match attempt {
@@ -284,12 +284,10 @@ async fn host_on_relay(route: &RelayRoute) -> Result<RelayStream> {
             Ok(Err(e)) => e,
             Err(_) => anyhow!("the relay went silent"),
         };
-        // Held for a while, or told so by the relay: the code was accepted.
-        let message = error.to_string();
-        if message.contains("wait timed out")
-            || message.contains("joiner dropped")
-            || started.elapsed() >= RELAY_HELLO_TIMEOUT
-        {
+        // Only the relay's own answer says so. How long the attempt lasted does
+        // not: one that is unreachable takes minutes to fail, and counted as
+        // accepted it was retried for ever with nobody told.
+        if accepted {
             registered = true;
             failures = 0;
         } else {
@@ -298,7 +296,7 @@ async fn host_on_relay(route: &RelayRoute) -> Result<RelayStream> {
         if !registered {
             return Err(error);
         }
-        tracing::info!(error = %message, "registering the relay code again");
+        tracing::info!(%error, "registering the relay code again");
         tokio::time::sleep(Duration::from_secs(u64::from(failures.min(6)) * 5)).await;
     }
 }
@@ -314,8 +312,10 @@ pub async fn run_client_session_via_relay(
     chat_id: uuid::Uuid,
     connection_password: Option<String>,
 ) -> Result<()> {
-    let (mut stream, peer_label) =
-        label_stream(connect_to_relay(route, false).await?, &route.server);
+    let (mut stream, peer_label) = label_stream(
+        connect_to_relay(route, false, &mut false).await?,
+        &route.server,
+    );
     crate::network::session::run_client_session_over_stream(
         &mut stream,
         peer_label,
@@ -345,9 +345,14 @@ fn label_stream(stream: RelayStream, relay_server: &str) -> (TcpStream, String) 
     }
 }
 
-async fn connect_to_relay(route: &RelayRoute, as_host: bool) -> Result<RelayStream> {
+/// `accepted` is set once the relay has taken the code, whatever happens next.
+async fn connect_to_relay(
+    route: &RelayRoute,
+    as_host: bool,
+    accepted: &mut bool,
+) -> Result<RelayStream> {
     let try_punch = !route.hide_address && !punching_disabled_by_env();
-    connect_to_relay_with(&route.server, &route.token, as_host, try_punch).await
+    connect_to_relay_with(&route.server, &route.token, as_host, try_punch, accepted).await
 }
 
 /// Errors from one registration attempt, split by whether legacy mode could help.
@@ -370,18 +375,19 @@ async fn connect_to_relay_with(
     token: &str,
     as_host: bool,
     try_punch: bool,
+    accepted: &mut bool,
 ) -> Result<RelayStream> {
     validate_token(token)?;
     let (host, port) = crate::util::parse_host_port(relay_server, Some(crate::PORT_DEFAULT))?;
 
-    match relay_attempt(&host, port, token, as_host, try_punch).await {
+    match relay_attempt(&host, port, token, as_host, try_punch, accepted).await {
         Ok(stream) => Ok(stream),
         Err(AttemptError::LegacyServer(e)) if try_punch => {
             tracing::info!(
                 error = %e,
                 "relay dropped the punch-capable registration; retrying in legacy mode"
             );
-            relay_attempt(&host, port, token, as_host, false)
+            relay_attempt(&host, port, token, as_host, false, accepted)
                 .await
                 .map_err(AttemptError::into_inner)
         }
@@ -395,6 +401,7 @@ async fn relay_attempt(
     token: &str,
     as_host: bool,
     try_punch: bool,
+    accepted: &mut bool,
 ) -> Result<RelayStream, AttemptError> {
     // Reuse-enabled dial: the punch phase re-binds this connection's local port.
     let mut stream = crate::network::punch::connect_reusable(host, port)
@@ -412,7 +419,16 @@ async fn relay_attempt(
 
     let mut got_response = false;
     loop {
-        let response = match recv_relay_message::<RelayResponse>(&mut stream).await {
+        let received = recv_relay_message::<RelayResponse>(&mut stream);
+        let received = if got_response {
+            received.await
+        } else {
+            // A relay answers at once; what is silent is not one.
+            tokio::time::timeout(RELAY_HELLO_TIMEOUT, received)
+                .await
+                .map_err(|_| AttemptError::Fatal(anyhow!("The relay did not answer")))?
+        };
+        let response = match received {
             Ok(response) => {
                 got_response = true;
                 response
@@ -423,7 +439,7 @@ async fn relay_attempt(
             Err(e) => return Err(AttemptError::Fatal(e)),
         };
         match response {
-            RelayResponse::Waiting => continue,
+            RelayResponse::Waiting => *accepted = true,
             // Only ever an answer to our own punch report, read above.
             RelayResponse::PunchConfirmed => {
                 return Err(AttemptError::Fatal(anyhow!(
@@ -854,7 +870,9 @@ mod tests {
         punch: bool,
     ) -> JoinHandle<Result<RelayStream>> {
         let (relay, token) = (relay.to_string(), token.to_string());
-        tokio::spawn(async move { connect_to_relay_with(&relay, &token, as_host, punch).await })
+        tokio::spawn(async move {
+            connect_to_relay_with(&relay, &token, as_host, punch, &mut false).await
+        })
     }
 
     /// Register a host, give it `delay`, then a joiner; returns both outcomes.
@@ -929,13 +947,13 @@ mod tests {
         let host_task = tokio::spawn({
             let relay_addr = relay_addr.clone();
             let token = token.clone();
-            async move { connect_to_relay_with(&relay_addr, &token, true, true).await }
+            async move { connect_to_relay_with(&relay_addr, &token, true, true, &mut false).await }
         });
         tokio::time::sleep(Duration::from_millis(100)).await;
         let join_task = tokio::spawn({
             let relay_addr = relay_addr.clone();
             let token = token.clone();
-            async move { connect_to_relay_with(&relay_addr, &token, false, true).await }
+            async move { connect_to_relay_with(&relay_addr, &token, false, true, &mut false).await }
         });
 
         let host = host_task.await.unwrap().unwrap();
@@ -962,9 +980,15 @@ mod tests {
     #[tokio::test]
     async fn an_unknown_token_is_refused() {
         let relay_addr = start_relay().await;
-        let err = connect_to_relay_with(&relay_addr, &generate_relay_token(), false, true)
-            .await
-            .expect_err("joining a token nobody hosted must fail");
+        let err = connect_to_relay_with(
+            &relay_addr,
+            &generate_relay_token(),
+            false,
+            true,
+            &mut false,
+        )
+        .await
+        .expect_err("joining a token nobody hosted must fail");
         assert!(
             err.to_string().contains("Unknown relay token"),
             "the error should say what was wrong: {err}"
@@ -979,7 +1003,7 @@ mod tests {
         let first = spawn_connect(&relay_addr, &token, true, true);
         tokio::time::sleep(Duration::from_millis(150)).await;
 
-        let err = connect_to_relay_with(&relay_addr, &token, true, true)
+        let err = connect_to_relay_with(&relay_addr, &token, true, true, &mut false)
             .await
             .expect_err("the second host must be refused");
         assert!(
@@ -1000,7 +1024,7 @@ mod tests {
         let token = generate_relay_token();
         let first = tokio::spawn({
             let (relay_addr, token) = (relay_addr.clone(), token.clone());
-            async move { connect_to_relay_with(&relay_addr, &token, true, false).await }
+            async move { connect_to_relay_with(&relay_addr, &token, true, false, &mut false).await }
         });
         tokio::time::sleep(Duration::from_millis(150)).await;
         first.abort(); // the host's socket closes
@@ -1009,7 +1033,7 @@ mod tests {
 
         let second = tokio::spawn({
             let (relay_addr, token) = (relay_addr.clone(), token.clone());
-            async move { connect_to_relay_with(&relay_addr, &token, true, false).await }
+            async move { connect_to_relay_with(&relay_addr, &token, true, false, &mut false).await }
         });
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert!(
@@ -1018,7 +1042,7 @@ mod tests {
             second.await.unwrap().err()
         );
         // And it is the one a joiner now reaches.
-        let join = connect_to_relay_with(&relay_addr, &token, false, false)
+        let join = connect_to_relay_with(&relay_addr, &token, false, false, &mut false)
             .await
             .expect("the joiner pairs with the returning host");
         let host = second.await.unwrap().expect("host paired");
@@ -1179,7 +1203,7 @@ mod tests {
         let host = spawn_connect(&relay_addr, &token, true, true);
         tokio::time::sleep(Duration::from_millis(900)).await;
 
-        let err = connect_to_relay_with(&relay_addr, &token, false, true)
+        let err = connect_to_relay_with(&relay_addr, &token, false, true, &mut false)
             .await
             .expect_err("an expired token must not pair");
         let msg = err.to_string();
@@ -1362,7 +1386,7 @@ mod tests {
         let mut joined = None;
         for _ in 0..40 {
             // Between two registrations the code is unknown for an instant.
-            if let Ok(s) = connect_to_relay_with(&relay, &token, false, false).await {
+            if let Ok(s) = connect_to_relay_with(&relay, &token, false, false, &mut false).await {
                 joined = Some(s);
                 break;
             }
@@ -1374,6 +1398,29 @@ mod tests {
             .expect("the host never paired")
             .unwrap()
             .unwrap();
+    }
+
+    /// A relay that never takes the code is an error to report, however long it
+    /// takes to fail: "slow to fail" used to count as "accepted", and the app
+    /// said it was hosting for ever.
+    #[tokio::test(start_paused = true)]
+    async fn a_relay_that_never_answers_is_reported() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let route = RelayRoute {
+            server: listener.local_addr().unwrap().to_string(),
+            token: generate_relay_token(),
+            hide_address: true,
+        };
+        let held = tokio::spawn(async move {
+            let mut open = Vec::new();
+            while let Ok(accepted) = listener.accept().await {
+                open.push(accepted);
+            }
+        });
+        let outcome = tokio::time::timeout(Duration::from_secs(3600), host_on_relay(&route)).await;
+        let error = outcome.expect("still hosting").unwrap_err().to_string();
+        assert!(error.contains("did not answer"), "{error}");
+        held.abort();
     }
 
     /// Bridged sockets carry TCP keepalive, so a peer that vanished without a
@@ -1408,7 +1455,7 @@ mod tests {
             }
         });
         let token = "ab".repeat(RELAY_TOKEN_BYTES);
-        let result = connect_to_relay_with(&addr.to_string(), &token, true, true).await;
+        let result = connect_to_relay_with(&addr.to_string(), &token, true, true, &mut false).await;
         assert!(result.is_err());
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(

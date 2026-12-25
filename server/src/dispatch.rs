@@ -325,6 +325,10 @@ pub fn handle_request(state: &mut PartyState, conn: &mut ConnState, req: PartyRe
     }
 }
 
+/// Said while memory holds a change the database undid: a role or a private
+/// channel read from it could grant what was just refused.
+const OUT_OF_STEP: &str = "the server cannot read its database; try again";
+
 fn join(
     state: &mut PartyState,
     conn: &mut ConnState,
@@ -336,6 +340,11 @@ fn join(
         return Dispatch::reply(PartyResponse::JoinRejected {
             reason: "too many failed attempts on this connection — reconnect to try again"
                 .to_string(),
+        });
+    }
+    if !state.back_in_step() {
+        return Dispatch::reply(PartyResponse::JoinRejected {
+            reason: OUT_OF_STEP.to_string(),
         });
     }
     match state.join(username, password, conn.peer_fingerprint.clone()) {
@@ -403,7 +412,7 @@ fn is_listing(req: &PartyRequest) -> bool {
 /// The answer to a write refused by the rate limit: `ActionFailed` for a send
 /// the client is showing (so the row is retracted and its FIFO stays in step),
 /// `Error` otherwise.
-fn rate_limited(member: Uuid, req: &PartyRequest, reason: String) -> Dispatch {
+fn refused(member: Uuid, req: &PartyRequest, reason: String) -> Dispatch {
     match req {
         PartyRequest::PostMessage { channel, .. } | PartyRequest::PostFile { channel, .. } => {
             Dispatch::action_failed(*channel, reason)
@@ -425,9 +434,12 @@ fn handle_member_request(
     member: Uuid,
     req: PartyRequest,
 ) -> Dispatch {
+    if !state.back_in_step() {
+        return refused(member, &req, OUT_OF_STEP.to_string());
+    }
     if let Some(bytes) = write_cost(&req) {
         if let Err(reason) = state.check_write_rate(member, bytes) {
-            return rate_limited(member, &req, reason);
+            return refused(member, &req, reason);
         }
     }
     if is_listing(&req) {

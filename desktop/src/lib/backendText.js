@@ -185,6 +185,7 @@ const MESSAGES = [
   [/^Deleting data failed part-way: (.+)$/s, N_("Not everything could be deleted: {reason}"), ["reason"], { reason: known }],
   [/^Could not open the data folder's lock file: (.+)$/s, N_("The app's data folder cannot be used: {reason}"), ["reason"], { reason: known }],
   [/^P2PEM is already running with the data folder .+$/s, N_("P2PEM is already open. Close the other window first: two copies would overwrite each other's messages."), []],
+  [/^An older version of the app started a new history\. Your previous messages were kept at (.+)$/s, N_("An older version of the app started a new history. Your previous messages were kept at {path}"), ["path"]],
   [/^Your message history at .+ could not be read\..+$/s, N_("Your message history could not be read. It has not been changed, and nothing will be saved over it until you choose what to do."), []],
   [/^Your old unencrypted history at (.+) could not be removed\..+$/s, N_("Your old unencrypted history could not be removed. Your messages are still readable in this file, so delete it yourself: {path}"), ["path"]],
   [/^Unsupported history version: .+$/s, N_("The history was written by another version of the app."), []],
