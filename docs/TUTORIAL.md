@@ -23,6 +23,10 @@ Download **P2PEM Desktop** from the [latest release](https://github.com/fibo3090
 - macOS Intel: `P2PEM_<version>_x64.dmg`
 - Linux: `P2PEM_<version>_amd64.AppImage` or `.deb`
 
+Windows and macOS warn about an unknown publisher the first time. See
+[The warning on first launch](USER_GUIDE.md#the-warning-on-first-launch) for the
+two clicks that get past it.
+
 The `P2PEM-Tools_*` archive on the same page is for running a server or working
 from a terminal — you don't need it here.
 
