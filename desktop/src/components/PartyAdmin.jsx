@@ -5,8 +5,10 @@
 // offering a button that will be refused.
 import { useMemo, useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
-import { cx, Button, Input, Modal } from "./ui.jsx";
+import { cx, Button, ConfirmDialog, Input, Modal } from "./ui.jsx";
 import { api, friendlyError } from "../lib/bridge.js";
+import { fmtBytes } from "../lib/format.js";
+import { localizeBackend } from "../lib/backendText.js";
 import { toast } from "../lib/toast.js";
 import { useT } from "../i18n/I18n.jsx";
 import { N_, locale } from "../i18n/index.js";
@@ -30,14 +32,6 @@ export function kindIcon(kind) {
   return KIND_ICON[kind] || "hash";
 }
 
-export function fmtBytes(n) {
-  if (n == null) return "";
-  const u = ["B", "KB", "MB", "GB"];
-  let i = 0, v = Number(n);
-  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
-  return `${v < 10 && i > 0 ? v.toFixed(1) : Math.round(v)} ${u[i]}`;
-}
-
 function fmtDate(ms) {
   if (!ms) return "";
   const d = new Date(Number(ms));
@@ -47,7 +41,7 @@ function fmtDate(ms) {
 /// The Drive: every file the member may see, with who shared it and where.
 export function DrivePanel({ server, onDownload, onDelete, onShare, onPermissions, downloading }) {
   const { t, tn } = useT();
-  const [confirm, setConfirm] = useState(null); // `${hash}|${location}` armed for delete
+  const [deleting, setDeleting] = useState(null); // the share whose removal is being confirmed
   const files = server?.files || [];
   const quota = server?.quota;
 
@@ -92,7 +86,6 @@ export function DrivePanel({ server, onDownload, onDelete, onShare, onPermission
         <div className="drive-list">
           {files.map((f) => {
             const key = `${f.hash}|${f.location}`;
-            const armed = confirm === key;
             return (
               <div className="drive-row" key={key}>
                 <span className="drive-ic"><Icon name="file" size={16} /></span>
@@ -109,7 +102,7 @@ export function DrivePanel({ server, onDownload, onDelete, onShare, onPermission
                   </div>
                 </div>
                 {f.can_download && (
-                  <button className="drive-act" title={t("Download {name}", { name: f.name })}
+                  <button className="drive-act" title={t("Download {name}", { name: f.name })} aria-label={t("Download {name}", { name: f.name })}
                     disabled={!!downloading?.[f.hash]}
                     onClick={() => onDownload(f)}>
                     <Icon name={downloading?.[f.hash] ? "clock" : "download"} size={15} />
@@ -124,22 +117,14 @@ export function DrivePanel({ server, onDownload, onDelete, onShare, onPermission
                 )}
                 {f.can_delete && (
                   <button className="drive-act"
-                    title={t("Choose who can use {name}", { name: f.name })}
+                    title={t("Choose who can use {name}", { name: f.name })} aria-label={t("Choose who can use {name}", { name: f.name })}
                     onClick={() => onPermissions(f)}>
                     <Icon name="key" size={15} />
                   </button>
                 )}
                 {f.can_delete && (
-                  <button className={cx("drive-act", "drive-del", armed && "is-confirm")}
-                    title={armed
-                      ? t("Click again to delete. The file stays listed in the conversation but can no longer be downloaded.")
-                      : t("Delete this file")}
-                    onBlur={() => setConfirm(null)}
-                    onClick={() => {
-                      if (!armed) { setConfirm(key); return; }
-                      setConfirm(null);
-                      onDelete(f);
-                    }}>
+                  <button className="drive-act drive-del" title={t("Delete {name}", { name: f.name })} aria-label={t("Delete {name}", { name: f.name })}
+                    onClick={() => setDeleting(f)}>
                     <Icon name="trash" size={15} />
                   </button>
                 )}
@@ -148,12 +133,29 @@ export function DrivePanel({ server, onDownload, onDelete, onShare, onPermission
           })}
         </div>
       )}
+      {deleting && (
+        <ConfirmDialog title={t("Delete this file")} confirmLabel={t("Delete")}
+          onClose={() => setDeleting(null)} onConfirm={() => onDelete(deleting)}>
+          {t("{name} can no longer be downloaded from here. It stays listed in the conversation. This can't be undone.", { name: deleting.name })}
+        </ConfirmDialog>
+      )}
     </div>
   );
 }
 
+/// What an entry of the activity log is about; the ids are wire values.
+const AUDIT_LABEL = {
+  role: N_("Role"), channel: N_("Channel"), file: N_("File"), retention: N_("Clean-up"),
+  member: N_("Moderation"), message: N_("Moderation"),
+};
+
 /// The audit log: who did what, newest first. Admins only — the server refuses
 /// the request for anyone else, so this pane is not offered to them.
+function auditLabel(action, t) {
+  const label = AUDIT_LABEL[String(action).split(".")[0]];
+  return label ? t(label) : action;
+}
+
 export function AuditPanel({ server }) {
   const { t } = useT();
   const entries = server?.audit || [];
@@ -191,8 +193,8 @@ export function AuditPanel({ server }) {
             <div className="audit-row" key={i}>
               <span className="audit-when mono">{fmtDate(e.at)}</span>
               <span className="audit-who">{e.actor_name}</span>
-              <span className="audit-what">{e.detail}</span>
-              <span className="audit-tag mono">{e.action}</span>
+              <span className="audit-what">{localizeBackend(e.detail) ?? e.detail}</span>
+              <span className="audit-tag">{auditLabel(e.action, t)}</span>
             </div>
           ))}
         </div>

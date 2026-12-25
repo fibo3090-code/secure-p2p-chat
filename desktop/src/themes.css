@@ -22,7 +22,7 @@
 :root[data-theme="fjord"] {
   --bg: #22262f; --s1: #2a2f3a; --s2: #303643; --s3: #3a4151; --s4: #444c5e;
   --border: rgba(216,222,233,.08); --border-2: rgba(216,222,233,.14);
-  --text: #eceff4; --dim: #b6bfce; --faint: #a3adbf;
+  --text: #eceff4; --dim: #b6bfce; --faint: #adb7c8;
   --accent: #88c0d0; --accent-ink: #1b222c; --accent-text: #8fc9da;
   --mine: #4a6a92;
   --mine-bd: transparent;

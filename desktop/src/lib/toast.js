@@ -9,6 +9,11 @@ const subs = new Set();
 // the composer of a conversation that had long since reconnected.
 export const DEFAULT_TTL_MS = 4000;
 export const ERROR_TTL_MS = 20000;
+// A warning is something to read ("2 messages were not sent"), not a
+// confirmation to glance at.
+export const WARNING_TTL_MS = 12000;
+
+const TTL = { error: ERROR_TTL_MS, warning: WARNING_TTL_MS };
 
 // Cap held toasts so a flapping connection cannot bury the screen; oldest go first.
 export const MAX_TOASTS = 4;
@@ -29,7 +34,7 @@ export function toast(message, level = "info", ms) {
     toasts = toasts.filter((x) => x.id !== same.id);
   }
   const t = { id: ++seq, message: text, level };
-  const ttl = ms === undefined ? (level === "error" ? ERROR_TTL_MS : DEFAULT_TTL_MS) : ms;
+  const ttl = ms === undefined ? (TTL[level] ?? DEFAULT_TTL_MS) : ms;
   const kept = [...toasts, t];
   kept.slice(0, -MAX_TOASTS).forEach((x) => { clearTimeout(timers.get(x.id)); timers.delete(x.id); });
   toasts = kept.slice(-MAX_TOASTS);

@@ -193,7 +193,7 @@ describe("Settings", () => {
     const go = screen.getByRole("button", { name: /Delete everything/ });
     expect(go.disabled).toBe(true);
 
-    await userEvent.type(screen.getByPlaceholderText("Your password"), "correct horse battery");
+    await userEvent.type(screen.getByLabelText("Your password"), "correct horse battery");
     expect(go.disabled).toBe(true);
     await userEvent.type(screen.getByLabelText("Type DELETE to confirm"), "delete");
     expect(go.disabled).toBe(true); // the word is case-sensitive
@@ -219,9 +219,9 @@ describe("Settings", () => {
       const passwordRow = screen.getByText(/Unlocks this device's identity file/).closest(".set-row");
       await userEvent.click(within(passwordRow).getByRole("button", { name: /^Change$/ }));
       return {
-        current: screen.getByPlaceholderText("Current password"),
-        next: screen.getByPlaceholderText(/New password \(at least 12 characters\)/),
-        confirm: screen.getByPlaceholderText("Repeat the new password"),
+        current: screen.getByLabelText("Current password"),
+        next: screen.getByLabelText(/New password \(at least 12 characters\)/),
+        confirm: screen.getByLabelText("Repeat the new password"),
         submit: screen.getByRole("button", { name: "Change password" }),
       };
     };

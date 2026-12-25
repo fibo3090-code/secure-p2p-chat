@@ -65,6 +65,14 @@ predate tagged releases.
   says "Not compared", a contact saved from it starts **Unverified**, and it
   no longer vouches for the same key in another conversation.
 
+- Deleting a community channel or a shared file asks in a dialog that says what
+  is lost, instead of a second click on the same button.
+- Community conversations read like the others: day separators, clickable
+  links, and the time beside the text.
+- Every sentence the core sends to the desktop app (errors, warnings, community
+  notices, the activity log) is now translated, and file sizes follow the
+  language ("1,5 Mo"). CI fails when a new one has no translation.
+
 ### Security
 
 - A community refuses a username or channel name that can be mistaken for an
@@ -100,6 +108,20 @@ predate tagged releases.
 
 ### Fixed
 
+- **Larger text sizes no longer push the message box out of the window.** Panes
+  also switch to their narrow layout at the size where they really run out of
+  room, and the first-run screen scrolls in a small window.
+- Switching conversations no longer throws away an unsent message: each one
+  keeps its own draft until the app closes (it is never written to disk).
+- Warnings, including the security ones, looked like ordinary information and
+  vanished in four seconds. They now look like warnings and stay twelve.
+- Conversation info no longer says "Verified, you compared safety codes" about
+  a key that was accepted automatically.
+- In Communities, the button for a channel of a specific kind was outside its
+  column, and the "operator can read messages" badge was covered in French.
+- Keyboard and screen readers: focus returns to the button after Escape and
+  moves to what replaces a form, errors are announced, form fields have real
+  labels, and badge contrast meets WCAG AA in the light themes.
 - Opening **Shared files** right after the Communities page appears no longer
   jumps back to the conversation.
 - The desktop app now says when your messages are no longer being saved (a full

@@ -69,7 +69,12 @@
 html,body{height:100%}
 body{font-family:var(--font);font-size:var(--fs);color:var(--text);background:var(--bg);
   -webkit-font-smoothing:antialiased;line-height:1.5;overflow:hidden}
-#root{height:100vh}
+/* Percentages, never vh: the text-size setting zooms the document, and a zoomed
+   100vh is taller than the window (see lib/textSize.js). */
+/* The width rules below ask this container, not the window: the text size is a
+   zoom, which media queries ignore, so at the largest size a 1040px window has
+   the room of an 832px one and must be laid out like it. */
+#root{height:100%;container:app / inline-size}
 button{font-family:inherit;cursor:pointer;border:none;background:none;color:inherit}
 input,textarea,select{font-family:inherit;color:inherit}
 
@@ -149,9 +154,11 @@ input,textarea,select{font-family:inherit;color:inherit}
 .icon-btn.is-active{background:var(--s3);color:var(--accent-text)}
 
 /* ============ ONBOARDING ============ */
-.onb-stage{position:relative;height:100vh;display:flex;flex-direction:column;align-items:center;
-  justify-content:center;background:radial-gradient(120% 90% at 50% -10%,color-mix(in oklab,var(--accent) 9%,var(--bg)),var(--bg) 60%);gap:18px;padding:24px}
-.onb-card{position:relative;z-index:1;width:412px;max-width:94vw;background:var(--s1);
+/* Scrolls when the window is shorter than the card. The auto margins centre it:
+   `justify-content:center` would push the top out of reach instead. */
+.onb-stage{position:relative;height:100%;overflow-y:auto;display:flex;flex-direction:column;align-items:center;
+  background:radial-gradient(120% 90% at 50% -10%,color-mix(in oklab,var(--accent) 9%,var(--bg)),var(--bg) 60%);gap:18px;padding:24px}
+.onb-card{position:relative;z-index:1;flex:none;margin-top:auto;width:412px;max-width:100%;background:var(--s1);
   border:1px solid var(--border);border-radius:var(--r-lg);padding:26px;box-shadow:var(--shadow);
   display:flex;flex-direction:column;gap:18px}
 .brand{display:flex;align-items:center;gap:12px}
@@ -171,7 +178,7 @@ input,textarea,select{font-family:inherit;color:inherit}
 .onb-faint{font-size:11.5px;color:var(--faint)}
 .onb-link{color:var(--accent-text);font-size:12.5px;font-weight:600}
 .onb-link:hover{text-decoration:underline}
-.onb-footer-note{position:relative;z-index:1;color:var(--faint);font-size:11.5px;background:none}
+.onb-footer-note{flex:none;margin-bottom:auto;text-align:center;position:relative;z-index:1;color:var(--faint);font-size:11.5px;background:none}
 .input{width:100%;height:40px;background:var(--s2);border:1px solid var(--border);border-radius:var(--radius);
   padding:0 13px;font-size:var(--fs);transition:.13s;outline:none}
 .input:focus{border-color:transparent;box-shadow:0 0 0 1.5px var(--accent),0 0 18px -6px var(--accent)}
@@ -235,7 +242,7 @@ input[type="password"]::-ms-reveal,input[type="password"]::-ms-clear{display:non
 /* ============ SHELL ============
    No app-wide title bar: the window has one. The rail carries the brand, the
    destinations and the peer gate; each pane carries its own header. */
-.app-root{position:relative;height:100vh;display:flex;flex-direction:column;z-index:1}
+.app-root{position:relative;height:100%;display:flex;flex-direction:column;z-index:1}
 /* Small action button, used by HistoryBanner. */
 .tb-btn{display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;padding:7px 12px;
   border-radius:var(--r-sm);background:var(--accent);color:var(--accent-ink)}
@@ -453,6 +460,8 @@ input[type="password"]::-ms-reveal,input[type="password"]::-ms-clear{display:non
 .msg-meta{position:absolute;right:11px;bottom:5px;display:inline-flex;align-items:center;gap:3px;
   font-size:11px;line-height:1;color:var(--faint);font-variant-numeric:tabular-nums;white-space:nowrap}
 .is-mine .msg-meta{color:var(--mine-ink)}
+/* Under a file chip there is no last line of text to sit on. */
+.msg-meta.is-below{position:static;display:flex;justify-content:flex-end;margin-top:5px}
 .msg-receipt{display:inline-flex}
 .msg-receipt.is-delivered{color:inherit}
 /* Written offline, not sent yet: the bubble is drawn as a draft of itself. */
@@ -507,6 +516,8 @@ input[type="password"]::-ms-reveal,input[type="password"]::-ms-clear{display:non
 .file-card.is-openable .file-meta:hover .file-name{text-decoration:underline;text-underline-offset:2px}
 .file-sub{font-size:12px;color:var(--dim);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .file-card.is-mine .file-sub{color:var(--mine-ink)}
+/* The one line of a file card that must never be cut short. */
+.file-sub:has(.file-risk){white-space:normal}
 .file-risk{display:inline-flex;align-items:center;gap:4px;color:var(--warning);font-weight:600}
 .file-reveal{flex:none;display:grid;place-items:center;width:34px;height:34px;border-radius:10px;
   color:var(--dim);transition:background .13s,color .13s}
@@ -530,7 +541,7 @@ input[type="password"]::-ms-reveal,input[type="password"]::-ms-clear{display:non
 .thread-more:hover{color:var(--text);background:var(--s3)}
 
 /* Listener card: what a host sees instead of an empty thread. */
-.hosting-card{max-width:440px;margin:7vh auto 0;display:flex;flex-direction:column;align-items:center;
+.hosting-card{max-width:440px;margin:48px auto 0;display:flex;flex-direction:column;align-items:center;
   text-align:center;gap:10px;padding:28px 26px;border-radius:20px;background:var(--s1);
   border:1px solid var(--border)}
 .hosting-pulse{position:relative;display:grid;place-items:center;width:60px;height:60px;border-radius:50%;
@@ -636,7 +647,7 @@ input[type="password"]::-ms-reveal,input[type="password"]::-ms-clear{display:non
   display:flex;align-items:center;justify-content:center;padding:24px;animation:scrimIn .15s ease both}
 @keyframes scrimIn{from{opacity:0}to{opacity:1}}
 .modal{background:var(--s1);border:1px solid var(--border-2);border-radius:var(--r-lg);
-  box-shadow:var(--shadow);max-height:90vh;overflow:hidden;display:flex;flex-direction:column;animation:modalPop .16s ease both}
+  box-shadow:var(--shadow);max-height:100%;max-width:100%;overflow:hidden;display:flex;flex-direction:column;animation:modalPop .16s ease both}
 @keyframes modalPop{from{transform:translateY(8px) scale(.98);opacity:0}to{transform:none;opacity:1}}
 .modal-head{display:flex;align-items:center;justify-content:space-between;padding:16px 18px;border-bottom:1px solid var(--border)}
 .modal-head-l{display:flex;align-items:center;gap:12px}
@@ -922,18 +933,22 @@ input[type="password"]::-ms-reveal,input[type="password"]::-ms-clear{display:non
   font-size:11px;font-weight:700;line-height:1}
 .party-srv-tab .party-unread{margin-left:2px}
 .party-srv-tab.is-active .party-unread{background:var(--accent-ink);color:var(--accent-text)}
+.party-main:focus,.party-head-name:focus,.card-title:focus{outline:none}
 .party-dot{flex:none;width:8px;height:8px;border-radius:50%}
 .party-dot.is-online{background:var(--success)}
 .party-dot.is-offline{background:var(--faint)}
 .party-newch{display:flex;gap:6px;margin:4px 4px 6px}
-.party-newch input{flex:1;background:var(--s2);border:1px solid var(--border);border-radius:var(--r-sm);padding:6px 9px;font-size:12.5px;color:var(--text);outline:none}
+/* min-width:0: an input keeps its default width otherwise and pushed the last
+   button out of the column. */
+.party-newch input{flex:1;min-width:0;background:var(--s2);border:1px solid var(--border);border-radius:var(--r-sm);padding:6px 9px;font-size:12.5px;color:var(--text);outline:none}
 .party-newch button{flex:none;display:grid;place-items:center;width:30px;border-radius:var(--r-sm);background:var(--s3);color:var(--dim)}
 .party-newch button:hover{background:var(--accent);color:var(--accent-ink)}
 .party-main{grid-area:main;display:flex;flex-direction:column;min-height:0;min-width:0}
 .party-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 18px;border-bottom:1px solid var(--border)}
-.party-head-l{display:flex;align-items:center;gap:11px;min-width:0}
-.party-head-name{font-weight:600;font-size:15px}
-.party-head-sub{font-size:12px;color:var(--dim);display:flex;align-items:center;gap:6px}
+.party-head-l{display:flex;align-items:center;gap:11px;min-width:0;flex:1}
+.party-head-l>div{min-width:0}
+.party-head-name{display:flex;align-items:center;gap:6px;font-weight:600;font-size:15px;overflow-wrap:anywhere}
+.party-head-sub{font-size:12px;color:var(--dim);display:flex;align-items:center;flex-wrap:wrap;gap:2px 6px;overflow-wrap:anywhere}
 .party-status{white-space:nowrap}
 .party-status.st-joined{color:var(--success)}
 .party-status.st-rejected,.party-status.st-disconnected{color:var(--error)}
@@ -968,35 +983,30 @@ input[type="password"]::-ms-reveal,input[type="password"]::-ms-clear{display:non
 .party-saved-sub{font-size:11px;color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .party-saved-card>svg{color:var(--faint);flex:none}
 .party-saved-hint{font-size:11.5px;color:var(--faint)}
-@media (max-width:760px){ .party-layout{grid-template-columns:170px 1fr} }
+@container app (max-width:760px){ .party-layout{grid-template-columns:170px 1fr} }
 
 /* Rail labels stay down to 760px: an icon-only rail drops the words the
    navigation relies on, so the list gives up width first. */
-@media (max-width:900px){
+@container app (max-width:900px){
   .col-list{width:268px}
   .vf-grids{flex-direction:column}
 }
 
 /* ── Communities: governance, Drive panel, and activity log ────────────────── */
 
-/* A sidebar entry plus the admin controls that sit beside it. The controls stay
-   hidden until the row is hovered or something inside it has focus, so an
-   ordinary browse is not a wall of icons — but a keyboard user still reaches
-   them, which `display:none until :hover` would prevent. */
+/* A sidebar entry plus the admin controls that sit beside it. Quiet, but always
+   drawn: shown only on hover, they did not exist for touch or for anyone who
+   had not found them by accident. */
 .party-row{display:flex;align-items:center;gap:2px}
 .party-row>.party-item{flex:1;min-width:0}
-.party-rowacts{flex:none;display:flex;gap:1px;opacity:0;transition:opacity .12s ease}
-.party-row:hover .party-rowacts,.party-row:focus-within .party-rowacts{opacity:1}
+.party-rowacts{flex:none;display:flex;gap:1px}
 .party-rowacts button{display:grid;place-items:center;width:24px;height:24px;border-radius:var(--r-sm);color:var(--faint)}
 .party-rowacts button:hover{background:var(--s3);color:var(--text)}
 .msg-row>.party-rowacts{align-self:center;margin:0 4px}
 .msg-row.is-mine>.party-rowacts{order:-1}
-.msg-row:hover .party-rowacts,.msg-row:focus-within .party-rowacts{opacity:1}
 .party-deleted{font-style:italic;opacity:.75}
-.party-rowacts button.is-confirm{background:var(--error-fill);color:#fff;opacity:1}
-.party-rolesel{opacity:0;transition:opacity .12s ease,border-color .13s,background-color .13s;
+.party-rolesel{transition:border-color .13s,background-color .13s;
   max-width:88px;text-transform:capitalize}
-.party-row:hover .party-rolesel,.party-row:focus-within .party-rolesel{opacity:1}
 
 .party-role{margin-left:auto;flex:none;font-size:11px;font-weight:700;letter-spacing:.04em;
   text-transform:uppercase;padding:1px 5px;border-radius:6px;background:var(--s4);color:var(--faint)}
@@ -1170,10 +1180,15 @@ button.contact-row-main:disabled{cursor:default}
   border-bottom-right-radius:14px;margin-bottom:10px}
 .set-layout .set-row.is-warn{border-color:var(--border);background:color-mix(in oklab,var(--warning) 7%,var(--s1))}
 
-@media (max-width: 980px){
+@container app (max-width: 980px){
   .set-nav{width:184px}
   .field-grid{grid-template-columns:1fr}
-  .page-head,.page-body{padding-left:22px;padding-right:22px}
+  .page-head,.page-body,.page.is-settings .page-head,.page.is-settings .page-body{padding-left:22px;padding-right:22px}
+}
+/* The smallest window at the largest text size. */
+@container app (max-width: 640px){
+  .set-nav{width:58px;padding:22px 8px}
+  .set-nav-item{justify-content:center;gap:0;font-size:0}
 }
 
 .hosting-actions{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:6px}

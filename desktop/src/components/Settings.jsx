@@ -3,7 +3,7 @@
 // immediately (config persists inside the encrypted history file).
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
-import { cx, Avatar, Button, Modal, PasswordInput, Page } from "./ui.jsx";
+import { cx, Avatar, Button, FormError, Modal, PasswordInput, Page } from "./ui.jsx";
 import { THEMES } from "../lib/themes.js";
 import { TEXT_SIZES } from "../lib/textSize.js";
 import { api, friendlyError } from "../lib/bridge.js";
@@ -117,19 +117,34 @@ function ChangePasswordDialog({ open, onClose, minLength }) {
         <p className="creator-lead">
           {t("Your messages, contacts and fingerprint stay exactly as they are — only the password that unlocks this device changes. There is still no reset: if you forget the new one, the identity is gone.")}
         </p>
-        <PasswordInput value={current} autoFocus placeholder={t("Current password")}
-          autoComplete="current-password"
-          onChange={(e) => setCurrent(e.target.value)} />
-        <PasswordInput value={next} placeholder={t("New password (at least {n} characters)", { n: minLength })}
-          autoComplete="new-password"
-          onChange={(e) => setNext(e.target.value)} />
-        <PasswordInput value={confirm} placeholder={t("Repeat the new password")}
-          autoComplete="new-password"
-          onChange={(e) => setConfirm(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && submit()} />
-        {tooShort && <div className="onb-err"><Icon name="alert" size={13} /> {t("At least {n} characters.", { n: minLength })}</div>}
-        {mismatch && <div className="onb-err"><Icon name="alert" size={13} /> {t("The two new passwords don't match.")}</div>}
-        {err && <div className="onb-err"><Icon name="alert" size={13} /> {err}</div>}
+        {/* Labels, not placeholders: a placeholder disappears with the first
+            character, leaving three identical rows of dots. */}
+        <div className="onb-field">
+          <label className="onb-flabel" htmlFor="chpw-current">{t("Current password")}</label>
+          <PasswordInput id="chpw-current" value={current} autoFocus
+            autoComplete="current-password"
+            onChange={(e) => setCurrent(e.target.value)} />
+        </div>
+        <div className="onb-field">
+          <label className="onb-flabel" htmlFor="chpw-next">{t("New password (at least {n} characters)", { n: minLength })}</label>
+          <PasswordInput id="chpw-next" value={next}
+            autoComplete="new-password" aria-invalid={tooShort || undefined}
+            onChange={(e) => setNext(e.target.value)} />
+        </div>
+        <div className="onb-field">
+          <label className="onb-flabel" htmlFor="chpw-repeat">{t("Repeat the new password")}</label>
+          <PasswordInput id="chpw-repeat" value={confirm}
+            autoComplete="new-password" aria-invalid={mismatch || undefined}
+            onChange={(e) => setConfirm(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && submit()} />
+        </div>
+        {/* These two come and go with every keystroke, so they wait for a
+            pause; a refused change interrupts. */}
+        <div role="status">
+          {tooShort && <div className="onb-err"><Icon name="alert" size={13} /> {t("At least {n} characters.", { n: minLength })}</div>}
+          {mismatch && <div className="onb-err"><Icon name="alert" size={13} /> {t("The two new passwords don't match.")}</div>}
+        </div>
+        <FormError>{err}</FormError>
         <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
           <Button variant="ghost" onClick={onClose} disabled={busy}>{t("Cancel")}</Button>
           <Button icon="check" onClick={submit} disabled={!ready}>
@@ -187,14 +202,19 @@ function DeleteAllDialog({ open, onClose }) {
             <p className="creator-lead">
               {t("This permanently deletes your identity (your keys and fingerprint), every conversation and contact, your saved communities and the diagnostics folder from this device, then closes the app. It cannot be undone, and contacts will see a new, unverified person if you start again. Files you downloaded and identity backups you exported are not touched.")}
             </p>
-            <PasswordInput value={password} autoFocus placeholder={t("Your password")}
-              autoComplete="current-password"
-              onChange={(e) => setPassword(e.target.value)} />
-            <input className="input" value={word} aria-label={t("Type {word} to confirm", { word: DELETE_WORD })}
-              placeholder={t("Type {word} to confirm", { word: DELETE_WORD })}
-              onChange={(e) => setWord(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && submit()} />
-            {err && <div className="onb-err"><Icon name="alert" size={13} /> {err}</div>}
+            <div className="onb-field">
+              <label className="onb-flabel" htmlFor="wipe-pw">{t("Your password")}</label>
+              <PasswordInput id="wipe-pw" value={password} autoFocus
+                autoComplete="current-password"
+                onChange={(e) => setPassword(e.target.value)} />
+            </div>
+            <div className="onb-field">
+              <label className="onb-flabel" htmlFor="wipe-word">{t("Type {word} to confirm", { word: DELETE_WORD })}</label>
+              <input id="wipe-word" className="input" value={word} autoComplete="off"
+                onChange={(e) => setWord(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && submit()} />
+            </div>
+            <FormError>{err}</FormError>
             <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
               <Button variant="ghost" onClick={onClose} disabled={busy}>{t("Cancel")}</Button>
               <Button variant="danger" icon="trash" onClick={submit} disabled={!ready}>
@@ -464,9 +484,10 @@ export function Settings({ identity, theme, setTheme, onIdentityChanged, textSiz
               ))}
             </div>
           </div>
-          <div className="set-themes">
+          <div className="set-themes" role="group" aria-label={t("Theme")}>
             {THEMES.map((th) => (
-              <button key={th.id} className={cx("set-theme", theme === th.id && "is-active")} onClick={() => setTheme(th.id)}>
+              <button key={th.id} aria-pressed={theme === th.id}
+                className={cx("set-theme", theme === th.id && "is-active")} onClick={() => setTheme(th.id)}>
                 <span className="set-theme-dot" style={{ background: `linear-gradient(135deg, ${th.bg} 50%, ${th.swatch} 50%)` }} />
                 {t(th.label)}
                 {theme === th.id && <Icon name="check" size={15} />}
@@ -538,7 +559,7 @@ export function Settings({ identity, theme, setTheme, onIdentityChanged, textSiz
           </div>
           <div className="set-note">
             <strong>{t("Trust:")}</strong>{" "}
-            {t("the first time you talk to someone, compare the short verification code (six digits + three emoji) over another channel — a call or in person — before accepting. If it matches on both ends, nobody is in the middle; the app then remembers that fingerprint and warns you if it ever changes. A ✓ next to your message means the peer's device confirmed receipt.")}
+            {t("the first time you talk to someone, compare the short verification code (six digits + three emoji) over another channel — a call or in person — before accepting. If it matches on both ends, nobody is in the middle; the app then remembers that fingerprint and warns you if it ever changes. Under your messages, ✓ means sent and ✓✓ means their device confirmed receipt.")}
           </div>
         </section>
       </div>

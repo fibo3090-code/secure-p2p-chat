@@ -8,6 +8,7 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { setDraft } from "./lib/drafts.js";
 import userEvent from "@testing-library/user-event";
 
 const bridge = vi.hoisted(() => ({ api: {}, real: null, handlers: {} }));
@@ -61,7 +62,11 @@ function readyApi(over = {}) {
   });
 }
 
-beforeEach(() => { readyApi(); });
+beforeEach(() => {
+  // Drafts outlive a render, by design.
+  ["chat-1", "chat-2"].forEach((id) => setDraft(id, ""));
+  readyApi();
+});
 
 describe("App — boot", () => {
   it("shows a boot screen rather than a blank window while auth_status is pending", async () => {
@@ -225,6 +230,25 @@ describe("App — conversation switching", () => {
     expect(api.sendMessage.mock.calls.every(([id]) => id === "chat-2")).toBe(true);
   });
 
+  // Checking another thread used to throw away a half-written message.
+  it("keeps one draft per conversation across a switch", async () => {
+    readyApi({
+      listConversations: [conv, bob],
+      getConversation: async (id) => detail(id, id === "chat-1" ? "Alice" : "Bob"),
+    });
+    render(<App />);
+    const box = () => document.getElementById("composer-input");
+    await userEvent.click(await screen.findByRole("option", { name: /Alice/ }));
+    await screen.findByText("hi from Alice");
+    await userEvent.type(box(), "half a thought");
+    await userEvent.click(await screen.findByRole("option", { name: /Bob/ }));
+    await screen.findByText("hi from Bob");
+    expect(box().value).toBe("");
+    await userEvent.click(await screen.findByRole("option", { name: /Alice/ }));
+    await screen.findByText("hi from Alice");
+    expect(box().value).toBe("half a thought");
+  });
+
   // A send the backend refuses must keep the text: the composer is the only
   // copy of it, and the error is the only sign anything went wrong.
   it("keeps the draft when a send is refused, and says why", async () => {
@@ -373,6 +397,8 @@ describe("App — shell controls", () => {
     readyApi({ historyStatus: async () => ({ path: "/data/history.json.enc", error: null, save_error, close_warned: false }) });
     render(<App />);
     await screen.findByRole("navigation", { name: "Primary" });
+    // The shell can paint before the effect that subscribes has run.
+    await waitFor(() => expect(bridge.handlers["history-status"]).toBeTypeOf("function"));
     save_error = "No space left on device";
     await act(() => bridge.handlers["history-status"]({ payload: null }));
     expect(await screen.findByText(/not being saved/)).toBeTruthy();
@@ -415,9 +441,10 @@ describe("App — conversation actions", () => {
   }
 
   it("Verify opens the trust prompt only when one is pending for this conversation", async () => {
+    // Alice is already verified, so the item says what it shows her for.
     const verify = async () => {
       await userEvent.click(screen.getByRole("button", { name: "More actions" }));
-      await userEvent.click(screen.getByRole("menuitem", { name: /Verify safety code/ }));
+      await userEvent.click(screen.getByRole("menuitem", { name: /Show fingerprints/ }));
     };
     let pending = null;
     await openAlice({ pendingFingerprint: async () => pending });

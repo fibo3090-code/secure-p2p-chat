@@ -63,7 +63,7 @@ describe("Verify", () => {
     expect(screen.getByText(/read the whole fingerprint/)).toBeTruthy();
     expect(screen.queryByText(/Read this aloud/)).toBeNull();
     expect(screen.queryByText(/codes match/i)).toBeNull();
-    expect(screen.getByRole("button", { name: /Fingerprints match/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "The fingerprints match" })).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Reject" }));
   });
 
@@ -91,7 +91,7 @@ describe("Verify", () => {
     render(<Verify req={{ ...req, warning: null }} onClose={() => {}} />);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByText(/Check it's really Alice/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Codes match — trust" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "The codes match" })).toBeTruthy();
   });
 
   it("still warns for a warning kind it does not know", () => {
@@ -111,7 +111,7 @@ describe("Verify", () => {
     const api = installApi({});
     const onClose = vi.fn();
     render(<Verify req={req} onClose={onClose} />);
-    await userEvent.click(screen.getByRole("button", { name: /Codes match/ }));
+    await userEvent.click(screen.getByRole("button", { name: /The codes match/ }));
     expect(api.confirmFingerprint).toHaveBeenCalledWith("chat-1", true);
     expect(onClose).toHaveBeenCalled();
   });
@@ -128,7 +128,7 @@ describe("Verify", () => {
     const onClose = vi.fn();
     render(<Verify req={req} onClose={onClose} />);
 
-    await userEvent.click(screen.getByRole("button", { name: /Codes match/ }));
+    await userEvent.click(screen.getByRole("button", { name: /The codes match/ }));
     expect(await screen.findByText(/session is gone/i)).toBeTruthy();
     expect(onClose).not.toHaveBeenCalled();
 
@@ -142,7 +142,7 @@ describe("Verify", () => {
   it("clears a previous request's error when a new peer arrives", async () => {
     installApi({ confirmFingerprint: async () => { throw new Error("session is gone"); } });
     const { rerender } = render(<Verify req={req} onClose={() => {}} />);
-    await userEvent.click(screen.getByRole("button", { name: /Codes match/ }));
+    await userEvent.click(screen.getByRole("button", { name: /The codes match/ }));
     await screen.findByText(/session is gone/i);
 
     rerender(<Verify req={{ ...req, chat_id: "chat-2", peer_name: "Bob" }} onClose={() => {}} />);
@@ -160,7 +160,7 @@ describe("Verify", () => {
     expect(screen.getByRole("alert").textContent).toMatch(/different key/);
     // Trusting a changed key is deliberate: Reject has focus, trust is not the hero.
     expect(document.activeElement.textContent).toMatch(/Reject/);
-    expect(screen.getByRole("button", { name: /Codes match/ }).className).not.toMatch(/btn-primary/);
+    expect(screen.getByRole("button", { name: /The codes match/ }).className).not.toMatch(/btn-primary/);
   });
 
   it("stays a plain check when the stored key matches or there is none", async () => {
@@ -187,7 +187,7 @@ describe("Verify", () => {
     expect(screen.getByText("Couldn't check this conversation's history")).toBeTruthy();
     expect(screen.queryByText(/Check it's really Alice/)).toBeNull();
     // Deliberate, like any other alarm: trust is not the primary action.
-    expect(screen.getByRole("button", { name: "Codes match — trust this new key" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "The codes match — trust this new key" })).toBeTruthy();
   });
 
   it("names the contact an accept would repoint, and the listener-side mismatch", () => {
@@ -204,10 +204,10 @@ describe("Verify", () => {
     let resolve;
     installApi({ getConversation: () => new Promise((r) => { resolve = r; }) });
     render(<Verify req={req} onClose={() => {}} />);
-    expect(screen.getByRole("button", { name: /Codes match/ }).disabled).toBe(true);
+    expect(screen.getByRole("button", { name: /The codes match/ }).disabled).toBe(true);
     resolve({ id: "chat-1", peer_fingerprint: null, transport: "Direct" });
     await screen.findByText("Direct connection");
-    expect(screen.getByRole("button", { name: /Codes match/ }).disabled).toBe(false);
+    expect(screen.getByRole("button", { name: /The codes match/ }).disabled).toBe(false);
   });
 });
 
