@@ -25,6 +25,21 @@ That is the app. There is exactly one — earlier releases also shipped a second
 older desktop GUI, which has been retired so nobody has to guess which to
 install.
 
+### The warning on first launch
+
+The installers carry no paid Windows or Apple certificate, so your system warns
+you the first time. The warning means "unknown publisher", not "malware found".
+
+- **Windows** — "Windows protected your PC": click **More info**, then
+  **Run anyway**.
+- **macOS** — "Apple could not verify…": close the message, open **System
+  Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+
+To check that a file really came from this repository, see
+[SECURITY.md](SECURITY.md#verifying-a-download). If a Mac says the app is
+"damaged", see the
+[user guide](docs/USER_GUIDE.md#macos-says-the-app-is-damaged).
+
 Running a headless box? `P2PEM-Tools_<version>_<os>` contains the terminal
 client (which also runs a relay) and the community server. You do not need it
 to use the desktop app.

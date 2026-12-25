@@ -136,6 +136,11 @@ predate tagged releases.
 - A relay code stopped working after five minutes of waiting, with nothing said;
   an unknown code was reported as a firewall problem; and a failed relay
   connection left an empty conversation behind.
+- The macOS app is now signed as a whole (ad hoc). Only its binary was, which
+  makes a Mac with Apple silicon report a downloaded copy as "damaged" with no
+  way to open it. macOS still asks you to approve the app once, because it is
+  not notarized. The README, user guide and release page now explain that prompt
+  and the Windows one.
 - **Larger text sizes no longer push the message box out of the window.** Panes
   also switch to their narrow layout at the size where they really run out of
   room, and the first-run screen scrolls in a small window.
