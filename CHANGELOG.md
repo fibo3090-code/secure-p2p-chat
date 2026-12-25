@@ -61,6 +61,11 @@ predate tagged releases.
 
 ### Fixed
 
+- The macOS app is now signed as a whole (ad hoc). Only its binary was, which
+  makes a Mac with Apple silicon report a downloaded copy as "damaged" with no
+  way to open it. macOS still asks you to approve the app once, because it is
+  not notarized. The README, user guide and release page now explain that prompt
+  and the Windows one.
 - Opening **Shared files** right after the Communities page appears no longer
   jumps back to the conversation.
 - The desktop app now says when your messages are no longer being saved (a full

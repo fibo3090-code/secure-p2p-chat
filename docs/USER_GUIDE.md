@@ -17,6 +17,34 @@ Download the latest asset from the [GitHub Releases](https://github.com/fibo3090
 - macOS Intel: `P2PEM_<version>_x64.dmg`
 - Linux: `P2PEM_<version>_amd64.AppImage` (portable) or `P2PEM_<version>_amd64.deb`
 
+### The warning on first launch
+
+The installers carry no paid Windows or Apple certificate, so the system warns
+about an unknown publisher the first time.
+
+- **Windows** shows "Windows protected your PC". Click **More info**, then
+  **Run anyway**. A computer managed by a company or school may not offer it.
+- **macOS** says Apple could not verify the app. Close the message, open
+  **System Settings → Privacy & Security**, scroll down, click **Open Anyway**,
+  and confirm. macOS remembers the choice.
+
+Only do this for a file downloaded from the releases page above.
+[SECURITY.md](../SECURITY.md#verifying-a-download) explains how to check one.
+
+#### macOS says the app is damaged
+
+Up to 1.18.0, the macOS app was published without a complete signature, and a
+Mac with Apple silicon can report it as damaged, with no **Open Anyway** button.
+The file is not corrupted. Install a later release when there is one. To run
+1.18.0 anyway, verify the download first, then remove the mark macOS puts on
+downloaded files:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/P2PEM.app
+```
+
+### Other downloads
+
 **P2PEM Tools** — only if you are running a server or prefer a terminal:
 `P2PEM-Tools_<version>_<os>.tar.gz` (`.zip` on Windows) contains the terminal
 client `p2pem` (which also runs a relay) and the community server `p2pem-server`.
@@ -643,5 +671,5 @@ The app also supports panic/crash logging to help support and debugging.
 
 - separate Intel and Apple Silicon DMGs are published
 - Bonjour is built in
-- Gatekeeper and local macOS trust prompts may still apply depending on how the app is distributed and opened
+- the app is not notarized by Apple, so macOS asks you to approve it once: see [The warning on first launch](#the-warning-on-first-launch)
 

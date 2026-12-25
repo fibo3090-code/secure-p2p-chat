@@ -136,6 +136,13 @@ jobs:
             echo
             echo "Not sure? Take the Windows \`.exe\`, the macOS \`.dmg\` matching your chip, or the Linux \`.AppImage\`."
             echo
+            echo "### The warning on first launch"
+            echo
+            echo "These installers carry no paid Windows or Apple certificate, so your system warns about an unknown publisher the first time."
+            echo
+            echo "- **Windows**: click **More info**, then **Run anyway**."
+            echo "- **macOS**: close the message, open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**."
+            echo
             echo "<details><summary>Running a server, or prefer a terminal?</summary>"
             echo
             echo "\`P2PEM-Tools_${VERSION}_<os>.tar.gz\` contains the terminal client (\`p2pem\`,"
@@ -328,6 +335,27 @@ jobs:
             exit 1
           fi
           ls -l staged
+
+      # The app is ad-hoc signed (`bundle.macOS.signingIdentity` in
+      # tauri.conf.json). Without that the linker signs the bare binary only,
+      # nothing seals the bundle, and Gatekeeper calls a downloaded copy
+      # "damaged" with no way to open it. Checked inside the .dmg, because that
+      # is what people download.
+      - name: Check the macOS app signature
+        if: startsWith(matrix.platform, 'macos')
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          dmgs=(staged/*.dmg)
+          if [ "${#dmgs[@]}" -ne 1 ]; then
+            echo "::error::expected one .dmg, found ${#dmgs[@]}"
+            exit 1
+          fi
+          mnt="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "${dmgs[0]}"
+          trap 'hdiutil detach "$mnt"' EXIT
+          codesign --verify --deep --strict --verbose=2 "$mnt/P2PEM.app"
 
       - name: Upload installers to the run
         # actions/upload-artifact v4
