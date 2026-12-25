@@ -86,9 +86,18 @@ impl TuiApp {
     }
 
     pub(super) fn cmd_connection_password(&mut self, pw: Option<String>) {
-        let set = pw.as_ref().is_some_and(|p| !p.is_empty());
+        let length = pw.as_ref().map_or(0, |p| p.chars().count());
         self.chat_manager.set_connection_password(pw);
-        if set {
+        if (1..messenger_core::MIN_PASSWORD_LEN).contains(&length) {
+            // Accepted all the same: a warning, not a floor.
+            self.toast(
+                ToastLevel::Warning,
+                format!(
+                    "Connection password set, but it is short: someone posing as the host could guess it. {} characters or more are safer",
+                    messenger_core::MIN_PASSWORD_LEN
+                ),
+            );
+        } else if length > 0 {
             self.toast(
                 ToastLevel::Success,
                 "Connection password set (applies to next host/connect)",

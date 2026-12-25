@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { pwStrength, passwordFormError, FALLBACK_MIN_PASSWORD } from "./password.js";
+import { pwStrength, passwordFormError, isShortConnectionPassword, FALLBACK_MIN_PASSWORD } from "./password.js";
 
 describe("pwStrength", () => {
   it("refuses anything under the floor instead of grading it", () => {
@@ -40,6 +40,15 @@ describe("pwStrength", () => {
   it("falls back to a safe floor when the backend reports none", () => {
     expect(pwStrength("a".repeat(FALLBACK_MIN_PASSWORD - 1), undefined).ok).toBe(false);
     expect(pwStrength("a".repeat(FALLBACK_MIN_PASSWORD), null).ok).toBe(true);
+  });
+});
+
+describe("isShortConnectionPassword", () => {
+  it("flags one that is set but under the recommended length, as it will be sent (trimmed)", () => {
+    for (const none of ["", "   ", undefined]) expect(isShortConnectionPassword(none)).toBe(false);
+    expect(isShortConnectionPassword("a".repeat(11))).toBe(true);
+    expect(isShortConnectionPassword(`  ${"a".repeat(11)}  `)).toBe(true);
+    expect(isShortConnectionPassword("a".repeat(12))).toBe(false);
   });
 });
 

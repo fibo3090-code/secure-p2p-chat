@@ -201,6 +201,23 @@ describe("Creator — hosting", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it("warns about a short password but still hosts with it", async () => {
+    const api = installApi({
+      listDiscoveredPeers: { enabled: false, peers: [] },
+      myAddresses: { hosting: false, local: null, external: null },
+      startHost: null,
+    });
+    open({ initialMode: "host" });
+    const field = await screen.findByLabelText(/Require a password/);
+    expect(screen.queryByText(/Short password/)).toBeNull();
+    await userEvent.type(field, "abc123");
+    expect(screen.getByText(/Short password.*12 characters/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /Start hosting/ }));
+    expect(api.startHost).toHaveBeenCalledWith(12345, "abc123");
+    await userEvent.type(field, "def456");
+    expect(screen.queryByText(/Short password/)).toBeNull();
+  });
+
   it("offers the next port when the one asked for is taken", async () => {
     const api = installApi({
       listDiscoveredPeers: { enabled: false, peers: [] },

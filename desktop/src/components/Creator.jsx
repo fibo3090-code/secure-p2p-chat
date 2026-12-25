@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
 import { cx, FormError, Modal, Button, Input, PasswordInput } from "./ui.jsx";
+import { isShortConnectionPassword, FALLBACK_MIN_PASSWORD } from "../lib/password.js";
 import { api, friendlyError } from "../lib/bridge.js";
 import { parsePort } from "../lib/parse.js";
 import { toast } from "../lib/toast.js";
@@ -58,6 +59,7 @@ export function Creator({ open, onClose, initialMode, initialRelay = false }) {
   const [myLink, setMyLink] = useState("");
   const [importLink, setImportLink] = useState("");
   const [password, setPassword] = useState("");
+  const shortPassword = isShortConnectionPassword(password);
   const [hostAddr, setHostAddr] = useState(null);
   const [nearby, setNearby] = useState(null);
   const [err, setErr] = useState("");
@@ -354,9 +356,15 @@ export function Creator({ open, onClose, initialMode, initialRelay = false }) {
             <div className="field">
               <label className="field-label" htmlFor="cr-hpass">{t("Require a password")} <span className="field-opt">{t("optional")}</span></label>
               <PasswordInput id="cr-hpass" value={password} autoComplete="new-password"
+                aria-describedby={shortPassword ? "cr-hpass-warn" : undefined}
                 onChange={(e) => setPassword(e.target.value)} />
             </div>
           </div>
+          {shortPassword && (
+            <span className="field-hint is-warn" id="cr-hpass-warn" role="status">
+              <Icon name="alert" size={12} /> {t("Short password: someone pretending to be you on the network could guess it. {n} characters or more are safer.", { n: FALLBACK_MIN_PASSWORD })}
+            </span>
+          )}
           {hostAddr && (
             <div className="field">
               <span className="field-label">{t("Share this address")}</span>

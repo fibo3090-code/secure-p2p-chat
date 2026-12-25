@@ -36,6 +36,15 @@ export function pwStrength(pw, min = FALLBACK_MIN_PASSWORD) {
   return { score, label: t(labels[score]), ok: true };
 }
 
+/**
+ * Whether a connection password is worth a warning. Unlike the app password it
+ * has no floor: a short one is accepted, and the host is told what it risks.
+ */
+export function isShortConnectionPassword(pw) {
+  const len = [...(pw || "").trim()].length;
+  return len > 0 && len < FALLBACK_MIN_PASSWORD;
+}
+
 /** Why a set-password form cannot be submitted, or "" when it can. */
 export function passwordFormError(pw, confirm, min = FALLBACK_MIN_PASSWORD) {
   const floor = floorOf(min);
