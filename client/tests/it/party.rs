@@ -731,3 +731,99 @@ async fn a_bare_host_saved_before_1_18_still_reaches_a_server_on_12345() {
         .await
         .is_err());
 }
+
+/// Moderation over the wire: a deletion reaches the other clients' screens in
+/// place, a ban closes the member's connection with the reason, refuses their
+/// next join, and is lifted from the ban list.
+#[tokio::test]
+async fn an_admin_deletes_a_message_and_bans_its_author() {
+    let server = start_server(None).await;
+    let (mut owner, sid) = join_owner(&server, "owner").await;
+    let key = rsa_key();
+    let pin = owner.server(sid).unwrap().server_fingerprint.clone();
+    let mut spammer = PartyManager::new();
+    let PartyJoinOutcome::Joining { server_id: bad, .. } = spammer
+        .connect_and_join(&server.address, "spammer", None, &key, Some(&pin))
+        .await
+        .expect("join")
+    else {
+        panic!("a pinned join goes straight through")
+    };
+    pump_until(&mut spammer, "spammer sees #general", |m| {
+        channel_named(m, bad, "general").is_some()
+    })
+    .await;
+    let general = channel_named(&spammer, bad, "general").unwrap();
+    spammer.post(bad, general, "buy now".into()).unwrap();
+    pump_until(&mut owner, "the post arrives", |m| {
+        texts_in(m, sid, general) == ["buy now"] && member_named(m, sid, "spammer").is_some()
+    })
+    .await;
+
+    // Not an admin: refused, and nothing changes.
+    let owner_id = member_named(&owner, sid, "owner").unwrap();
+    pump_until(&mut spammer, "spammer sees the owner", |m| {
+        member_named(m, bad, "owner").is_some()
+    })
+    .await;
+    spammer.remove_member(bad, owner_id, true).unwrap();
+    settle(&mut spammer, bad).await;
+    assert!(server.state.lock().await.is_member(owner_id));
+
+    let seq = owner.server(sid).unwrap().messages[&general][0].seq;
+    owner.delete_message(sid, general, seq).unwrap();
+    for (m, id) in [(&mut owner, sid), (&mut spammer, bad)] {
+        pump_until(m, "the deletion shows", |m| {
+            let thread = &m.server(id).unwrap().messages[&general];
+            thread.len() == 1 && thread[0].is_deleted()
+        })
+        .await;
+    }
+
+    let target = member_named(&owner, sid, "spammer").unwrap();
+    owner.remove_member(sid, target, true).unwrap();
+    pump_until(&mut spammer, "the ban is announced", |m| {
+        matches!(&m.server(bad).unwrap().status,
+            PartyStatus::Rejected(why) if why.contains("banned"))
+    })
+    .await;
+    pump_until(&mut owner, "the member list follows", |m| {
+        member_named(m, sid, "spammer").is_none()
+    })
+    .await;
+
+    let mut again = PartyManager::new();
+    let PartyJoinOutcome::Joining {
+        server_id: retry, ..
+    } = again
+        .connect_and_join(&server.address, "innocent", None, &key, Some(&pin))
+        .await
+        .expect("connect")
+    else {
+        panic!("a pinned join goes straight through")
+    };
+    pump_until(&mut again, "the ban refuses the identity", |m| {
+        matches!(&m.server(retry).unwrap().status,
+            PartyStatus::Rejected(why) if why.contains("banned"))
+    })
+    .await;
+
+    owner.refresh_banned(sid).unwrap();
+    pump_until(&mut owner, "the ban list", |m| {
+        m.server(sid)
+            .unwrap()
+            .banned
+            .as_ref()
+            .is_some_and(|b| b.len() == 1)
+    })
+    .await;
+    owner.unban(sid, target).unwrap();
+    pump_until(&mut owner, "the ban is lifted", |m| {
+        m.server(sid)
+            .unwrap()
+            .banned
+            .as_ref()
+            .is_some_and(|b| b.is_empty())
+    })
+    .await;
+}

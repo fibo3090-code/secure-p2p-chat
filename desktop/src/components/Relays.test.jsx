@@ -25,8 +25,8 @@ afterEach(clearToasts);
 describe("Relays", () => {
   it("says what a relay is and is not", () => {
     render(<Relays />);
-    expect(screen.getByText(/forwards bytes only/)).toBeTruthy();
-    expect(screen.getByText(/end-to-end encrypted and fingerprint-verified/)).toBeTruthy();
+    expect(screen.getByText(/you then see each other.s IP address/)).toBeTruthy();
+    expect(screen.getByText(/stays end-to-end encrypted/)).toBeTruthy();
   });
 
   it("sends pairing to New connection, in relay mode, instead of a second form", async () => {

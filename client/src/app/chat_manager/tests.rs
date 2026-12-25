@@ -519,6 +519,23 @@ async fn connecting_to_a_contact_dials_into_its_existing_conversation() {
         Transport::Relay,
         "an unparsable address must not block the relay fallback"
     );
+
+    // Relay again, by choice: dialling the good address would reveal ours.
+    let mut mgr = ChatManager::new(Config {
+        hide_address_on_relay: true,
+        ..Config::default()
+    });
+    let contact = mgr.add_contact("Bob".into(), Some("127.0.0.1:1".into()), Some(fp), None);
+    {
+        let c = mgr.contacts.get_mut(&contact).unwrap();
+        c.relay_server = Some("127.0.0.1:1".into());
+        c.relay_token = Some("token".into());
+    }
+    let chat = mgr
+        .connect_to_contact(contact, None, &throwaway_key())
+        .await
+        .unwrap();
+    assert_eq!(mgr.chats[&chat].transport, Transport::Relay);
 }
 
 /// A contact with no address, no relay and no live session cannot be reached;

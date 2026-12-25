@@ -137,6 +137,11 @@ pub struct PartyServerConn {
     pub quota: Option<QuotaInfo>,
     /// The server's audit log, newest first (admins only).
     pub audit: Vec<AuditEntry>,
+    /// Who is banned, once asked for and answered (admins only).
+    pub banned: Option<Vec<MemberInfo>>,
+    /// How many messages on screen were deleted since, so a shell can tell that
+    /// a thread changed although it is no longer nor shorter.
+    pub deletions_seen: u64,
     /// Threads whose history was already requested on this connection.
     history_requested: HashSet<Uuid>,
     /// History requests not answered yet, oldest first. `History` does not say
@@ -290,6 +295,8 @@ impl PartyServerConn {
             files: Vec::new(),
             quota: None,
             audit: Vec::new(),
+            banned: None,
+            deletions_seen: 0,
             history_requested: HashSet::new(),
             history_asks: VecDeque::new(),
             history_exhausted: HashSet::new(),
@@ -566,12 +573,52 @@ impl PartyServerConn {
             .saturating_add(pending)
     }
 
+    /// An old message sent again was deleted since: blank it wherever it is
+    /// held. One not loaded here must not be added, or it would land at the end
+    /// of the thread; its page brings it, blanked. `false` for a seq past the
+    /// newest loaded, which is an ordinary arrival.
+    fn apply_deletion(&mut self, env: &Envelope) -> bool {
+        // A page still being completed holds messages not on screen yet.
+        for ask in &mut self.history_asks {
+            if let HistoryWant::Before { got, .. } = &mut ask.want {
+                if ask.thread == env.channel {
+                    if let Some(held) = got.iter_mut().find(|e| e.seq == env.seq) {
+                        held.payload = env.payload.clone();
+                    }
+                }
+            }
+        }
+        let Some(thread) = self.messages.get_mut(&env.channel) else {
+            return false;
+        };
+        if let Some(known) = thread.iter_mut().find(|e| e.seq == env.seq) {
+            known.payload = env.payload.clone();
+            self.deletions_seen += 1;
+            return true;
+        }
+        thread.iter().any(|e| e.seq > env.seq)
+    }
+
     /// Add a page to a thread by seq, keeping unconfirmed sends at the end.
     /// Seq 0 is ours alone (see `Message`), so an envelope carrying it is
     /// dropped. One known-seq set per page keeps it linear (PERF-05), and the
     /// sort runs only when something was added.
     fn merge_history(&mut self, thread: Uuid, page: Vec<Envelope>) {
         let existing = self.messages.entry(thread).or_default();
+        // Deleted while we were away: the copy held here still has the text.
+        let deleted: HashMap<u64, &Envelope> = page
+            .iter()
+            .filter(|e| e.seq != 0 && e.is_deleted())
+            .map(|e| (e.seq, e))
+            .collect();
+        if !deleted.is_empty() {
+            for held in existing.iter_mut().filter(|e| !e.is_deleted()) {
+                if let Some(env) = deleted.get(&held.seq) {
+                    held.payload = env.payload.clone();
+                    self.deletions_seen += 1;
+                }
+            }
+        }
         let mut known: HashSet<u64> = existing.iter().map(|e| e.seq).filter(|&s| s != 0).collect();
         let before = existing.len();
         existing.extend(
@@ -1150,6 +1197,37 @@ impl PartyManager {
             .send(PartyRequest::SetRole { member, role })
     }
 
+    /// Remove a member, and with `ban` refuse their identity from now on
+    /// (admins only).
+    pub fn remove_member(&self, server_id: Uuid, member: Uuid, ban: bool) -> Result<()> {
+        self.conn(server_id)?
+            .send(PartyRequest::RemoveMember { member, ban })
+    }
+
+    /// Lift a ban (admins only), and refresh `PartyServerConn::banned`.
+    pub fn unban(&mut self, server_id: Uuid, member: Uuid) -> Result<()> {
+        self.conn(server_id)?.send(PartyRequest::Unban { member })?;
+        self.refresh_banned(server_id)
+    }
+
+    /// Refresh `PartyServerConn::banned`. Only when the user asks: a server
+    /// from before moderation answers with an error.
+    pub fn refresh_banned(&mut self, server_id: Uuid) -> Result<()> {
+        let conn = self.conn_mut(server_id)?;
+        conn.banned = None;
+        conn.send(PartyRequest::ListBanned)
+    }
+
+    /// Delete one stored message of `thread` (a channel or DM thread id). It
+    /// changes on screen once the server has done it.
+    pub fn delete_message(&self, server_id: Uuid, thread: Uuid, seq: u64) -> Result<()> {
+        if seq == 0 {
+            bail!("this message has not reached the server yet");
+        }
+        self.conn(server_id)?
+            .send(PartyRequest::DeleteMessage { thread, seq })
+    }
+
     /// Refresh `PartyServerConn::files` and `quota`.
     pub fn refresh_files(&self, server_id: Uuid) -> Result<()> {
         let conn = self.conn(server_id)?;
@@ -1446,6 +1524,8 @@ impl PartyManager {
             files: Vec::new(),
             quota: None,
             audit: Vec::new(),
+            banned: None,
+            deletions_seen: 0,
             history_requested: HashSet::new(),
             history_asks: VecDeque::new(),
             history_exhausted: HashSet::new(),
@@ -1598,6 +1678,9 @@ fn apply(conn: &mut PartyServerConn, resp: PartyResponse) {
                 );
                 return;
             }
+            if env.is_deleted() && conn.apply_deletion(&env) {
+                return;
+            }
             let thread = conn.messages.entry(env.channel).or_default();
             // Deduplicate against a racing history page by seq. Confirmed
             // envelopes are in ascending order, so a seq above the newest is new
@@ -1703,6 +1786,7 @@ fn apply(conn: &mut PartyServerConn, resp: PartyResponse) {
         }
         PartyResponse::Quota(quota) => conn.quota = Some(quota),
         PartyResponse::AuditLog(entries) => conn.audit = entries,
+        PartyResponse::Banned(members) => conn.banned = Some(members),
         PartyResponse::Ok(message) => conn.last_notice = Some(message),
     }
 }
@@ -1710,7 +1794,9 @@ fn apply(conn: &mut PartyServerConn, resp: PartyResponse) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use messenger_core::party::{take_history_page, take_newest_history_page, HISTORY_PAGE_BYTES};
+    use messenger_core::party::{
+        take_history_page, take_newest_history_page, DELETED_MESSAGE_TEXT, HISTORY_PAGE_BYTES,
+    };
 
     /// A manager with one server connection wired to test channels.
     struct Fx {
@@ -2771,6 +2857,44 @@ mod tests {
         fx.respond(general(channel));
         serve_history(&mut fx, channel, &all, false);
         assert_eq!(seqs(&fx, channel), (1..=700).collect::<Vec<_>>());
+    }
+
+    /// A deletion reaches a message wherever it is: on screen, in a page still
+    /// being fetched, or not loaded, where it must not show up as a new one.
+    #[test]
+    fn a_deletion_blanks_the_message_it_names_and_adds_none() {
+        let (mut fx, me) = Fx::joined();
+        let channel = Uuid::new_v4();
+        let mut all = stored(channel, me, 1..=450);
+        let gone = |seq| envelope(channel, me, seq, DELETED_MESSAGE_TEXT);
+        fx.respond(general(channel));
+        serve_history(&mut fx, channel, &all, false);
+
+        fx.respond(PartyResponse::Message(gone(10)));
+        fx.respond(PartyResponse::Message(gone(300)));
+        assert_eq!(seqs(&fx, channel), (251..=450).collect::<Vec<_>>());
+        let blanked = |fx: &Fx| -> Vec<u64> {
+            let thread = fx.thread(channel).iter();
+            thread.filter(|e| e.is_deleted()).map(|e| e.seq).collect()
+        };
+        assert_eq!(blanked(&fx), vec![300]);
+
+        // Half of the earlier page is here when one of its messages goes.
+        earlier(&mut fx, channel);
+        fx.sent();
+        fx.respond(PartyResponse::History(all[50..150].to_vec()));
+        fx.respond(PartyResponse::Message(gone(60)));
+        serve_history(&mut fx, channel, &all, false);
+        assert_eq!(seqs(&fx, channel), (51..=450).collect::<Vec<_>>());
+        assert_eq!(blanked(&fx), vec![60, 300]);
+
+        // Deleted while we were away: only the page after the reconnect says so.
+        all[399] = gone(400);
+        fx.conn_mut().history_requested.clear();
+        fx.respond(general(channel));
+        serve_history(&mut fx, channel, &all, false);
+        assert_eq!(blanked(&fx), vec![60, 300, 400]);
+        assert_eq!(fx.conn().deletions_seen, 2);
     }
 
     /// Retention removes a thread's first messages: asking for them settles

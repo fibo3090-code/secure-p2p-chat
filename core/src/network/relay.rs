@@ -134,6 +134,17 @@ struct PendingRelay {
 
 type PendingMap = Arc<Mutex<HashMap<String, PendingRelay>>>;
 
+/// Where and how to meet a peer through a relay.
+#[derive(Debug, Clone)]
+pub struct RelayRoute {
+    pub server: String,
+    pub token: String,
+    /// Always stay bridged: register without the punch capability, so neither
+    /// side is sent the other's public or LAN address (PRIV-03). One side
+    /// asking is enough, since the server only punches when both can.
+    pub hide_address: bool,
+}
+
 /// How the rendezvous ended up connecting the two peers.
 #[derive(Debug)]
 enum RelayStream {
@@ -225,8 +236,7 @@ pub async fn serve_relay(listener: TcpListener, wait_timeout: Duration) -> Resul
 
 #[allow(clippy::too_many_arguments)]
 pub async fn run_host_session_via_relay(
-    relay_server: &str,
-    token: &str,
+    route: &RelayRoute,
     privkey: rsa::PrivateKey,
     to_app_tx: tokio::sync::mpsc::UnboundedSender<crate::types::SessionEvent>,
     from_app_rx: tokio::sync::mpsc::UnboundedReceiver<crate::core::ProtocolMessage>,
@@ -235,10 +245,8 @@ pub async fn run_host_session_via_relay(
     chat_id: uuid::Uuid,
     connection_password: Option<String>,
 ) -> Result<()> {
-    let (mut stream, peer_label) = label_stream(
-        connect_to_relay(relay_server, token, true).await?,
-        relay_server,
-    );
+    let (mut stream, peer_label) =
+        label_stream(connect_to_relay(route, true).await?, &route.server);
     crate::network::session::run_host_session_over_stream(
         &mut stream,
         peer_label,
@@ -257,8 +265,7 @@ pub async fn run_host_session_via_relay(
 
 #[allow(clippy::too_many_arguments)]
 pub async fn run_client_session_via_relay(
-    relay_server: &str,
-    token: &str,
+    route: &RelayRoute,
     privkey: rsa::PrivateKey,
     to_app_tx: tokio::sync::mpsc::UnboundedSender<crate::types::SessionEvent>,
     from_app_rx: tokio::sync::mpsc::UnboundedReceiver<crate::core::ProtocolMessage>,
@@ -267,10 +274,8 @@ pub async fn run_client_session_via_relay(
     chat_id: uuid::Uuid,
     connection_password: Option<String>,
 ) -> Result<()> {
-    let (mut stream, peer_label) = label_stream(
-        connect_to_relay(relay_server, token, false).await?,
-        relay_server,
-    );
+    let (mut stream, peer_label) =
+        label_stream(connect_to_relay(route, false).await?, &route.server);
     crate::network::session::run_client_session_over_stream(
         &mut stream,
         peer_label,
@@ -300,8 +305,9 @@ fn label_stream(stream: RelayStream, relay_server: &str) -> (TcpStream, String) 
     }
 }
 
-async fn connect_to_relay(relay_server: &str, token: &str, as_host: bool) -> Result<RelayStream> {
-    connect_to_relay_with(relay_server, token, as_host, !punching_disabled_by_env()).await
+async fn connect_to_relay(route: &RelayRoute, as_host: bool) -> Result<RelayStream> {
+    let try_punch = !route.hide_address && !punching_disabled_by_env();
+    connect_to_relay_with(&route.server, &route.token, as_host, try_punch).await
 }
 
 /// Errors from one registration attempt, split by whether legacy mode could help.

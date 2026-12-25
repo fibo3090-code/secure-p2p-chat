@@ -47,6 +47,17 @@ predate tagged releases.
 - A name a peer chose for themselves is marked as such ("Name chosen by them")
   until a saved contact confirms it.
 
+- Communities can be moderated. Admins can remove a member, ban one (and lift the
+  ban), and delete messages from lower roles in a channel; everyone can delete
+  their own messages. A deleted message leaves "Message deleted" in its place and
+  takes the file it shared with it. An older app shows `[message deleted]` for new
+  deletions, and needs a restart to see those of messages already on its screen.
+
+- **Hide my IP address behind relays** (Settings; `:set hide-ip on` in the terminal
+  client): everything goes through the relay, so the other person never sees your
+  address. The Relays page used to suggest this was always the case; it now says
+  that a relay connects you directly when it can.
+
 ### Changed
 
 - A key accepted automatically (the auto-trust setting), without anyone
@@ -64,6 +75,12 @@ predate tagged releases.
 
 ### Security
 
+- A community refuses a username or channel name that can be mistaken for an
+  existing one (`аdmin` with a Cyrillic letter, `Élodie` and `élodie`).
+- A member can no longer push entries out of a community's activity log by sharing
+  and deleting their own files, and the stored log is limited in size.
+- Being refused by a community for another reason than its password no longer makes
+  the app forget that password.
 - No safety code is shown for a connection where it could have been made to
   match: with a 1.16 peer, or when someone on the network pretends the other side
   is one. The prompt says so and asks for the whole fingerprint. It used to show

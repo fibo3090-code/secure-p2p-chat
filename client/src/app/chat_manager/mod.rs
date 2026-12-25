@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::core::ProtocolMessage;
 use crate::network::{
     generate_relay_token, run_client_session_direct_or_relay, run_client_session_via_relay,
-    run_host_session, run_host_session_via_relay,
+    run_host_session, run_host_session_via_relay, RelayRoute,
 };
 use crate::transfer::IncomingFileSync;
 use crate::types::*;

@@ -25,6 +25,9 @@ pub struct Dispatch {
     /// or write, up to `MAX_PARTY_FILE_BYTES`), which produces further replies
     /// of its own. Deciding *whether* it may happen stays here.
     pub deferred: Option<Deferred>,
+    /// A member who was just removed: the runtime tells their connections
+    /// `reason` and closes them.
+    pub evict: Option<(Uuid, &'static str)>,
 }
 
 /// I/O the runtime performs once the state lock is released.
@@ -313,6 +316,11 @@ pub fn handle_request(state: &mut PartyState, conn: &mut ConnState, req: PartyRe
             join(state, conn, &username, password.as_deref())
         }
         (None, _) => Dispatch::error("join required"),
+        // Removed since: the connection is being closed, and answers nothing
+        // more (a non-member would otherwise read as a guest).
+        (Some(member), _) if !state.is_member(member) => {
+            Dispatch::error("you are no longer a member of this server")
+        }
         (Some(member), req) => handle_member_request(state, conn, member, req),
     }
 }
@@ -371,6 +379,9 @@ fn write_cost(req: &PartyRequest) -> Option<usize> {
         | PartyRequest::SetChannelAccess { .. }
         | PartyRequest::SetRole { .. }
         | PartyRequest::DeleteFile { .. }
+        | PartyRequest::RemoveMember { .. }
+        | PartyRequest::Unban { .. }
+        | PartyRequest::DeleteMessage { .. }
         | PartyRequest::SetFilePermissions { .. } => Some(0),
         _ => None,
     }
@@ -385,6 +396,7 @@ fn is_listing(req: &PartyRequest) -> bool {
             | PartyRequest::ListFiles
             | PartyRequest::ListFilesPage { .. }
             | PartyRequest::FetchAuditLog { .. }
+            | PartyRequest::ListBanned
     )
 }
 
@@ -519,6 +531,55 @@ fn handle_member_request(
             },
             Err(e) => Dispatch::error(e),
         },
+        PartyRequest::RemoveMember {
+            member: target,
+            ban,
+        } => match state.remove_member(member, target, ban) {
+            Ok(msg) => Dispatch {
+                replies: vec![
+                    PartyResponse::Members(state.members()),
+                    PartyResponse::Channels(state.channels_for(member)),
+                    PartyResponse::Ok(msg),
+                ],
+                broadcast: vec![
+                    PartyResponse::Members(state.members()),
+                    PartyResponse::DirectoryChanged,
+                ],
+                evict: Some((
+                    target,
+                    if ban {
+                        "you are banned from this server"
+                    } else {
+                        "an admin removed you from this server"
+                    },
+                )),
+                ..Dispatch::default()
+            },
+            Err(e) => Dispatch::error(e),
+        },
+        PartyRequest::Unban { member: target } => Dispatch::outcome(state.unban(member, target)),
+        PartyRequest::ListBanned => match state.banned(member) {
+            Ok(list) => Dispatch::reply(PartyResponse::Banned(list)),
+            Err(e) => Dispatch::error(e),
+        },
+        PartyRequest::DeleteMessage { thread, seq } => {
+            match state.delete_message(member, thread, seq) {
+                Ok((env, peer)) => {
+                    let updated = PartyResponse::Message(env.clone());
+                    let mut out = match peer {
+                        Some(peer) => Dispatch {
+                            directed: dm_delivery(member, peer, env),
+                            ..Dispatch::default()
+                        },
+                        None => channel_fanout(state, env),
+                    };
+                    // Not a post: the requester gets the envelope, no ack.
+                    out.replies = vec![updated];
+                    out
+                }
+                Err(e) => Dispatch::error(e),
+            }
+        }
         PartyRequest::ListFiles => Dispatch::reply(PartyResponse::Files(state.files_for(member))),
         PartyRequest::ListFilesPage { offset } => {
             let (files, next) = state.files_page(member, offset as usize);

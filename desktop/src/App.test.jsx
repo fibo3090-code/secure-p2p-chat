@@ -193,7 +193,7 @@ describe("App — navigation", () => {
     expect(screen.getByRole("navigation", { name: "Primary" })).toBeTruthy();
 
     await userEvent.click(screen.getByRole("button", { name: "Relays" }));
-    expect(await screen.findByText(/blind broker/)).toBeTruthy();
+    expect(await screen.findByText(/puts the two of you in touch/)).toBeTruthy();
   });
 });
 

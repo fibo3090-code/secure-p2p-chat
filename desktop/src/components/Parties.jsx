@@ -3,7 +3,7 @@
 // (party_* commands) and refreshed on the `party-updated` event.
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../lib/Icon.jsx";
-import { cx, Avatar, Button, ConfirmDialog, FormError, Input, PasswordInput, Page } from "./ui.jsx";
+import { cx, Avatar, Button, ConfirmDialog, FormError, Input, Modal, PasswordInput, Page } from "./ui.jsx";
 import { DaySeparator, LinkifiedText } from "./Messages.jsx";
 import { api, onBridge, fmtDay, fmtTime, friendlyError } from "../lib/bridge.js";
 import { localizeBackend, humanizeOsError } from "../lib/backendText.js";
@@ -290,11 +290,12 @@ function sameDay(a, b) {
 // Every `party-updated` brings new objects for the same messages; compare what
 // they say, or each arrival re-rendered the whole thread.
 function messageRowsEqual(a, b) {
-  return a.onDownload === b.onDownload && a.downloading === b.downloading &&
+  return a.onDownload === b.onDownload && a.onDelete === b.onDelete &&
+    a.downloading === b.downloading &&
     Object.keys(b.m).every((k) => a.m[k] === b.m[k]);
 }
 
-const MessageRow = memo(function MessageRow({ m, onDownload, downloading }) {
+const MessageRow = memo(function MessageRow({ m, onDownload, downloading, onDelete }) {
   const { t } = useT();
   const mine = m.from_me;
   const isFile = m.kind === "file";
@@ -303,7 +304,12 @@ const MessageRow = memo(function MessageRow({ m, onDownload, downloading }) {
       <div className="msg-bubble">
         {/* Left/right is a visual cue only; say who wrote it. */}
         {mine ? <span className="sr-only">{t("You: ")}</span> : <span className="msg-author">{m.sender_name}</span>}
-        {isFile ? (
+        {m.deleted ? (
+          <>
+            <span className="msg-text party-deleted">{t("Message deleted")}</span>
+            <span className="msg-meta-spacer" aria-hidden="true" />
+          </>
+        ) : isFile ? (
           // A download is a round trip to the community server, so the click
           // must visibly do something — without this the button looked inert
           // and invited repeat clicks that each queued another request.
@@ -323,6 +329,13 @@ const MessageRow = memo(function MessageRow({ m, onDownload, downloading }) {
         )}
         <span className={cx("msg-meta", isFile && "is-below")}><time>{fmtTime(m.timestamp)}</time></span>
       </div>
+      {m.can_delete && (
+        <span className="party-rowacts">
+          <button title={t("Delete this message")} aria-label={t("Delete this message")} onClick={() => onDelete(m)}>
+            <Icon name="trash" size={13} />
+          </button>
+        </span>
+      )}
     </div>
   );
 }, messageRowsEqual);
@@ -352,6 +365,8 @@ export function Parties() {
   const [view, setView] = useState("chat");          // chat | drive | audit
   const [accessFor, setAccessFor] = useState(null);  // channel being edited, or "new"
   const [deleteCh, setDeleteCh] = useState(null);    // channel whose deletion is being confirmed
+  const [deleteMsg, setDeleteMsg] = useState(null);  // message whose deletion is being confirmed
+  const [removing, setRemoving] = useState(null);    // member the remove dialog is about
   const [permsFor, setPermsFor] = useState(null);    // file whose grants are being edited
   const [shareFor, setShareFor] = useState(null);    // file being re-shared elsewhere
   const scrollRef = useRef(null);
@@ -363,7 +378,7 @@ export function Parties() {
   // undid a click on "Shared files" made in between.
   const prevSid = useRef(null);
   useEffect(() => {
-    if (prevSid.current && prevSid.current !== sid) { setView("chat"); setDeleteCh(null); }
+    if (prevSid.current && prevSid.current !== sid) { setView("chat"); setDeleteCh(null); setDeleteMsg(null); }
     prevSid.current = sid;
   }, [sid]);
 
@@ -595,6 +610,22 @@ export function Parties() {
     catch (e) { toast(friendlyError(e), "error"); }
   }
 
+  async function removeMember(ban) {
+    if (!server || !removing) return;
+    try {
+      await api.partyRemoveMember(server.id, removing.id, ban);
+      if (dm === removing.id) setDm(null);
+      setRemoving(null);
+      loadServers();
+    } catch (e) { toast(friendlyError(e), "error"); }
+  }
+
+  async function deleteMessage(m) {
+    if (!server) return;
+    try { await api.partyDeleteMessage(server.id, m.thread, m.seq); loadMsgs(); }
+    catch (e) { toast(friendlyError(e), "error"); }
+  }
+
   // Re-share a file into another channel or DM. The bytes are already on the
   // server, so this is a reference rather than an upload.
   async function shareFile(f, dest) {
@@ -771,6 +802,14 @@ export function Parties() {
                   ))}
                 </select>
               )}
+              {assignableRoles(server?.my_role, m).length > 0 && (
+                <span className="party-rowacts">
+                  <button title={t("Remove {name}", { name: m.username })} aria-label={t("Remove {name}", { name: m.username })}
+                    onClick={() => setRemoving(m)}>
+                    <Icon name="x" size={13} />
+                  </button>
+                </span>
+              )}
             </div>
           ))}
         </div>
@@ -887,7 +926,7 @@ export function Parties() {
                 {msgs.slice(-shown).map((m, i, page) => (
                   <Fragment key={m.seq || `pending-${page.length - i}`}>
                     {!sameDay(page[i - 1]?.timestamp, m.timestamp) && <DaySeparator day={fmtDay(m.timestamp)} />}
-                    <MessageRow m={m} onDownload={onDownload}
+                    <MessageRow m={m} onDownload={onDownload} onDelete={setDeleteMsg}
                       downloading={!!(m.hash && downloading[m.hash])} />
                   </Fragment>
                 ))}
@@ -927,6 +966,24 @@ export function Parties() {
           {t("The channel, its messages and its files are deleted for every member. This can't be undone.")}
         </ConfirmDialog>
       )}
+
+      {deleteMsg && (
+        <ConfirmDialog title={t("Delete this message")} confirmLabel={t("Delete")}
+          onClose={() => setDeleteMsg(null)} onConfirm={() => deleteMessage(deleteMsg)}>
+          {t("Everyone sees “Message deleted” in its place. This can't be undone.")}
+        </ConfirmDialog>
+      )}
+
+      <Modal open={!!removing} onClose={() => setRemoving(null)} icon="alert" tone="warn"
+        title={t("Remove {name}", { name: removing?.username || "" })}>
+        <p className="creator-lead">{t("They are disconnected and lose their role and private channels. Their messages stay.")}</p>
+        <p className="creator-lead">{t("Removed, they can join again. Banned, this identity is refused, but on a server without a password someone can still return with a new one.")}</p>
+        <div className="modal-actions">
+          <Button variant="ghost" onClick={() => setRemoving(null)}>{t("Cancel")}</Button>
+          <Button variant="ghost" onClick={() => removeMember(false)}>{t("Remove")}</Button>
+          <Button variant="danger" onClick={() => removeMember(true)}>{t("Ban")}</Button>
+        </div>
+      </Modal>
 
       {permsFor && (
         <FilePermissionsDialog server={server} file={permsFor}

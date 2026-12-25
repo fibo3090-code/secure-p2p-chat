@@ -136,8 +136,9 @@ The Tauri 2 desktop app (`p2pem-desktop`) adds a system-webview + IPC surface:
   filtered networks). The punch hello tag is derived from the rendezvous
   token and the sender's role (so a stranger cannot reflect a peer's hello
   back to claim the punched socket) and is pairing hygiene only — authentication is still the v3
-  handshake + TOFU on whichever socket wins. `P2PEM_NO_HOLEPUNCH=1` forces
-  the bridged path. Punching also reveals each peer's public *and* LAN
+  handshake + TOFU on whichever socket wins. The setting "Hide my IP address
+  behind relays" (`Config::hide_address_on_relay`, or `P2PEM_NO_HOLEPUNCH=1`)
+  forces the bridged path; one side asking is enough. Punching also reveals each peer's public *and* LAN
   endpoint to the other (the relay already saw both source addresses)
 - Multi-address invites embed **both** the external and the LAN address when
   UPnP is enabled, so a shared invite reveals the private LAN IP alongside the

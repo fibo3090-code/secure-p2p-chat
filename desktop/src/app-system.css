@@ -1002,6 +1002,9 @@ input[type="password"]::-ms-reveal,input[type="password"]::-ms-clear{display:non
 .party-rowacts{flex:none;display:flex;gap:1px}
 .party-rowacts button{display:grid;place-items:center;width:24px;height:24px;border-radius:var(--r-sm);color:var(--faint)}
 .party-rowacts button:hover{background:var(--s3);color:var(--text)}
+.msg-row>.party-rowacts{align-self:center;margin:0 4px}
+.msg-row.is-mine>.party-rowacts{order:-1}
+.party-deleted{font-style:italic;opacity:.75}
 .party-rolesel{transition:border-color .13s,background-color .13s;
   max-width:88px;text-transform:capitalize}
 

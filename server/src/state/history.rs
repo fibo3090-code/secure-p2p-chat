@@ -83,6 +83,13 @@ impl History {
         self.resident.range(start..)
     }
 
+    /// Put `env` in place of the resident envelope with its seq, if any.
+    pub(super) fn replace(&mut self, env: &Envelope) {
+        if let Ok(i) = self.resident.binary_search_by_key(&env.seq, |e| e.seq) {
+            self.resident[i] = env.clone();
+        }
+    }
+
     /// Resident envelopes from the newest back. A full page of them is always
     /// resident ([`RESIDENT_HISTORY`]), unless the thread is shorter.
     pub(super) fn newest_first(&self) -> impl Iterator<Item = &Envelope> {
