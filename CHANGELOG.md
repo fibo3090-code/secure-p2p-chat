@@ -15,6 +15,9 @@ predate tagged releases.
 > changed (protocol v6), and an updated client refuses to answer a host on 1.18 or
 > older that asks for one. Connections without a password are unaffected.
 >
+> **Versions 1.16 and older can no longer connect**, to a person or to a
+> community. Everyone needs 1.17 or later.
+>
 > **Going back to an older version:** once a conversation has more than about
 > 60 messages, your history is stored in a new format that 1.18 and older
 > refuse to open. They say so and change nothing. If you then let the older
@@ -97,10 +100,9 @@ predate tagged releases.
   it restarts, and an ownership token is not spent on a claim it could not save.
 - Being refused by a community for another reason than its password no longer makes
   the app forget that password.
-- No safety code is shown for a connection where it could have been made to
-  match: with a 1.16 peer, or when someone on the network pretends the other side
-  is one. The prompt says so and asks for the whole fingerprint. It used to show
-  the code as usual, next to a notification that vanished after four seconds.
+- Connections with versions 1.16 and older are refused, with a message saying the
+  other side must be updated. Someone on the network could pretend the other side
+  was one, and then make both safety codes match.
 - The proof of a connection password is slow to guess from (Argon2id).
 - Identity proofs sign the whole key exchange, so altering its negotiation on the
   path breaks the connection.

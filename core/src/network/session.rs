@@ -118,6 +118,23 @@ impl std::fmt::Display for PasswordRefused {
 
 impl std::error::Error for PasswordRefused {}
 
+/// The peer speaks a protocol from before [`MIN_PROTOCOL_VERSION`]. Typed for the
+/// same reason as [`PasswordRefused`]. The desktop app matches this sentence
+/// (`backendText.js`) to translate it.
+#[derive(Debug)]
+struct PeerTooOld;
+
+impl std::fmt::Display for PeerTooOld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "The other side runs a version of the app that is too old to connect securely \
+             (1.16 or earlier). It must be updated to 1.17 or later.",
+        )
+    }
+}
+
+impl std::error::Error for PeerTooOld {}
+
 /// Everything the host does before the peer is shown to the user: the
 /// handshake, then the optional password gate inside the tunnel.
 async fn host_preamble<S>(
@@ -227,6 +244,10 @@ pub async fn run_host_session(
                         if e.downcast_ref::<PasswordRefused>().is_some() {
                             let _ = to_app_tx.send(SessionEvent::Warning(format!(
                                 "Refused a connection from {addr}: wrong connection password"
+                            )));
+                        } else if e.downcast_ref::<PeerTooOld>().is_some() {
+                            let _ = to_app_tx.send(SessionEvent::Warning(format!(
+                                "Refused a connection from {addr}: their app is too old (1.16 or earlier) and must be updated"
                             )));
                         }
                         tracing::info!("Incoming handshake from {} failed: {}", addr, e);
@@ -421,9 +442,6 @@ pub struct EstablishedTunnel {
     /// Signature scheme negotiated for identity proofs; varies by peer version, so
     /// diagnostics report it.
     pub signature_scheme: SignatureScheme,
-    /// Whether the client committed to its ephemeral key first (both peers v4+). Without
-    /// it a MITM can grind keys until both SAS codes match, so the SAS is a weak check.
-    pub sas_committed: bool,
     /// The protocol version the peer announced. The connection-password gate
     /// reads it: from [`PASSWORD_PROOF_VERSION`] the password is proved, never
     /// sent.
@@ -431,16 +449,10 @@ pub struct EstablishedTunnel {
 }
 
 impl EstablishedTunnel {
-    /// The safety code to show, or an empty string when this handshake had no
-    /// commitment. Any path attacker can force that by announcing v3 to both
-    /// ends, and can then search for a key that makes both codes match — so the
-    /// code is withheld and the UIs ask for the full fingerprint instead.
+    /// The safety code to show. Sound because every handshake is committed: see
+    /// [`MIN_PROTOCOL_VERSION`].
     pub(crate) fn safety_code(&self) -> String {
-        if self.sas_committed {
-            crate::core::derive_sas(&self.transport_aad)
-        } else {
-            String::new()
-        }
+        crate::core::derive_sas(&self.transport_aad)
     }
 }
 
@@ -508,8 +520,10 @@ pub fn password_proof(password: &str, transcript: &[u8]) -> [u8; 32] {
     out
 }
 
-/// First protocol version in which the client commits to its ephemeral key.
-pub const SAS_COMMITMENT_VERSION: u32 = 4;
+/// Oldest protocol accepted: v4 (app 1.17), the first in which the client commits to
+/// its ephemeral key. Versions are announced in clear, so while v3 was accepted anyone
+/// on the path could force it and search for a key that made both safety codes match.
+pub const MIN_PROTOCOL_VERSION: u32 = 4;
 
 /// Domain separator for the ephemeral-key commitment.
 const COMMITMENT_LABEL: &[u8] = b"p2pem-v4-ephemeral-commitment";
@@ -660,18 +674,16 @@ fn peer_role_name(us: NonceRole) -> &'static str {
     }
 }
 
-/// Check the peer's plaintext version packet, refusing anything before v3.
+/// Check the peer's plaintext version packet, refusing anything before
+/// [`MIN_PROTOCOL_VERSION`].
 fn check_peer_version(bytes: &[u8], us: NonceRole) -> Result<u32> {
     let raw: [u8; 4] = bytes
         .try_into()
         .map_err(|_| anyhow!("Invalid version packet length"))?;
     let version = u32::from_be_bytes(raw);
-    if version < 3 {
-        return Err(anyhow!(
-            "{} version {} too old (need v3+)",
-            peer_role_name(us),
-            version
-        ));
+    if version < MIN_PROTOCOL_VERSION {
+        tracing::warn!("{} protocol version {version} refused", peer_role_name(us));
+        return Err(PeerTooOld.into());
     }
     tracing::debug!("{} protocol version: {}", peer_role_name(us), version);
     Ok(version)
@@ -870,7 +882,6 @@ impl TunnelKeys {
         self,
         peer: &IdentityProof,
         scheme: SignatureScheme,
-        sas_committed: bool,
         peer_version: u32,
     ) -> Result<EstablishedTunnel> {
         // Parsed by the same strict decoder `verify_identity_proof` used, so
@@ -883,7 +894,6 @@ impl TunnelKeys {
             cipher: self.cipher,
             transport_aad: self.transport_aad,
             signature_scheme: scheme,
-            sas_committed,
             peer_version,
         })
     }
@@ -892,7 +902,7 @@ impl TunnelKeys {
 /// Host side of the handshake: version exchange, X25519 ephemeral exchange, session-key
 /// derivation, and the encrypted, transcript-bound identity-proof exchange. The caller
 /// applies trust policy and runs the message loop. Wire order (the client mirrors it):
-/// version, (v4: client commitment), ephemeral, schemes, proof.
+/// version, client commitment, ephemeral, schemes, proof.
 pub async fn host_handshake<S>(
     stream: &mut S,
     privkey: &RsaPrivateKey,
@@ -921,22 +931,15 @@ where
     let client_version = recv_packet_with_timeout(stream).await?;
     let peer_version = check_peer_version(&client_version, US)?;
     let version = negotiated_version(&host_version, peer_version);
-    let committed = version >= SAS_COMMITMENT_VERSION;
 
-    // v4: the client's commitment arrives before we reveal anything, so it
-    // cannot choose its key with ours in hand.
-    let commitment = if committed {
-        Some(recv_packet_with_timeout(stream).await?)
-    } else {
-        None
-    };
+    // The client's commitment arrives before we reveal anything, so it cannot
+    // choose its key with ours in hand.
+    let commitment = recv_packet_with_timeout(stream).await?;
 
     let (host_secret, host_public) = generate_ephemeral_keypair();
     send_packet(stream, host_public.as_bytes()).await?;
     let (client_ephemeral, client_public) = recv_peer_ephemeral(stream).await?;
-    if let Some(commitment) = commitment {
-        check_commitment(&commitment, &client_ephemeral)?;
-    }
+    check_commitment(&commitment, &client_ephemeral)?;
 
     let schemes = negotiate_schemes(stream, US).await?;
     let scheme = schemes.selected;
@@ -964,7 +967,7 @@ where
     send_identity_proof(stream, &keys, privkey, &ours, chat_id, scheme).await?;
     let theirs = digest(NonceRole::Client, &client_ephemeral);
     let client_proof = recv_identity_proof(stream, &keys, &theirs, scheme, US).await?;
-    keys.established(&client_proof, scheme, committed, peer_version)
+    keys.established(&client_proof, scheme, peer_version)
 }
 
 /// Client side of the handshake; mirror of [`host_handshake`]. The host proves its
@@ -997,13 +1000,10 @@ where
     let peer_version = check_peer_version(&host_version, US)?;
     send_packet(stream, &client_version).await?;
     let version = negotiated_version(&client_version, peer_version);
-    let committed = version >= SAS_COMMITMENT_VERSION;
 
     let (client_secret, client_public) = generate_ephemeral_keypair();
-    if committed {
-        // Bind ourselves to this key before the host reveals its own.
-        send_packet(stream, &ephemeral_commitment(client_public.as_bytes())).await?;
-    }
+    // Bind ourselves to this key before the host reveals its own.
+    send_packet(stream, &ephemeral_commitment(client_public.as_bytes())).await?;
     let (host_ephemeral, host_public) = recv_peer_ephemeral(stream).await?;
     send_packet(stream, client_public.as_bytes()).await?;
 
@@ -1033,7 +1033,7 @@ where
     let host_proof = recv_identity_proof(stream, &keys, &theirs, scheme, US).await?;
     let ours = digest(US, client_public.as_bytes());
     send_identity_proof(stream, &keys, privkey, &ours, chat_id, scheme).await?;
-    keys.established(&host_proof, scheme, committed, peer_version)
+    keys.established(&host_proof, scheme, peer_version)
 }
 
 /// Constant-time password comparison, so a wrong connection password cannot be
@@ -1996,30 +1996,33 @@ mod tests {
         );
     }
 
-    /// The version goes on the wire as a plaintext big-endian u32, and it is
-    /// the one thing an older peer reads before deciding how to talk to us.
-    /// Two peers built from the same code agree on any value, so only a known
-    /// answer catches it drifting: big-endian, high bytes zero, equal to
-    /// `PROTOCOL_VERSION` (bump that, not this encoding, to change it).
     /// The plaintext version check is the first thing either side does, and
-    /// the downgrade floor: anything before v3 (no ECDH-first handshake) is
-    /// refused, naming the other side from our role, while v3 and the current
-    /// version pass. A packet that is not exactly four bytes is refused too.
+    /// the downgrade floor: anything before v4 (no key commitment, so no sound
+    /// safety code) is refused with a reason a user can act on, while v4 and
+    /// the current version pass. A packet that is not exactly four bytes is
+    /// refused too.
     #[test]
-    fn peers_before_v3_are_refused_and_named() {
+    fn peers_before_the_key_commitment_are_refused() {
         let packet = |v: u32| v.to_be_bytes();
-        for (us, them) in [(NonceRole::Host, "Client"), (NonceRole::Client, "Host")] {
-            let err = check_peer_version(&packet(2), us).unwrap_err().to_string();
-            assert_eq!(err, format!("{them} version 2 too old (need v3+)"));
-            assert_eq!(check_peer_version(&packet(3), us).unwrap(), 3);
-            let current = PROTOCOL_VERSION as u32;
-            assert_eq!(check_peer_version(&packet(current), us).unwrap(), current);
-            for bad in [&[0u8, 0, 3][..], &[0, 0, 0, 3, 0]] {
+        for us in [NonceRole::Host, NonceRole::Client] {
+            for old in 0..=3 {
+                let err = check_peer_version(&packet(old), us).unwrap_err();
+                assert!(err.downcast_ref::<PeerTooOld>().is_some(), "v{old}: {err}");
+            }
+            for ok in [4, PROTOCOL_VERSION as u32] {
+                assert_eq!(check_peer_version(&packet(ok), us).unwrap(), ok);
+            }
+            for bad in [&[0u8, 0, 4][..], &[0, 0, 0, 4, 0]] {
                 assert!(check_peer_version(bad, us).is_err(), "{bad:?} accepted");
             }
         }
     }
 
+    /// The version goes on the wire as a plaintext big-endian u32, and it is
+    /// the one thing an older peer reads before deciding how to talk to us.
+    /// Two peers built from the same code agree on any value, so only a known
+    /// answer catches it drifting: big-endian, high bytes zero, equal to
+    /// `PROTOCOL_VERSION` (bump that, not this encoding, to change it).
     #[test]
     fn our_version_goes_on_the_wire_as_a_big_endian_u32() {
         let v = PROTOCOL_VERSION as u32;
@@ -2709,7 +2712,7 @@ mod tests {
         drop(peer_stream);
     }
 
-    /// A hand-rolled v3 exchange: both sides derive the same key from the transcript
+    /// A hand-rolled exchange (no commitment or schemes): both sides derive the same key from the transcript
     /// `HostVersion || ClientVersion || HostEphemeral || ClientEphemeral`, and each
     /// decrypts the other's identity proof under the identity-proof AAD.
     #[tokio::test]
@@ -3058,51 +3061,38 @@ mod tests {
         (host.await.unwrap(), client)
     }
 
-    /// CRYPTO-02: two current peers use the commitment, and agree on the SAS.
+    /// CRYPTO-02: two current peers agree on the safety code. That the commitment
+    /// is checked is `a_client_that_breaks_its_commitment_is_refused`.
     #[tokio::test]
-    async fn current_peers_commit_to_their_ephemeral_keys() {
+    async fn current_peers_agree_on_the_safety_code() {
         let (host, client) = handshake_pair(PROTOCOL_VERSION as u32, PROTOCOL_VERSION as u32).await;
         let (host, client) = (host.unwrap(), client.unwrap());
-        assert!(host.sas_committed && client.sas_committed);
-        assert_eq!(
-            crate::core::derive_sas(&host.transport_aad),
-            crate::core::derive_sas(&client.transport_aad)
-        );
+        assert_eq!(host.safety_code(), client.safety_code());
+        assert!(!host.safety_code().is_empty());
     }
 
-    /// A v3 peer on either side still connects, without the commitment, which both
-    /// sides report so the UI can warn that the code is weak.
+    /// CRYPTO-02: a v3 peer has no commitment, and anyone on the path can announce v3
+    /// for a newer one. The current side refuses it, in either role, before it sends or
+    /// accepts a key.
     #[tokio::test]
-    async fn a_v3_peer_still_connects_but_without_the_commitment() {
-        for (h, c) in [(3, PROTOCOL_VERSION as u32), (PROTOCOL_VERSION as u32, 3)] {
-            let (host, client) = handshake_pair(h, c).await;
-            let (host, client) = (host.unwrap(), client.unwrap());
-            assert!(
-                !host.sas_committed && !client.sas_committed,
-                "host v{h}, client v{c}"
-            );
-            assert_eq!(
-                crate::core::derive_sas(&host.transport_aad),
-                crate::core::derive_sas(&client.transport_aad)
-            );
-        }
-    }
-
-    /// CRYPTO-02, the half the UI sees: a peer without the commitment — or someone on
-    /// the path announcing v3 for it — gets no safety code to compare, because that
-    /// code can be made to match. Both prompts carry what `safety_code` returns.
-    #[tokio::test]
-    async fn an_uncommitted_peer_is_shown_no_safety_code() {
-        for (peer_version, shown) in [(PROTOCOL_VERSION as u32, true), (3, false)] {
-            let (host, client) = handshake_pair(PROTOCOL_VERSION as u32, peer_version).await;
-            let (host, client) = (host.unwrap(), client.unwrap());
-            assert_eq!(!client.safety_code().is_empty(), shown);
-            let SessionEvent::NewConnection { sas, .. } =
-                new_connection_prompt("peer".into(), &host)
-            else {
-                panic!("not a prompt");
+    async fn a_v3_peer_is_refused_before_any_key_is_exchanged() {
+        let privkey = generate_rsa_keypair(RSA_KEY_BITS).unwrap();
+        for us in [NonceRole::Host, NonceRole::Client] {
+            let (mut ours, mut wire) = tokio::io::duplex(1 << 16);
+            send_packet(&mut wire, &3u32.to_be_bytes()).await.unwrap();
+            let id = uuid::Uuid::new_v4();
+            let result = match us {
+                NonceRole::Host => host_handshake(&mut ours, &privkey, id).await,
+                NonceRole::Client => client_handshake(&mut ours, &privkey, id).await,
             };
-            assert_eq!(!sas.is_empty(), shown, "peer v{peer_version}");
+            let err = result.err().expect("a v3 peer was accepted");
+            assert!(err.downcast_ref::<PeerTooOld>().is_some(), "{err}");
+            drop(ours);
+            // A host speaks first, so its version is out; nothing else is.
+            if us == NonceRole::Host {
+                assert_eq!(recv_packet(&mut wire).await.unwrap(), our_version_bytes());
+            }
+            assert!(recv_packet(&mut wire).await.is_err(), "sent more than that");
         }
     }
 
@@ -3163,7 +3153,7 @@ mod tests {
     async fn a_v5_peer_still_completes_the_handshake() {
         for (h, c) in [(5, PROTOCOL_VERSION as u32), (PROTOCOL_VERSION as u32, 5)] {
             let (host, client) = handshake_pair(h, c).await;
-            assert!(host.unwrap().sas_committed && client.unwrap().sas_committed);
+            assert_eq!(host.unwrap().safety_code(), client.unwrap().safety_code());
         }
     }
 

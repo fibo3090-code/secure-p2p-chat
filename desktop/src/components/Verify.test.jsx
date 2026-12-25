@@ -55,8 +55,8 @@ describe("Verify", () => {
     expect(screen.getByText(/Full fingerprint \(advanced\)/)).toBeTruthy();
   });
 
-  // The backend withholds the code when it could have been made to match (a v3
-  // peer, or someone claiming to be one). That must read as a warning.
+  // The backend always sends a code now that peers too old for a sound one are
+  // refused. Should one ever be missing, that must read as a warning.
   it("warns and asks for the whole fingerprint when there is no safety code", async () => {
     render(<Verify req={{ ...req, sas: "" }} onClose={() => {}} />);
     expect(screen.getByRole("alert").textContent).toMatch(/no safety code.*pretending/i);

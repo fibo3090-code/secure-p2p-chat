@@ -47,7 +47,7 @@ An accurate audit of what exists today (last verified against the codebase at
 
 ### P2P — mature
 
-Protocol v5 handshake (v3 and v4 peers accepted; X25519 ECDH → HKDF-SHA256 → AES-256-GCM), identity proofs
+Protocol v6 handshake (v4 and v5 peers accepted; X25519 ECDH → HKDF-SHA256 → AES-256-GCM), identity proofs
 signed with Ed25519 when both peers offer it (RSA-PSS otherwise), TOFU fingerprint
 verification with a transcript-bound SAS, forward secrecy, replay protection,
 automatic rekeying, 1:1 text (split into 48 KiB frames past 64 KiB, ceiling

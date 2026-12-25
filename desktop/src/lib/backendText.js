@@ -31,6 +31,8 @@ const REDUNDANT = [
 const CAUSES = [
   [/Connection refused/i, N_("nobody is listening at that address. Check it, or ask them to start listening.")],
   [/early eof|Connection reset|Broken pipe|Connection aborted/i, N_("the other side closed the connection.")],
+  [/too old to connect securely/i, N_("the other side's app is too old (1.16 or earlier). It must be updated.")],
+  [/runs an older version that asks for the connection password/i, N_("the other side's app is too old to check the connection password safely. It must be updated.")],
   [/Fingerprint rejected/i, N_("you refused their safety code.")],
   [/Unknown relay token/i, N_("that relay code is not in use: it was mistyped, or the other person stopped waiting. Ask them for a new one.")],
   [/relay host left while waiting|Relay host is no longer available/i, N_("the other person stopped waiting on the relay. Ask them for a new code.")],
@@ -135,7 +137,7 @@ const MESSAGES = [
   [/^A conversation name cannot be empty$/, N_("A conversation needs a name."), []],
   [/^SECURITY WARNING: (.+) answered with a key that is not the one in their invite$/, N_("Security warning: this is not the key in {name}'s invite."), ["name"]],
   [/^SECURITY WARNING: a connection from (.+)'s address presented a key that is not theirs$/, N_("Security warning: a connection from {name}'s address does not have their key."), ["name"]],
-  [/^(This peer runs an older version, so its safety code is a weak check)\..+$/s, N_("Their app is an older version, so the safety code is a weak check. Compare the full fingerprint instead, or ask them to update."), []],
+  [/^Refused a connection from (.+): their app is too old \(1\.16 or earlier\) and must be updated$/, N_("Refused a connection from {address}: their app is too old (1.16 or earlier) and must be updated"), ["address"]],
   [/^Refused a connection from (.+): wrong connection password$/, N_("Refused a connection from {address}: wrong connection password"), ["address"]],
   [/^Could not reach (.+), trying (.+)…$/, N_("Could not reach {address}, trying {next}…"), ["address", "next"]],
   [/^Could not reach them directly \((.+)\); trying the relay (.+)…$/s, N_("Could not reach them directly; trying the relay {relay}…"), [null, "relay"]],

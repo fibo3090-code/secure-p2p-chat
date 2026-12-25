@@ -1,8 +1,8 @@
 use super::SignatureScheme;
 use serde::{Deserialize, Serialize};
 
-/// Protocol version. v3: ECDH-first handshake; v4 adds the ephemeral-key commitment that
-/// makes the SAS sound (audit CRYPTO-02). v3 peers are still accepted, with a warning.
+/// Protocol version. v4 added the ephemeral-key commitment that makes the SAS sound
+/// (audit CRYPTO-02); anything older is refused (`session::MIN_PROTOCOL_VERSION`).
 /// v5: a connection password is proven (`password_proof`), never sent (audit CRYPTO-05).
 /// v6: that proof is slow to guess (`slow_password_proof`) and the identity proof signs
 /// the whole exchange (audit CRYPTO-07).

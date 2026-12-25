@@ -425,8 +425,8 @@ const SAS_EMOJI: [&str; 32] = [
 /// runs two handshakes with different transcripts, so the victims see different codes.
 ///
 /// One guess per connection attempt holds only with the v4 ephemeral-key commitment
-/// (`network::session::ephemeral_commitment`); a v3 handshake has none and the session
-/// warns that the code is weak (audit CRYPTO-02).
+/// (`network::session::ephemeral_commitment`), which is why the session refuses any
+/// peer from before it (audit CRYPTO-02).
 pub fn derive_sas(transcript_material: &[u8]) -> String {
     let hkdf = Hkdf::<Sha256>::new(None, transcript_material);
     let mut out = [0u8; 5];
