@@ -66,24 +66,23 @@ Oversized packets are rejected.
 
 ### Protocol generation
 
-Current peers announce version **6** and accept `>= 3`; two peers speak the
-lower of their versions. v6 makes the identity proof sign the whole exchange
+Current peers announce version **6** and accept `>= 4` (app 1.17); two peers
+speak the lower of their versions. v6 makes the identity proof sign the whole exchange
 (see [IdentityProof](#identityproof)) and the connection-password proof slow to
 guess (below). v5 made the client prove that password instead of sending it. v4
-adds the
-ephemeral-key commitment (step 2 below); with a v3 peer on either side it is
-skipped and the handshake otherwise proceeds as before, but **no safety code is
-shown** (`sas` is empty): the version is announced in clear, so anyone on the
-path can force this case, and the code can then be made to match. Both apps say
-so and ask for the full fingerprint instead.
+added the ephemeral-key commitment (step 2 below), and **v3 is refused**, before
+any key is exchanged: the version is announced in clear, so while v3 was accepted
+anyone on the path could force a handshake without the commitment, and the safety
+code can then be made to match. The refusing app says the other one must be
+updated.
 
 Handshake and password-gate packets are refused above 16 KiB.
 
 ### Handshake flow
 
-1. Exchange protocol versions in plaintext (host first). Each side then knows
-   both versions; the commitment below is used when both are `>= 4`.
-2. Exchange X25519 ephemeral public keys in plaintext. **v4:** the client
+1. Exchange protocol versions in plaintext (host first). Each side refuses a
+   peer below 4.
+2. Exchange X25519 ephemeral public keys in plaintext. The client
    first sends `SHA-256("p2pem-v4-ephemeral-commitment" || E_client)` (32
    bytes); the host sends `E_host` only after receiving it; the client then
    reveals `E_client`, and the host refuses the session unless it matches the
@@ -116,7 +115,7 @@ until the codes matched (about 2^20 tries for the six digits — under a second
 — and about 2^35 for the whole code). With the client committed before the
 host reveals its key, each half of an interposed session fixes the attacker's
 key before the code it must match is known, so it gets one guess per attempt.
-Against a v3 peer there is no commitment, which is why no code is shown. Reading the code aloud over any
+A v3 peer has no commitment, which is why it is refused. Reading the code aloud over any
 out-of-band channel (a call, in person) therefore detects interception with
 far less friction than a full-fingerprint compare. The SAS is display-only
 verification aid: it is never sent on the wire, and trust is still pinned by

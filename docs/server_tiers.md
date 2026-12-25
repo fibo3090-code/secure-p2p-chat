@@ -7,7 +7,7 @@
 (declared, unimplemented). This document is what turns that placeholder into a
 real ladder.
 
-**Peer-to-peer direct messaging does not change.** The v3 handshake, TOFU, SAS,
+**Peer-to-peer direct messaging does not change.** The handshake, TOFU, SAS,
 rekey and file transfer in `core/src/network/` are out of scope here. This is
 entirely about what the Community server can and cannot read.
 
@@ -225,6 +225,6 @@ everything after it comes from.
 
 ---
 
-Related: `docs/protocol.md` (the v3 P2P handshake, unchanged by this),
+Related: `docs/protocol.md` (the P2P handshake, unchanged by this),
 `docs/architecture.md`, `SECURITY.md` (limits and open risks),
 `docs/platform_spec.md` §11.

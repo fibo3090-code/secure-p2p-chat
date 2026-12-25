@@ -23,6 +23,8 @@ describe("localizeBackend", () => {
       .toBe("Connection failed: nobody is listening at that address. Check it, or ask them to start listening.");
     expect(localizeBackend("Connection error: Network receive error: early eof"))
       .toBe("Connection failed: the other side closed the connection.");
+    expect(localizeBackend("Connection error: Connection failed: The other side runs a version of the app that is too old to connect securely (1.16 or earlier). It must be updated to 1.17 or later."))
+      .toBe("Connection failed: the other side's app is too old (1.16 or earlier). It must be updated.");
   });
 
   it("explains a port that is already taken", () => {

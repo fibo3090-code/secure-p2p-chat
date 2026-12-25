@@ -265,7 +265,7 @@ desktop/
 
 - the Party application protocol (requests/responses, envelopes, member/channel
   types, `Role`, `ChannelKind` access rules, file/quota/audit types) shared by
-  the client and server, framed over the v3 tunnel with a per-direction sequence
+  the client and server, framed over the encrypted tunnel with a per-direction sequence
   number inside the AEAD
 
 ### `server/src/`
