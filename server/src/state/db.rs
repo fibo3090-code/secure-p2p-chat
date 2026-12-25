@@ -72,6 +72,9 @@ impl PartyState {
             return f(self);
         }
         self.write_failed.set(false);
+        // Taken before `f` changes them: a member whose own row was never
+        // written cannot be read back, and must not keep what is undone here.
+        let before = self.members.clone();
         let out = f(self);
         // A refusal is committed as before: its own bookkeeping is balanced.
         if out.is_ok() && self.write_failed.get() {
@@ -79,7 +82,7 @@ impl PartyState {
         } else if self.commit_tx() || out.is_err() {
             return out;
         }
-        self.reload_after_rollback();
+        self.reload_after_rollback(before);
         Err(CHANGE_NOT_SAVED.to_string())
     }
 
@@ -137,11 +140,15 @@ impl PartyState {
     /// Make memory match the database again after a rollback. Who is online is
     /// known only in memory, so it is carried over, as is any member whose own
     /// row was never written: they are connected, and must stay a member.
-    fn reload_after_rollback(&mut self) {
-        let before = std::mem::take(&mut self.members);
+    ///
+    /// When even that fails, `out_of_step` is set and nobody is served until
+    /// [`Self::back_in_step`] succeeds: memory still holds the undone change.
+    fn reload_after_rollback(&mut self, before: Members) {
+        self.out_of_step = false;
         if let Err(e) = self.reload_from_db() {
             tracing::error!(error = %e, "could not reload party.db after a failed write");
             self.members = before;
+            self.out_of_step = true;
             return;
         }
         for (id, old) in before {
@@ -152,6 +159,15 @@ impl PartyState {
                 }
             }
         }
+    }
+
+    /// Whether memory matches the database, after trying again if it did not.
+    pub fn back_in_step(&mut self) -> bool {
+        if self.out_of_step {
+            let before = self.members.clone();
+            self.reload_after_rollback(before);
+        }
+        !self.out_of_step
     }
 
     /// Mirror one mutation to the database, when there is one. A failure is

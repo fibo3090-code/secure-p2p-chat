@@ -150,8 +150,9 @@ invite address, a LAN attacker), who then used it on the real one (audit
 CRYPTO-05). The proof is bound to this handshake's transcript, which a man in the
 middle cannot share with the real host (it runs two handshakes), so it cannot be
 relayed. A fake host can still test guesses offline: the v5 proof allowed that at
-hash speed, v6 makes each guess an Argon2id run, and a long random password (the
-desktop app generates one) puts it out of reach. **Downgrade:** a fake host could
+hash speed, v6 makes each guess an Argon2id run, which slows guessing but does
+not save a short password: the app does not generate one, so whoever picks it
+should make it long and random. **Downgrade:** a fake host could
 simply announce an older version, so a v6 client answers no older host that asks
 for a password — it sends an empty reply and reports that the host must be
 updated. When the host has no password configured, the flag is `0` and the

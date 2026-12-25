@@ -289,6 +289,12 @@ pub(crate) fn has_blocks(index: &Path) -> bool {
     })
 }
 
+/// Whether `all` names at least one block and `dir` holds every one it names.
+pub(crate) fn all_in(dir: &Path, all: &[ChatBlocks]) -> bool {
+    let mut files = all.iter().flat_map(|c| &c.blocks).peekable();
+    files.peek().is_some() && files.all(|b| block_path(dir, b.file).is_file())
+}
+
 fn block_path(dir: &Path, file: Uuid) -> PathBuf {
     dir.join(format!("{file}.enc"))
 }
@@ -523,6 +529,72 @@ mod tests {
             assert_eq!(files(&aside).len(), left.len());
             drop(dir);
         }
+    }
+
+    /// 1.18 cannot read blocks: it sets the index aside, leaves the folder, and
+    /// writes its own index. Back here, the first save deleted every block.
+    #[test]
+    fn a_history_started_by_an_older_version_does_not_cost_the_previous_one() {
+        let (dir, path, mgr) = manager(vec![chat(1300)]);
+        mgr.save_history(&path).unwrap();
+        let before = files(&path).len();
+        let aside = dir
+            .path()
+            .join("history.json.enc.unreadable-20260101T000000Z");
+        std::fs::rename(&path, &aside).unwrap();
+        // An older, unrelated file set aside is not mistaken for its index.
+        std::fs::write(
+            dir.path()
+                .join("history.json.enc.unreadable-20270101T000000Z"),
+            b"damaged",
+        )
+        .unwrap();
+        let (_, _, newer) = manager(vec![chat(3)]);
+        let mut old = serde_json::to_value(newer.history_snapshot().unwrap().0).unwrap();
+        old.as_object_mut().unwrap().remove("manages_blocks");
+        std::fs::write(&path, seal(&KEY, b"", &old).unwrap()).unwrap();
+
+        let (_, _, mut next) = manager(vec![]);
+        next.load_history_auto(&path, &KEY).unwrap();
+        assert!(next.toasts.iter().any(|t| t.message.contains("were kept")));
+        next.save_history(&path).unwrap();
+        same(&path, &newer);
+        assert_eq!(files(&aside).len(), before);
+        same(&aside, &mgr);
+        // Once only: the folder is ours again.
+        let (_, _, mut again) = manager(vec![]);
+        again.load_history_auto(&path, &KEY).unwrap();
+        assert!(again.toasts.is_empty());
+    }
+
+    /// An index from before `manages_blocks` that names blocks owns them.
+    #[test]
+    fn an_index_that_names_blocks_keeps_them() {
+        let (_dir, path, mgr) = manager(vec![chat(700)]);
+        mgr.save_history(&path).unwrap();
+        let plain = open(&KEY, b"", std::fs::read(&path).unwrap()).unwrap();
+        let mut json: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+        json.as_object_mut().unwrap().remove("manages_blocks");
+        std::fs::write(&path, seal(&KEY, b"", &json).unwrap()).unwrap();
+        let (_, _, mut next) = manager(vec![]);
+        next.load_history_auto(&path, &KEY).unwrap();
+        assert!(next.toasts.is_empty());
+        same(&path, &mgr);
+    }
+
+    /// Snapshots are written off the manager's lock, in any order. An older one
+    /// written last took back messages whose receipts had already gone out.
+    #[test]
+    fn an_older_snapshot_never_replaces_a_newer_one() {
+        let c = chat(3);
+        let id = c.id;
+        let (_dir, path, mut mgr) = manager(vec![c]);
+        let (older, key) = mgr.history_snapshot().unwrap();
+        mgr.chats.get_mut(&id).unwrap().messages.push(message(3));
+        let (newer, _) = mgr.history_snapshot().unwrap();
+        newer.save_encrypted(&path, &key).unwrap();
+        older.save_encrypted(&path, &key).unwrap();
+        same(&path, &mgr);
     }
 
     /// Without its index the messages are still there: an empty start would

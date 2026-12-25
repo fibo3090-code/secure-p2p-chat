@@ -130,6 +130,9 @@ type SavedSig = Arc<StdMutex<SaveState>>;
 /// fingerprint) still save immediately, and the window-close handler flushes.
 const HISTORY_SAVE_MIN_INTERVAL: Duration = Duration::from_secs(3);
 
+/// Wait after `parties.json` could not be written.
+const PARTIES_RETRY_INTERVAL: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
+
 /// Best-effort encrypted history save. A no-op while the identity is still
 /// locked (no history key) or when there is nothing to persist. Errors are not
 /// returned — a transient disk failure must not break a live command — but they
@@ -838,6 +841,9 @@ struct PollMemory {
     /// `parties.json` could not be written and the user has been told; one
     /// toast per outage, not one per tick.
     parties_unsaved: bool,
+    /// When to try `parties.json` again after a failure: on every tick, a
+    /// damaged file was read and refused four times a second for ever.
+    parties_retry: Option<std::time::Instant>,
 }
 
 impl PollMemory {
@@ -1028,6 +1034,10 @@ impl PollContext {
         // Why `parties.json` could not be written on this tick, if it could not.
         let mut unsaved: Option<String> = None;
         p.poll_events();
+        let now = std::time::Instant::now();
+        if memory.parties_retry.is_some_and(|at| now < at) {
+            return party_signature(&p);
+        }
         for sid in p.server_ids() {
             let Some(conn) = p.server(sid) else { continue };
             match &conn.status {
@@ -1044,7 +1054,7 @@ impl PollContext {
                             },
                         );
                         // Recorded only once it is on disk, so a failure is
-                        // tried again on the next tick.
+                        // tried again (see `PARTIES_RETRY_INTERVAL`).
                         match saved {
                             Ok(()) => memory.joined_recorded.insert(sid),
                             Err(e) => {
@@ -1100,6 +1110,7 @@ impl PollContext {
             self.manager.lock().await.add_toast(ToastLevel::Error, e);
         }
         memory.parties_unsaved = failing;
+        memory.parties_retry = failing.then(|| now + PARTIES_RETRY_INTERVAL);
         sig
     }
 

@@ -17,7 +17,9 @@ predate tagged releases.
 >
 > **Going back to an older version:** once a conversation has more than about
 > 60 messages, your history is stored in a new format that 1.18 and older
-> refuse to open. They say so and change nothing.
+> refuse to open. They say so and change nothing. If you then let the older
+> version start a new history and come back here, the previous one is kept and
+> the app says where.
 
 ### Performance
 
@@ -90,6 +92,9 @@ predate tagged releases.
   existing one (`аdmin` with a Cyrillic letter, `Élodie` and `élodie`).
 - A member can no longer push entries out of a community's activity log by sharing
   and deleting their own files, and the stored log is limited in size.
+- A community server can no longer keep the app loading the same messages for ever.
+- A role change the community server could not save no longer stays in force until
+  it restarts, and an ownership token is not spent on a claim it could not save.
 - Being refused by a community for another reason than its password no longer makes
   the app forget that password.
 - No safety code is shown for a connection where it could have been made to
@@ -126,6 +131,12 @@ predate tagged releases.
   vanished from the screen. All of them are now sent again, and a repeat is
   recognised and not shown twice.
 - A file received in full but not accepted yet was deleted at the next launch.
+- "Delivered" could be sent for a message that a simultaneous save had just
+  removed from the disk.
+- Hosting through a relay that does not answer says so within seconds, instead of
+  looking like it is waiting for your contact for ever.
+- After a lost connection, waiting at the relay for that person stops after an
+  hour, and nobody else holding the code gets a safety-code prompt from it.
 - A peer who came back before their lost connection was noticed opened a second
   conversation. There is one now, also when both people connect at once, and
   duplicates left by earlier versions are joined without losing a message.

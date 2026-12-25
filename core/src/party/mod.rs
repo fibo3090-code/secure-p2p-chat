@@ -870,7 +870,7 @@ where
         chat_id: Uuid,
     ) -> anyhow::Result<Self> {
         let tunnel = client_handshake(&mut stream, privkey, chat_id).await?;
-        let sas = crate::core::crypto::derive_sas(&tunnel.transport_aad);
+        let sas = tunnel.safety_code();
         Ok(Self {
             stream,
             server_fingerprint: tunnel.peer_fingerprint,

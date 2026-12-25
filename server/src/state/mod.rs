@@ -182,6 +182,8 @@ pub enum JoinError {
     ServerFull,
     /// An admin banned this identity.
     Banned,
+    /// The database could not record it, so it is not confirmed.
+    NotSaved,
 }
 
 impl JoinError {
@@ -198,6 +200,7 @@ impl JoinError {
             }
             JoinError::ServerFull => "this server has reached its member limit",
             JoinError::Banned => "you are banned from this server",
+            JoinError::NotSaved => db::CHANGE_NOT_SAVED,
         }
     }
 }
@@ -239,6 +242,7 @@ fn validate_message_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone)]
 struct Member {
     id: Uuid,
     username: String,
@@ -420,6 +424,8 @@ pub struct PartyState {
     db: Option<Connection>,
     /// Set when a mirrored write fails (see [`Self::with_tx_or_undo`]).
     write_failed: Cell<bool>,
+    /// Memory holds a change the database undid (see [`Self::back_in_step`]).
+    out_of_step: bool,
     /// Blobs whose last reference went during the open transaction. Their bytes
     /// are deleted once it commits: a rollback brings the reference back.
     released_blobs: Vec<String>,
@@ -474,6 +480,7 @@ impl PartyState {
             owner_claim: Some(new_owner_claim_token()),
             db: None,
             write_failed: Cell::new(false),
+            out_of_step: false,
             released_blobs: Vec::new(),
             blob_dir: None,
             channel_creations: HashMap::new(),
@@ -674,6 +681,7 @@ impl PartyState {
             return Err(JoinError::WrongPassword);
         }
 
+        let was_online = returning.is_some_and(|id| self.members[&id].online);
         let id = match returning {
             Some(id) => {
                 self.set_online(id, true);
@@ -715,13 +723,22 @@ impl PartyState {
         };
 
         if claims_ownership {
-            self.with_tx(|s| {
+            // The token works once: spent on an ownership that was not saved, it
+            // left the community without an owner after the next restart.
+            let token = self.owner_claim.clone();
+            let claimed = self.with_tx_or_undo(|s| {
                 s.make_owner(
                     id,
                     "role.claim",
                     "claimed ownership with the owner claim token",
-                )
+                );
+                Ok(())
             });
+            if claimed.is_err() {
+                self.owner_claim = token;
+                self.set_online(id, was_online);
+                return Err(JoinError::NotSaved);
+            }
         } else {
             self.with_tx(|s| s.apply_configured_owner());
         }

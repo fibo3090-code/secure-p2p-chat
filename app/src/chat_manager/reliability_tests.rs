@@ -412,6 +412,58 @@ fn failed_attempts_back_off_quietly_and_stop() {
     assert_eq!(mgr.chats.len(), 1, "an attempt left a conversation behind");
 }
 
+/// Waiting at a relay for a lost peer has no end of its own: it went on for as
+/// long as the app ran, and showed a first-contact prompt for whoever had the
+/// code.
+#[tokio::test]
+async fn waiting_at_a_relay_for_a_lost_peer_is_only_for_them_and_ends() {
+    let dir = tempdir().unwrap();
+    let (mut mgr, chat, _rx) = saving_manager(dir.path());
+    let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    mgr.meta_mut(chat).relay = Some(links::Rendezvous {
+        server: relay.local_addr().unwrap().to_string(),
+        token: generate_relay_token(),
+        hosting: true,
+    });
+    mgr.heard_from.insert(chat);
+    lost(&mut mgr, chat);
+    let key = crate::core::generate_rsa_keypair(crate::RSA_KEY_BITS).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !mgr.reconnect_due() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    mgr.reconnect_lost(&key).await;
+    let session = mgr.host_placeholder_id().expect("waiting at the relay");
+    let known = mgr.chats[&chat].peer_fingerprint.clone().unwrap();
+    assert!(!mgr.is_uninvited(session, &known));
+
+    mgr.toasts.clear();
+    mgr.handle_session_event(
+        session,
+        SessionEvent::NewConnection {
+            peer_addr: "relay:test".into(),
+            fingerprint: "ee".repeat(32),
+            sas: "123456".into(),
+            chat_id: Uuid::new_v4(),
+        },
+    );
+    assert!(
+        mgr.pending_fingerprint().is_none(),
+        "a stranger got a prompt"
+    );
+    assert!(mgr.toasts.is_empty());
+
+    assert!(!mgr.reconnect_due());
+    mgr.end_reconnect_window_for_test();
+    assert!(mgr.reconnect_due());
+    mgr.reconnect_lost(&key).await;
+    assert!(!mgr.is_reconnecting(&chat));
+    assert!(mgr.host_placeholder_id().is_none(), "still at the relay");
+}
+
 /// Blocking someone in the middle of a send left the file "sending" for ever,
 /// and refused every later one.
 #[test]

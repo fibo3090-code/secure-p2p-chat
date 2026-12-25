@@ -268,6 +268,8 @@ pub struct PartyServerConn {
 struct HistoryAsk {
     thread: Uuid,
     dm_peer: Option<Uuid>,
+    /// The page holds what comes after this message.
+    since: u64,
     want: HistoryWant,
 }
 
@@ -774,6 +776,7 @@ impl PartyServerConn {
             self.history_asks.push_back(HistoryAsk {
                 thread,
                 dm_peer,
+                since: since_seq,
                 want,
             });
         }
@@ -902,11 +905,25 @@ impl PartyServerConn {
         let page_end = page.iter().map(|e| e.seq).max().filter(|&s| s != 0);
         // A page is cut short by count *or* size.
         let cut_short = history_page_may_continue(&page);
-        let (thread, dm_peer, want) = match (self.take_history_ask(page_thread), page_thread) {
-            (Some(ask), _) => (ask.thread, ask.dm_peer, ask.want),
-            (None, Some(thread)) => (thread, self.dm_peer_of(thread), HistoryWant::Onward),
+        let ask = match (self.take_history_ask(page_thread), page_thread) {
+            (Some(ask), _) => ask,
+            (None, Some(thread)) => HistoryAsk {
+                thread,
+                dm_peer: self.dm_peer_of(thread),
+                since: 0,
+                want: HistoryWant::Onward,
+            },
             (None, None) => return,
         };
+        let HistoryAsk {
+            thread,
+            dm_peer,
+            since: asked_since,
+            want,
+        } = ask;
+        // Going on after a page that brought nothing new would let a server
+        // that repeats itself keep us asking for ever.
+        let next = page_end.filter(|&end| end > asked_since);
         match want {
             HistoryWant::Newest if page_end.is_none() => {
                 // Empty, or a server that cannot answer this: page up from what
@@ -928,14 +945,15 @@ impl PartyServerConn {
                 // From where *this page* ends — not the newest seq in the
                 // thread, which a live broadcast may have pushed far ahead:
                 // asking after that skipped everything in between (APP-08).
-                if let (true, Some(since)) = (cut_short, page_end) {
+                if let (true, Some(since)) = (cut_short, next) {
                     self.ask_history(thread, dm_peer, since, HistoryWant::Onward);
                 }
             }
             HistoryWant::Before { before, mut got } => {
-                got.extend(page.into_iter().filter(|e| e.seq < before));
-                match page_end {
-                    Some(end) if end + 1 < before => {
+                let wanted = |e: &Envelope| e.seq > asked_since && e.seq < before;
+                got.extend(page.into_iter().filter(wanted));
+                match next {
+                    Some(end) if end.saturating_add(1) < before => {
                         let want = HistoryWant::Before { before, got };
                         self.ask_history(thread, dm_peer, end, want);
                     }
@@ -3116,6 +3134,40 @@ mod tests {
         assert_eq!(seqs(&fx, channel)[0], 201, "a partial page was shown");
         serve_history(&mut fx, channel, &all, false);
         assert_eq!(seqs(&fx, channel), (1..=400).collect::<Vec<_>>());
+    }
+
+    /// A server that answers every request with the same page kept the client
+    /// asking, and adding up to 4 MiB to its memory, for as long as it liked.
+    #[test]
+    fn a_server_that_repeats_a_page_does_not_keep_us_asking() {
+        let (mut fx, me) = Fx::joined();
+        let channel = Uuid::new_v4();
+        let all = stored(channel, me, 1..=450);
+        fx.respond(general(channel));
+        serve_history(&mut fx, channel, &all, false);
+
+        earlier(&mut fx, channel);
+        let repeated = all[50..100].to_vec();
+        let mut asked = 0;
+        while !fx.sent().is_empty() {
+            asked += 1;
+            assert!(asked < 5, "still asking");
+            fx.respond(PartyResponse::History(repeated.clone()));
+        }
+        assert_eq!(seqs(&fx, channel).len(), 250);
+
+        // The same going forward, and a sequence number at the very end.
+        let full = all[..200].to_vec();
+        for _ in 0..3 {
+            fx.respond(PartyResponse::History(full.clone()));
+        }
+        fx.sent();
+        fx.respond(PartyResponse::History(full));
+        assert!(fx.sent().is_empty(), "still asking");
+        earlier(&mut fx, channel);
+        let mut last = all[0].clone();
+        last.seq = u64::MAX;
+        fx.respond(PartyResponse::History(vec![last]));
     }
 
     /// Back after missing more than a page: what was loaded before the drop no
